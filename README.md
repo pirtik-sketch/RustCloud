@@ -25,6 +25,10 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Local playlists kept on your computer: create, rename, delete, add from any track's menu, save a SoundCloud playlist or your queue as a local copy
 - Picks up where you left off: the last queue and position come back on start
 - Search suggestions while you type (arrow keys + Enter)
+- Track pages with comments: timed comment avatars under the waveform, the comment at the playhead pops up, click a time to jump there (writing a comment opens SoundCloud in your browser)
+- Gapless playback (the next track is fetched ~30 s early) and optional crossfade up to 12 s
+- Playback speed 0.5x–2x (nightcore / slowed), from the player bar or Settings
+- Disk cache of recently played tracks so they start instantly next time (size adjustable, can be cleared)
 - "Next up" overlay with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
 - Like, follow and add to playlist open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
 - Visualizer: full-view spectrum + oscilloscope, optional mini visualizer in the player bar

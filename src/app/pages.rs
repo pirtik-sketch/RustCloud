@@ -33,7 +33,6 @@ pub(super) enum Act {
     Station,
     Url(String),
     OpenTrack(Track),
-    MoreComments,
 }
 
 impl App {
@@ -86,7 +85,6 @@ impl App {
                 Act::Station => self.start_station(),
                 Act::Url(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Act::OpenTrack(t) => self.open_track(t),
-                Act::MoreComments => self.load_more_comments(),
                 Act::AddLocal(id, t) => self.add_to_local(id, t),
                 Act::NewLocal(tracks) => {
                     self.local_dialog = Some(super::LocalDialog::New {
