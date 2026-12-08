@@ -3,6 +3,8 @@ name = "dalga"
 version = "0.1.0"
 edition = "2021"
 description = "Hafif, native SoundCloud istemcisi (webview yok)"
+license = "MIT"
+repository = "https://github.com/pirtik-sketch/Dalga"
 
 [dependencies]
 # glow (OpenGL) renderer — wgpu kapalı, webview/Chromium yok
