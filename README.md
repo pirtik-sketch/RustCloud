@@ -17,10 +17,11 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 ## Features
 
-- Spotify-style layout: library sidebar, back/forward history, big page headers coloured from the artwork, sortable-looking track table with filter
+- Layout modelled on soundcloud.com: dark top bar with Home / Feed / Library tabs and search, home shelves (more of what you like, recently played, likes, playlists, genres), a right-hand column with likes, following and listening history
+- Feed and search results as waveform cards (click the waveform to seek), playlist and artist pages with the gradient banner and numbered track rows, Library tabs (Overview, Likes, Playlists, Following, Followers, History)
 - Search tracks, or paste a track, playlist, profile or `on.soundcloud.com` link
 - Sign in to browse your feed, likes, playlists, followings and followers; open any artist from a track
-- Queue panel with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
+- "Next up" overlay with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
 - Like, follow and add to playlist open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
 - Visualizer: full-view spectrum + oscilloscope, optional mini visualizer in the player bar
 - 10-band equalizer with presets and preamp

@@ -128,16 +128,6 @@ pub struct Track {
 }
 
 impl Track {
-    /// "2026-08-17T10:00:00Z" → "17.08.2026"
-    pub fn date(&self) -> String {
-        let d = self.created_at.as_deref().unwrap_or("");
-        let parts: Vec<&str> = d.get(..10).unwrap_or("").split('-').collect();
-        match parts.as_slice() {
-            [y, m, day] => format!("{day}.{m}.{y}"),
-            _ => String::new(),
-        }
-    }
-
     pub fn transcoding_badge(&self) -> String {
         self.pick_transcoding()
             .map(|t| crate::util::format_badge(t.preset.as_deref().unwrap_or(""), t.protocol()))
@@ -286,15 +276,6 @@ pub enum Library {
 }
 
 impl Library {
-    pub fn title(self) -> &'static str {
-        match self {
-            Library::Feed => t!("Akış", "Feed"),
-            Library::Likes => t!("Beğeniler", "Likes"),
-            Library::Playlists => t!("Playlist'ler", "Playlists"),
-            Library::Followings => t!("Takip edilenler", "Following"),
-            Library::Followers => t!("Takipçiler", "Followers"),
-        }
-    }
     fn is_tracks(self) -> bool {
         matches!(self, Library::Feed | Library::Likes)
     }

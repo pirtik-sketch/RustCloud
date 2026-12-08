@@ -249,7 +249,6 @@ pub struct App {
     following: HashSet<u64>,
     lib_playlists: Vec<Entry>,
     lib_artists: Vec<Entry>,
-    sidebar_tab: u8,
     refresh_on_focus: bool,
     was_focused: bool,
     history: Vec<Track>,
@@ -361,7 +360,6 @@ impl App {
             following: HashSet::new(),
             lib_playlists: Vec::new(),
             lib_artists: Vec::new(),
-            sidebar_tab: 0,
             refresh_on_focus: false,
             was_focused: true,
             history: history::load(),
@@ -974,22 +972,6 @@ impl App {
         };
         self.notify(msg, true);
         false
-    }
-
-    /// Sayfadaki i. parçayı çal; sayfa sıranın yerine geçer.
-    fn play_page(&mut self, i: usize) {
-        let Some(t) = self.page.tracks.get(i).cloned() else {
-            return;
-        };
-        if !self.check_playable(&t) {
-            return;
-        }
-        if self.current_id() == Some(t.id) && !self.loading && self.queue_is_page() {
-            self.toggle();
-            return;
-        }
-        self.queue = Arc::new(self.page.tracks.clone());
-        self.start(i);
     }
 
     fn queue_is_page(&self) -> bool {

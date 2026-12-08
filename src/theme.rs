@@ -14,7 +14,6 @@ pub struct Palette {
     pub header_text: Color32,
     pub header_sub: Color32,
     pub header_field: Color32,
-    pub sidebar: Color32,
     pub card: Color32,
     pub surface: Color32,
     pub surface_hi: Color32,
@@ -26,7 +25,6 @@ pub struct Palette {
     pub outline: Color32,
     pub accent: Color32,
     pub on_accent: Color32,
-    pub error: Color32,
 }
 
 const fn dark(accent: Color32) -> Palette {
@@ -37,7 +35,6 @@ const fn dark(accent: Color32) -> Palette {
         header_text: Color32::from_rgb(255, 255, 255),
         header_sub: Color32::from_rgb(170, 170, 170),
         header_field: Color32::from_rgb(48, 48, 48),
-        sidebar: Color32::from_rgb(18, 18, 18),
         card: Color32::from_rgb(26, 26, 26),
         surface: Color32::from_rgb(38, 38, 38),
         surface_hi: Color32::from_rgb(52, 52, 52),
@@ -48,7 +45,6 @@ const fn dark(accent: Color32) -> Palette {
         outline: Color32::from_rgb(48, 48, 48),
         accent,
         on_accent: Color32::from_rgb(255, 255, 255),
-        error: Color32::from_rgb(255, 110, 90),
     }
 }
 
@@ -60,7 +56,6 @@ const fn light(accent: Color32) -> Palette {
         header_text: Color32::from_rgb(255, 255, 255),
         header_sub: Color32::from_rgb(204, 204, 204),
         header_field: Color32::from_rgb(229, 229, 229),
-        sidebar: Color32::from_rgb(255, 255, 255),
         card: Color32::from_rgb(248, 248, 248),
         surface: Color32::from_rgb(242, 242, 242),
         surface_hi: Color32::from_rgb(229, 229, 229),
@@ -71,7 +66,6 @@ const fn light(accent: Color32) -> Palette {
         outline: Color32::from_rgb(229, 229, 229),
         accent,
         on_accent: Color32::from_rgb(255, 255, 255),
-        error: Color32::from_rgb(200, 40, 30),
     }
 }
 

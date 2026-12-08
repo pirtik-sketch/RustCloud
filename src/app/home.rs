@@ -5,7 +5,7 @@ use super::widgets;
 use super::{App, LibTab, QUICK_TAGS};
 use crate::sc::{Entry, Track};
 use crate::theme;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, Rect, RichText, Sense};
 
 pub(super) const CARD: f32 = 172.0;
 pub(super) const SIDE_W: f32 = 300.0;

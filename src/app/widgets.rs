@@ -59,25 +59,6 @@ pub fn art(ui: &Ui, rect: Rect, tex: Option<TextureId>, seed: u64, rounding: f32
     }
 }
 
-/// Özel kapaklar: beğenilenler (kalp), akış, arama
-pub fn special_art(p: &Painter, rect: Rect, icon: Icon, rounding: f32) {
-    let pal = theme::p();
-    p.rect_filled(rect, rounding, theme::darken(pal.accent, 0.55));
-    dgradient(
-        p,
-        rect.shrink(0.5),
-        theme::mix(pal.accent, Color32::WHITE, 0.15),
-        theme::darken(pal.accent, 0.45),
-    );
-    let s = rect.width() * 0.42;
-    icons::paint(
-        p,
-        icon,
-        Rect::from_center_size(rect.center(), vec2(s, s)),
-        Color32::WHITE,
-    );
-}
-
 /// Tek satır, taşarsa "…" ile kesilen metin
 pub fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -> Arc<egui::Galley> {
     let mut job =
@@ -106,21 +87,6 @@ pub fn pill(ui: &mut Ui, text: &str, primary: bool) -> Response {
         })
         .rounding(16.0)
         .min_size(vec2(0.0, 32.0));
-    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Seçilebilir küçük hap (filtre çipleri)
-pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let p = theme::p();
-    let (fill, fg) = if selected {
-        (p.text, p.bg)
-    } else {
-        (p.surface, p.text)
-    };
-    let btn = egui::Button::new(RichText::new(text).size(13.0).color(fg))
-        .fill(fill)
-        .rounding(16.0)
-        .min_size(vec2(0.0, 30.0));
     ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

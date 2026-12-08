@@ -6,6 +6,7 @@ use eframe::egui::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
+#[allow(dead_code)] // bazı ikonlar şimdilik kullanılmıyor
 pub enum Icon {
     Play,
     Pause,
