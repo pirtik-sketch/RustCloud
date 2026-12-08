@@ -1,6 +1,8 @@
 //! Rust, player.rs, rodio 0.20 ses thread'i — OutputStream !Send olduğu için kendi thread'inde yaşar
 
 use crate::audio::SymSource;
+use crate::eq::{EqShared, EqSource};
+use crate::viz::{Tap, TapSource};
 use rodio::{OutputStream, Sink};
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
@@ -16,6 +18,8 @@ const TICK: Duration = Duration::from_millis(100);
 enum Cmd {
     Load { gen: u64, bytes: Vec<u8> },
     Toggle,
+    Play,
+    Pause,
     Seek(Duration),
     Volume(f32),
     Stop,
@@ -37,13 +41,15 @@ struct Shared {
     error: Option<String>,
 }
 
+/// Klonlanabilir: arayüz, devam ettirici ve medya tuşları aynı ses thread'ini kullanır.
+#[derive(Clone)]
 pub struct Player {
     tx: Sender<Cmd>,
     shared: Arc<Mutex<Shared>>,
 }
 
 impl Player {
-    pub fn new(repaint: Repaint) -> Self {
+    pub fn new(repaint: Repaint, eq: Arc<EqShared>, tap: Arc<Tap>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let thread_shared = shared.clone();
@@ -52,7 +58,9 @@ impl Player {
             .spawn(move || {
                 let crash_shared = thread_shared.clone();
                 let crash_repaint = repaint.clone();
-                if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| run(rx, thread_shared, repaint))) {
+                if let Err(p) =
+                    panic::catch_unwind(AssertUnwindSafe(|| run(rx, thread_shared, repaint, eq, tap)))
+                {
                     if let Ok(mut sh) = crash_shared.lock() {
                         sh.error = Some(tf!(
                             "ses sistemi çöktü: {}",
@@ -73,6 +81,12 @@ impl Player {
     pub fn toggle(&self) {
         let _ = self.tx.send(Cmd::Toggle);
     }
+    pub fn play(&self) {
+        let _ = self.tx.send(Cmd::Play);
+    }
+    pub fn pause(&self) {
+        let _ = self.tx.send(Cmd::Pause);
+    }
     pub fn seek(&self, to: Duration) {
         let _ = self.tx.send(Cmd::Seek(to));
     }
@@ -85,6 +99,10 @@ impl Player {
 
     pub fn status(&self) -> Status {
         self.shared.lock().unwrap().status.clone()
+    }
+    /// Bitti bilgisini silmeden okur (arayüz uyurken devam ettirici için).
+    pub fn peek_ended(&self) -> Option<u64> {
+        self.shared.lock().unwrap().ended
     }
     pub fn take_ended(&self) -> Option<u64> {
         self.shared.lock().unwrap().ended.take()
@@ -104,7 +122,7 @@ pub fn panic_text(p: &Box<dyn Any + Send>) -> String {
     }
 }
 
-fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
+fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<EqShared>, tap: Arc<Tap>) {
     let report = |msg: String| {
         shared.lock().unwrap().error = Some(msg);
         repaint();
@@ -136,6 +154,7 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                 }
                 gen = g;
                 end_reported = true;
+                shared.lock().unwrap().ended = None;
                 // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
                 let decoded = panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes)));
                 let decoded = match decoded {
@@ -146,7 +165,7 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                     Ok(source) => match Sink::try_new(&handle) {
                         Ok(s) => {
                             s.set_volume(volume);
-                            s.append(source);
+                            s.append(TapSource::new(EqSource::new(source, eq.clone()), tap.clone()));
                             sink = Some(s);
                             end_reported = false;
                         }
@@ -166,6 +185,16 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                     } else {
                         s.pause();
                     }
+                }
+            }
+            Ok(Cmd::Play) => {
+                if let Some(s) = &sink {
+                    s.play();
+                }
+            }
+            Ok(Cmd::Pause) => {
+                if let Some(s) = &sink {
+                    s.pause();
                 }
             }
             Ok(Cmd::Seek(to)) => {

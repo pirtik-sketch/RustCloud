@@ -115,9 +115,26 @@ pub struct Track {
     pub track_authorization: Option<String>,
     pub media: Option<Media>,
     pub permalink_url: Option<String>,
+    pub created_at: Option<String>,
 }
 
 impl Track {
+    /// "2026-08-17T10:00:00Z" → "17.08.2026"
+    pub fn date(&self) -> String {
+        let d = self.created_at.as_deref().unwrap_or("");
+        let parts: Vec<&str> = d.get(..10).unwrap_or("").split('-').collect();
+        match parts.as_slice() {
+            [y, m, day] => format!("{day}.{m}.{y}"),
+            _ => String::new(),
+        }
+    }
+
+    pub fn transcoding_badge(&self) -> String {
+        self.pick_transcoding()
+            .map(|t| crate::util::format_badge(t.preset.as_deref().unwrap_or(""), t.protocol()))
+            .unwrap_or_default()
+    }
+
     pub fn title(&self) -> &str {
         self.title.as_deref().unwrap_or("")
     }
@@ -477,6 +494,19 @@ impl Sc {
             page = self.api(&strip_query_param(&next, "client_id"), &[])?;
         }
         Ok(out)
+    }
+
+    /// Otomatik oynatma için benzer parçalar
+    pub fn related(&self, track: u64) -> Res<Vec<Track>> {
+        let page: Page = self.api(&format!("{API_URL}/tracks/{track}/related"), &[("limit", "30")])?;
+        Ok(tracks_from(page.collection))
+    }
+
+    pub fn tracks_page_first(&self, url: &str) -> Res<(Vec<Track>, Option<String>)> {
+        match self.track_page(url, true)? {
+            LibPage::Tracks(t, n) => Ok((t, n)),
+            LibPage::Entries(..) => Ok((Vec::new(), None)),
+        }
     }
 
     /// GitHub'daki son sürüm: (etiket, sayfa adresi)

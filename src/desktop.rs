@@ -1,0 +1,331 @@
+//! Rust, desktop.rs, masaüstü entegrasyonu — medya tuşları (souvlaki: Windows SMTC / Linux MPRIS),
+//! Windows tepsi simgesi, pencereyi gizle/göster (Win32), bilgisayarla başlatma
+
+use crate::continuer::Shared as ContShared;
+use crate::player::Player;
+use crate::settings::Autostart;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Remote {
+    Next,
+    Prev,
+    Show,
+}
+
+pub struct Desktop {
+    hwnd: Arc<AtomicIsize>,
+    tx: Sender<Remote>,
+    rx: Receiver<Remote>,
+    controls: Option<souvlaki::MediaControls>,
+    #[cfg(windows)]
+    _tray: Option<tray_icon::TrayIcon>,
+    last_meta: Option<u64>,
+    last_playing: Option<bool>,
+    initialized: bool,
+}
+
+impl Desktop {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            hwnd: Arc::new(AtomicIsize::new(0)),
+            tx,
+            rx,
+            controls: None,
+            #[cfg(windows)]
+            _tray: None,
+            last_meta: None,
+            last_playing: None,
+            initialized: false,
+        }
+    }
+
+    /// İlk karede, pencere oluştuktan sonra çağrılır.
+    pub fn init(
+        &mut self,
+        frame: &eframe::Frame,
+        ctx: &eframe::egui::Context,
+        player: Player,
+        cont: Arc<Mutex<ContShared>>,
+        media_keys: bool,
+    ) {
+        if self.initialized {
+            return;
+        }
+        self.initialized = true;
+        self.hwnd.store(window_handle(frame), Ordering::Relaxed);
+        if media_keys {
+            self.controls = media_controls(
+                self.hwnd.load(Ordering::Relaxed),
+                ctx,
+                player.clone(),
+                cont.clone(),
+                self.tx.clone(),
+            );
+        }
+        #[cfg(windows)]
+        {
+            self._tray = tray(ctx, player, self.hwnd.clone(), self.tx.clone());
+        }
+        #[cfg(not(windows))]
+        let _ = (player, cont);
+    }
+
+    pub fn poll(&self) -> Vec<Remote> {
+        self.rx.try_iter().collect()
+    }
+
+    pub fn has_tray(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self._tray.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Medya tuşları penceresindeki bilgileri günceller (yalnızca değişince).
+    pub fn update_media(&mut self, track: Option<&crate::sc::Track>, playing: bool, pos_ms: u64) {
+        let Some(c) = self.controls.as_mut() else { return };
+        let id = track.map(|t| t.id);
+        if id != self.last_meta {
+            self.last_meta = id;
+            self.last_playing = None;
+            if let Some(t) = track {
+                let cover = t.art_url("t500x500");
+                let _ = c.set_metadata(souvlaki::MediaMetadata {
+                    title: Some(t.title()),
+                    artist: Some(t.artist()),
+                    album: None,
+                    cover_url: cover.as_deref(),
+                    duration: Some(Duration::from_millis(t.duration_ms())),
+                });
+            }
+        }
+        if self.last_playing != Some(playing) {
+            self.last_playing = Some(playing);
+            let progress = Some(souvlaki::MediaPosition(Duration::from_millis(pos_ms)));
+            let _ = c.set_playback(if track.is_none() {
+                souvlaki::MediaPlayback::Stopped
+            } else if playing {
+                souvlaki::MediaPlayback::Playing { progress }
+            } else {
+                souvlaki::MediaPlayback::Paused { progress }
+            });
+        }
+    }
+
+    pub fn hide_window(&self) {
+        #[cfg(windows)]
+        win::show(self.hwnd.load(Ordering::Relaxed), false);
+    }
+
+    pub fn show_window(&self) {
+        #[cfg(windows)]
+        win::show(self.hwnd.load(Ordering::Relaxed), true);
+    }
+}
+
+fn window_handle(frame: &eframe::Frame) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match frame.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        _ => 0,
+    }
+}
+
+fn media_controls(
+    hwnd: isize,
+    ctx: &eframe::egui::Context,
+    player: Player,
+    cont: Arc<Mutex<ContShared>>,
+    tx: Sender<Remote>,
+) -> Option<souvlaki::MediaControls> {
+    #[cfg(windows)]
+    let hwnd = if hwnd == 0 {
+        return None;
+    } else {
+        Some(hwnd as *mut std::ffi::c_void)
+    };
+    #[cfg(not(windows))]
+    let hwnd = {
+        let _ = hwnd;
+        None
+    };
+    let config = souvlaki::PlatformConfig {
+        dbus_name: "rustcloud",
+        display_name: "RustCloud",
+        hwnd,
+    };
+    let mut controls = souvlaki::MediaControls::new(config).ok()?;
+    let ctx = ctx.clone();
+    let attached = controls.attach(move |event: souvlaki::MediaControlEvent| {
+        use souvlaki::MediaControlEvent as E;
+        match event {
+            // oynat/duraklat doğrudan ses thread'ine gider: pencere gizliyken de çalışır
+            E::Toggle => player.toggle(),
+            E::Play => player.play(),
+            E::Pause => player.pause(),
+            E::Next => {
+                if let Ok(mut c) = cont.lock() {
+                    c.skip_next = true;
+                }
+                let _ = tx.send(Remote::Next);
+            }
+            E::Previous => {
+                let _ = tx.send(Remote::Prev);
+            }
+            E::Raise => {
+                let _ = tx.send(Remote::Show);
+            }
+            _ => {}
+        }
+        ctx.request_repaint();
+    });
+    attached.ok()?;
+    Some(controls)
+}
+
+#[cfg(windows)]
+fn tray(
+    ctx: &eframe::egui::Context,
+    player: Player,
+    hwnd: Arc<AtomicIsize>,
+    tx: Sender<Remote>,
+) -> Option<tray_icon::TrayIcon> {
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let png = include_bytes!("../assets/icon-256.png");
+    let img = image::load_from_memory(png).ok()?.to_rgba8();
+    let small = image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Triangle);
+    let icon = tray_icon::Icon::from_rgba(small.into_raw(), 32, 32).ok()?;
+
+    let show = MenuItem::new(t!("RustCloud'u göster", "Show RustCloud"), true, None);
+    let toggle = MenuItem::new(t!("Oynat / Duraklat", "Play / Pause"), true, None);
+    let quit = MenuItem::new(t!("Çık", "Quit"), true, None);
+    let menu = Menu::new();
+    menu.append(&show).ok()?;
+    menu.append(&toggle).ok()?;
+    menu.append(&PredefinedMenuItem::separator()).ok()?;
+    menu.append(&quit).ok()?;
+    let (show_id, toggle_id, quit_id) = (show.id().clone(), toggle.id().clone(), quit.id().clone());
+
+    // olaylar pencere gizliyken de gelsin diye doğrudan işleyici (arayüz döngüsüne bağlı değil)
+    {
+        let hwnd = hwnd.clone();
+        let tx = tx.clone();
+        let ctx = ctx.clone();
+        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+            if e.id == show_id {
+                win::show(hwnd.load(Ordering::Relaxed), true);
+                let _ = tx.send(Remote::Show);
+                ctx.request_repaint();
+            } else if e.id == toggle_id {
+                player.toggle();
+            } else if e.id == quit_id {
+                std::process::exit(0);
+            }
+        }));
+    }
+    {
+        let ctx = ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                win::show(hwnd.load(Ordering::Relaxed), true);
+                let _ = tx.send(Remote::Show);
+                ctx.request_repaint();
+            }
+        }));
+    }
+
+    TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_tooltip("RustCloud")
+        .with_icon(icon)
+        .build()
+        .ok()
+}
+
+#[cfg(windows)]
+mod win {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
+    };
+
+    pub fn show(hwnd: isize, visible: bool) {
+        if hwnd == 0 {
+            return;
+        }
+        let h = hwnd as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            if visible {
+                ShowWindow(h, SW_SHOW);
+                ShowWindow(h, SW_RESTORE);
+                SetForegroundWindow(h);
+            } else {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+}
+
+/// Bilgisayarla başlatma: Windows'ta HKCU\...\Run, Linux'ta ~/.config/autostart
+pub fn set_autostart(mode: Autostart) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let arg = if mode == Autostart::Tray { " --tray" } else { "" };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let mut cmd = std::process::Command::new("reg");
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if mode == Autostart::Off {
+            cmd.args(["delete", KEY, "/v", "RustCloud", "/f"]);
+            let _ = cmd.status();
+            return Ok(());
+        }
+        let value = format!("\"{}\"{arg}", exe.display());
+        let status = cmd
+            .args(["add", KEY, "/v", "RustCloud", "/t", "REG_SZ", "/d", &value, "/f"])
+            .status()
+            .map_err(|e| e.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("reg add".into())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+            .ok_or("HOME yok")?
+            .join("autostart");
+        let file = dir.join("rustcloud.desktop");
+        if mode == Autostart::Off {
+            let _ = std::fs::remove_file(file);
+            return Ok(());
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let body = format!(
+            "[Desktop Entry]\nType=Application\nName=RustCloud\nExec=\"{}\"{arg}\nX-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        std::fs::write(file, body).map_err(|e| e.to_string())
+    }
+}

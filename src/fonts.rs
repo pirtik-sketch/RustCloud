@@ -12,6 +12,16 @@ const BASE: &[&str] = &[
     "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
 ];
 
+/// Başlıklar için kalın yazı tipi
+#[cfg(windows)]
+const BOLD: &[&str] = &["segoeuib.ttf"];
+#[cfg(not(windows))]
+const BOLD: &[&str] = &[
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+];
+
 /// Çince/Japonca/Korece — 5–20 MB, sadece böyle bir başlık görülünce yüklenir
 #[cfg(windows)]
 const CJK: &[&str] = &["msyh.ttc", "malgun.ttf", "meiryo.ttc"];
@@ -102,5 +112,31 @@ fn build(with_cjk: bool) -> FontDefinitions {
     if with_cjk {
         add("cjk-", CJK, cfg!(not(windows)));
     }
+    // Windows'ta Segoe UI ana yazı tipi olsun (yerli görünüm)
+    #[cfg(windows)]
+    if let Some(list) = defs.families.get_mut(&FontFamily::Proportional) {
+        if let Some(pos) = list.iter().position(|k| k == "base-segoeui.ttf") {
+            let k = list.remove(pos);
+            list.insert(0, k);
+        }
+    }
+    // kalın aile: kalın font + normal ailenin geri kalanı (yedekler için)
+    let mut has_bold = false;
+    for name in BOLD {
+        if let Ok(bytes) = std::fs::read(resolve(name)) {
+            defs.font_data.insert("bold".into(), FontData::from_owned(bytes));
+            let mut fam = vec!["bold".to_owned()];
+            fam.extend(
+                defs.families
+                    .get(&FontFamily::Proportional)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            defs.families.insert(FontFamily::Name("bold".into()), fam);
+            has_bold = true;
+            break;
+        }
+    }
+    crate::theme::set_has_bold(has_bold);
     defs
 }

@@ -1,0 +1,1658 @@
+//! Rust, app/mod.rs, uygulama durumu ve mantığı — sayfalar, gezinme geçmişi, sıra, hesap, arka plan işleri.
+//! Arayüz parçaları alt modüllerde: topbar, sidebar, pages, playerbar, settings_page, queue_panel, mini, widgets.
+
+mod mini;
+mod pages;
+mod playerbar;
+mod queue_panel;
+mod settings_page;
+mod sidebar;
+mod topbar;
+mod widgets;
+
+use crate::continuer::Continuer;
+use crate::desktop::{Desktop, Remote};
+use crate::discord::{Activity, Discord};
+use crate::eq::EqShared;
+use crate::fonts::Fonts;
+use crate::i18n;
+use crate::player::{Player, Status};
+use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Res, Sc, Track, PAGE};
+use crate::session;
+use crate::settings::{self, Settings, ThemePref};
+use crate::theme;
+use crate::util::{normalize_token, pick_next};
+use crate::viz::Tap;
+use eframe::egui::{self, Color32, TextureId};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const ART_CACHE_MAX: usize = 220;
+const ART_INFLIGHT_MAX: usize = 6;
+const ART_STALE_FRAMES: u64 = 30;
+const WAVE_BUCKETS: usize = 600;
+const NOTICE_TTL: Duration = Duration::from_secs(6);
+const HISTORY_MAX: usize = 30;
+pub(crate) const QUICK_TAGS: [&str; 8] = [
+    "lofi",
+    "phonk",
+    "deep house",
+    "techno",
+    "türkçe rap",
+    "ambient",
+    "drum and bass",
+    "city pop",
+];
+
+/// Listenin devamı nereden gelir
+#[derive(Clone)]
+enum More {
+    Search { q: String, offset: u32 },
+    Href(String),
+    LibHref(Library, String),
+}
+
+enum Msg {
+    Tracks {
+        seq: u64,
+        append: bool,
+        title: Option<String>,
+        res: Res<(Vec<Track>, Option<More>)>,
+    },
+    Entries {
+        seq: u64,
+        append: bool,
+        res: Res<(Vec<Entry>, Option<More>)>,
+    },
+    Me {
+        from_disk: bool,
+        res: Res<(String, Me)>,
+    },
+    LikedIds(Res<HashSet<u64>>),
+    FollowingIds(Res<HashSet<u64>>),
+    LibPlaylists(Res<Vec<Entry>>),
+    LibArtists(Res<Vec<Entry>>),
+    Related {
+        gen: u64,
+        res: Res<Vec<Track>>,
+    },
+    Audio {
+        gen: u64,
+        res: Res<Vec<u8>>,
+    },
+    Art {
+        url: String,
+        img: Option<(egui::ColorImage, Color32)>,
+    },
+    Wave {
+        id: u64,
+        res: Res<Vec<f32>>,
+    },
+    Update(Res<(String, String)>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sleep {
+    Off,
+    At(Instant),
+    EndOfTrack,
+}
+
+enum ArtSlot {
+    Queued(u64),
+    Loading,
+    Ready(egui::TextureHandle, u64, Color32),
+    Failed,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Repeat {
+    Off,
+    All,
+    One,
+}
+
+impl Repeat {
+    fn cycle(self) -> Self {
+        match self {
+            Repeat::Off => Repeat::All,
+            Repeat::All => Repeat::One,
+            Repeat::One => Repeat::Off,
+        }
+    }
+    fn to_u8(self) -> u8 {
+        self as u8
+    }
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Repeat::All,
+            2 => Repeat::One,
+            _ => Repeat::Off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Home,
+    Tracks,
+    Entries,
+    Settings,
+    Visualizer,
+}
+
+/// Başlık görselinin türü
+#[derive(Clone, Copy, PartialEq)]
+enum ArtKind {
+    Image,
+    Round,
+    Likes,
+    Feed,
+    Search,
+}
+
+/// Kenar çubuğunda seçili öğe
+#[derive(Clone, Copy, PartialEq)]
+enum SideKey {
+    Home,
+    Search,
+    Likes,
+    Feed,
+    Entry(u64),
+    Lib(Library),
+}
+
+#[derive(Clone)]
+struct Page {
+    view: View,
+    label: String,
+    title: String,
+    art: Option<String>,
+    art_kind: ArtKind,
+    tracks: Vec<Track>,
+    entries: Vec<Entry>,
+    more: Option<More>,
+    side: Option<SideKey>,
+    link: Option<String>,
+    filter: String,
+}
+
+impl Page {
+    fn simple(view: View, side: Option<SideKey>) -> Self {
+        Self {
+            view,
+            label: String::new(),
+            title: String::new(),
+            art: None,
+            art_kind: ArtKind::Image,
+            tracks: Vec::new(),
+            entries: Vec::new(),
+            more: None,
+            side,
+            link: None,
+            filter: String::new(),
+        }
+    }
+}
+
+pub struct App {
+    ctx: egui::Context,
+    sc: Arc<Sc>,
+    player: Player,
+    pstat: Status,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    eq: Arc<EqShared>,
+    tap: Arc<Tap>,
+    cont: Continuer,
+    desktop: Desktop,
+
+    // gezinme
+    page: Page,
+    back_stack: Vec<Page>,
+    fwd_stack: Vec<Page>,
+    scroll_reset: bool,
+    query: String,
+    focus_search: bool,
+    search_seq: u64,
+    searching: bool,
+    selected: Option<u64>,
+
+    // hesap ve kitaplık
+    me: Option<Me>,
+    login_open: bool,
+    login_input: String,
+    login_busy: bool,
+    liked: HashSet<u64>,
+    following: HashSet<u64>,
+    lib_playlists: Vec<Entry>,
+    lib_artists: Vec<Entry>,
+    sidebar_tab: u8,
+    refresh_on_focus: bool,
+    was_focused: bool,
+
+    // ayarlar ve masaüstü
+    settings: Settings,
+    settings_filter: String,
+    fonts: Fonts,
+    discord: Discord,
+    discord_key: Option<(u64, bool, i64)>,
+    update: Option<(String, String)>,
+    update_checking: bool,
+    sleep: Sleep,
+    mini: bool,
+    full_size: egui::Vec2,
+    queue_open: bool,
+    shortcuts_open: bool,
+    start_hidden: bool,
+    system_dark: Option<bool>,
+
+    // çalma
+    queue: Arc<Vec<Track>>,
+    cur: Option<usize>,
+    gen: u64,
+    loading: bool,
+    load_progress: Arc<AtomicU32>,
+    cancel: Arc<AtomicBool>,
+    wave: Option<(u64, Vec<f32>)>,
+    badge: String,
+    autoplay_pending: bool,
+    shuffle: bool,
+    repeat: Repeat,
+    volume: f32,
+    muted: bool,
+
+    // görselleştirici
+    viz_bands: Vec<f32>,
+    viz_scope: Vec<f32>,
+
+    // kapak önbelleği
+    art: HashMap<String, ArtSlot>,
+    art_queue: VecDeque<String>,
+    art_inflight: usize,
+
+    notice: Option<(String, bool, Instant)>,
+    rng: u64,
+    frame: u64,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        let fonts = Fonts::install(&ctx);
+        let settings = settings::load();
+        i18n::apply(settings.lang);
+        let (tx, rx) = mpsc::channel();
+        let eq = EqShared::new(settings.eq);
+        let tap = Tap::new();
+        let repaint_ctx = ctx.clone();
+        let player = Player::new(
+            Arc::new(move || repaint_ctx.request_repaint()),
+            eq.clone(),
+            tap.clone(),
+        );
+        player.set_volume(settings.volume * settings.volume);
+        let rng = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9)
+            | 1;
+        let sc = Arc::new(Sc::new());
+        let cont = Continuer::new(sc.clone(), player.clone());
+        let stored = session::load();
+        let start_hidden = std::env::args().any(|a| a == "--tray");
+        let mut app = Self {
+            ctx,
+            sc,
+            player,
+            pstat: Status::default(),
+            tx,
+            rx,
+            eq,
+            tap,
+            cont,
+            desktop: Desktop::new(),
+            page: Page::simple(View::Home, Some(SideKey::Home)),
+            back_stack: Vec::new(),
+            fwd_stack: Vec::new(),
+            scroll_reset: false,
+            query: String::new(),
+            focus_search: false,
+            search_seq: 0,
+            searching: false,
+            selected: None,
+            me: None,
+            login_open: false,
+            login_input: String::new(),
+            login_busy: stored.is_some(),
+            liked: HashSet::new(),
+            following: HashSet::new(),
+            lib_playlists: Vec::new(),
+            lib_artists: Vec::new(),
+            sidebar_tab: 0,
+            refresh_on_focus: false,
+            was_focused: true,
+            shuffle: settings.shuffle,
+            repeat: Repeat::from_u8(settings.repeat),
+            volume: settings.volume,
+            settings,
+            settings_filter: String::new(),
+            fonts,
+            discord: Discord::new(),
+            discord_key: None,
+            update: None,
+            update_checking: false,
+            sleep: Sleep::Off,
+            mini: false,
+            full_size: egui::vec2(1280.0, 800.0),
+            queue_open: false,
+            shortcuts_open: false,
+            start_hidden,
+            system_dark: None,
+            queue: Arc::new(Vec::new()),
+            cur: None,
+            gen: 0,
+            loading: false,
+            load_progress: Arc::new(AtomicU32::new(0)),
+            cancel: Arc::new(AtomicBool::new(false)),
+            wave: None,
+            badge: String::new(),
+            autoplay_pending: false,
+            muted: false,
+            viz_bands: vec![0.0; 48],
+            viz_scope: Vec::new(),
+            art: HashMap::new(),
+            art_queue: VecDeque::new(),
+            art_inflight: 0,
+            notice: None,
+            rng,
+            frame: 0,
+        };
+        app.apply_theme();
+        if app.settings.auto_update {
+            app.check_update();
+        }
+        if let Some(token) = stored {
+            app.verify_token(token, true);
+        }
+        app
+    }
+
+    // ---------- durum ----------
+
+    fn current(&self) -> Option<&Track> {
+        self.cur.and_then(|i| self.queue.get(i))
+    }
+
+    fn current_id(&self) -> Option<u64> {
+        self.current().map(|t| t.id)
+    }
+
+    fn pos_ms(&self) -> u64 {
+        if self.loading || self.pstat.gen != self.gen {
+            0
+        } else {
+            self.pstat.pos.as_millis() as u64
+        }
+    }
+
+    fn is_playing(&self) -> bool {
+        !self.loading && self.pstat.gen == self.gen && self.pstat.active && !self.pstat.paused
+    }
+
+    fn notify(&mut self, msg: impl Into<String>, is_err: bool) {
+        self.notice = Some((msg.into(), is_err, Instant::now()));
+    }
+
+    fn spawn(&self, job: impl FnOnce() -> Msg + Send + 'static) {
+        let (tx, ctx) = (self.tx.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            ctx.request_repaint();
+        });
+    }
+
+    fn next_rand(&mut self) -> u64 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.rng = x;
+        x
+    }
+
+    fn save_settings(&mut self) {
+        self.settings.volume = self.volume;
+        self.settings.shuffle = self.shuffle;
+        self.settings.repeat = self.repeat.to_u8();
+        settings::save(&self.settings);
+    }
+
+    fn apply_theme(&mut self) {
+        let dark = match self.settings.theme {
+            ThemePref::Dark => true,
+            ThemePref::Light => false,
+            ThemePref::System => self.system_dark.unwrap_or(true),
+        };
+        theme::set(&self.ctx, dark, theme::from_u32(self.settings.accent));
+    }
+
+    fn check_update(&mut self) {
+        self.update_checking = true;
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Update(sc.latest_release()));
+    }
+
+    // ---------- gezinme ----------
+
+    fn navigate(&mut self, page: Page) {
+        let old = std::mem::replace(&mut self.page, page);
+        self.back_stack.push(old);
+        if self.back_stack.len() > HISTORY_MAX {
+            self.back_stack.remove(0);
+        }
+        self.fwd_stack.clear();
+        self.scroll_reset = true;
+        self.selected = None;
+    }
+
+    fn go_back(&mut self) {
+        if let Some(prev) = self.back_stack.pop() {
+            let cur = std::mem::replace(&mut self.page, prev);
+            self.fwd_stack.push(cur);
+            self.search_seq += 1;
+            self.searching = false;
+            self.scroll_reset = true;
+        }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(next) = self.fwd_stack.pop() {
+            let cur = std::mem::replace(&mut self.page, next);
+            self.back_stack.push(cur);
+            self.search_seq += 1;
+            self.searching = false;
+            self.scroll_reset = true;
+        }
+    }
+
+    fn go_home(&mut self) {
+        if self.page.view != View::Home {
+            self.navigate(Page::simple(View::Home, Some(SideKey::Home)));
+        }
+    }
+
+    fn open_settings(&mut self) {
+        if self.page.view != View::Settings {
+            self.navigate(Page::simple(View::Settings, None));
+        }
+    }
+
+    fn open_visualizer(&mut self) {
+        if self.page.view != View::Visualizer {
+            self.navigate(Page::simple(View::Visualizer, None));
+        }
+    }
+
+    /// Yeni liste sayfası aç ve içeriğini arka planda yükle.
+    fn open_tracks(
+        &mut self,
+        page: Page,
+        job: impl FnOnce(&Sc) -> Res<(Vec<Track>, Option<More>)> + Send + 'static,
+    ) {
+        self.search_seq += 1;
+        self.searching = true;
+        let seq = self.search_seq;
+        self.navigate(page);
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Tracks {
+            seq,
+            append: false,
+            title: None,
+            res: job(&sc),
+        });
+    }
+
+    // ---------- arama ----------
+
+    fn submit_search(&mut self) {
+        let q = self.query.trim().to_owned();
+        if q.is_empty() {
+            return;
+        }
+        let mut page = Page::simple(View::Tracks, Some(SideKey::Search));
+        page.art_kind = ArtKind::Search;
+        if q.contains("soundcloud.com/") {
+            page.label = t!("Bağlantı", "Link").to_owned();
+            page.title = q.clone();
+            page.link = Some(q.clone());
+            self.search_seq += 1;
+            self.searching = true;
+            let seq = self.search_seq;
+            self.navigate(page);
+            let sc = self.sc.clone();
+            self.spawn(move || match sc.resolve(&q) {
+                Ok((title, list)) => Msg::Tracks {
+                    seq,
+                    append: false,
+                    title: Some(title),
+                    res: Ok((list, None)),
+                },
+                Err(e) => Msg::Tracks {
+                    seq,
+                    append: false,
+                    title: None,
+                    res: Err(e),
+                },
+            });
+        } else {
+            page.label = t!("Arama sonuçları", "Search results").to_owned();
+            page.title = format!("“{q}”");
+            self.open_tracks(page, move |sc| search_page(sc, q, 0));
+        }
+    }
+
+    fn load_more(&mut self) {
+        if self.searching {
+            return;
+        }
+        let Some(more) = self.page.more.take() else { return };
+        let (seq, sc) = (self.search_seq, self.sc.clone());
+        self.searching = true;
+        match more {
+            More::Search { q, offset } => self.spawn(move || Msg::Tracks {
+                seq,
+                append: true,
+                title: None,
+                res: search_page(&sc, q, offset),
+            }),
+            More::Href(href) => self.spawn(move || Msg::Tracks {
+                seq,
+                append: true,
+                title: None,
+                res: sc.tracks_next(&href).map(|(t, n)| (t, n.map(More::Href))),
+            }),
+            More::LibHref(lib, href) => {
+                self.spawn(move || lib_msg(seq, true, lib, sc.library_next(lib, &href)))
+            }
+        }
+    }
+
+    // ---------- hesap ----------
+
+    fn verify_token(&mut self, token: String, from_disk: bool) {
+        self.login_busy = true;
+        self.sc.set_token(Some(token.clone()));
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Me {
+            from_disk,
+            res: sc.me().map(|me| (token, me)),
+        });
+    }
+
+    fn submit_login(&mut self) {
+        match normalize_token(&self.login_input) {
+            Some(token) => self.verify_token(token, false),
+            None => self.notify(
+                t!(
+                    "Bu bir oturum anahtarına benzemiyor (2- ile başlayan değer)",
+                    "That doesn't look like a session token (it starts with 2-)"
+                ),
+                true,
+            ),
+        }
+    }
+
+    fn logout(&mut self) {
+        self.sc.set_token(None);
+        session::clear();
+        self.me = None;
+        self.liked.clear();
+        self.following.clear();
+        self.lib_playlists.clear();
+        self.lib_artists.clear();
+        self.refresh_on_focus = false;
+        self.back_stack.clear();
+        self.fwd_stack.clear();
+        self.page = Page::simple(View::Home, Some(SideKey::Home));
+        self.notify(t!("Çıkış yapıldı", "Signed out"), false);
+    }
+
+    fn load_account_data(&self) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            return;
+        };
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::LikedIds(sc.liked_ids()));
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::FollowingIds(sc.following_ids(me_id)));
+    }
+
+    fn load_library_lists(&self) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            return;
+        };
+        let sc = self.sc.clone();
+        self.spawn(move || {
+            Msg::LibPlaylists(sc.library(Library::Playlists, me_id).map(|p| match p {
+                LibPage::Entries(e, _) => e,
+                LibPage::Tracks(..) => Vec::new(),
+            }))
+        });
+        let sc = self.sc.clone();
+        self.spawn(move || {
+            Msg::LibArtists(sc.library(Library::Followings, me_id).map(|p| match p {
+                LibPage::Entries(e, _) => e,
+                LibPage::Tracks(..) => Vec::new(),
+            }))
+        });
+    }
+
+    fn open_library(&mut self, lib: Library) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            self.login_open = true;
+            return;
+        };
+        let mut page = Page::simple(
+            if matches!(lib, Library::Feed | Library::Likes) {
+                View::Tracks
+            } else {
+                View::Entries
+            },
+            Some(match lib {
+                Library::Likes => SideKey::Likes,
+                Library::Feed => SideKey::Feed,
+                other => SideKey::Lib(other),
+            }),
+        );
+        page.label = t!("Çalma listesi", "Playlist").to_owned();
+        page.title = lib.title().to_owned();
+        page.art_kind = match lib {
+            Library::Likes => ArtKind::Likes,
+            Library::Feed => ArtKind::Feed,
+            _ => ArtKind::Image,
+        };
+        if lib == Library::Likes {
+            page.title = t!("Beğenilenler", "Liked tracks").to_owned();
+            page.link = self
+                .me
+                .as_ref()
+                .map(|_| "https://soundcloud.com/you/likes".to_owned());
+        }
+        self.search_seq += 1;
+        self.searching = true;
+        let seq = self.search_seq;
+        self.navigate(page);
+        let sc = self.sc.clone();
+        self.spawn(move || lib_msg(seq, false, lib, sc.library(lib, me_id)));
+    }
+
+    fn open_entry(&mut self, entry: Entry) {
+        let mut page = Page::simple(View::Tracks, Some(SideKey::Entry(entry_id(&entry))));
+        page.title = entry.title.clone();
+        page.link = entry.url.clone();
+        page.art = entry
+            .art_url
+            .as_ref()
+            .map(|u| u.replacen("-t67x67.", "-t500x500.", 1));
+        match entry.kind {
+            EntryKind::Playlist(_) => {
+                page.label = t!("Çalma listesi", "Playlist").to_owned();
+                page.art_kind = ArtKind::Image;
+            }
+            EntryKind::User(_) => {
+                page.label = t!("Sanatçı", "Artist").to_owned();
+                page.art_kind = ArtKind::Round;
+            }
+        }
+        let kind = entry.kind;
+        self.open_tracks(page, move |sc| {
+            sc.open_entry(kind).map(|(t, n)| (t, n.map(More::Href)))
+        });
+    }
+
+    /// Parçanın sanatçısının sayfasını uygulama içinde aç
+    fn open_artist_of(&mut self, track: &Track) {
+        let Some(uid) = track.artist_id() else { return };
+        let entry = Entry {
+            kind: EntryKind::User(uid),
+            title: track.artist().to_owned(),
+            subtitle: String::new(),
+            art_url: track
+                .user
+                .as_ref()
+                .and_then(|u| u.avatar_url.clone())
+                .map(|u| u.replacen("-large.", "-t67x67.", 1)),
+            url: track.artist_url(),
+        };
+        self.open_entry(entry);
+    }
+
+    /// SoundCloud yazma isteklerini bot korumasıyla kestiği için beğen/takip/playlist
+    /// işlemleri ilgili sayfa tarayıcıda açılarak yapılır.
+    fn open_on_soundcloud(&mut self, url: Option<String>, action: &str) {
+        match url.filter(|u| u.starts_with("https://soundcloud.com/")) {
+            Some(u) => {
+                self.ctx.open_url(egui::OpenUrl::new_tab(u));
+                self.refresh_on_focus = true;
+                self.notify(
+                    tf!(
+                        "{} için SoundCloud tarayıcıda açıldı",
+                        "Opened SoundCloud in your browser to {}",
+                        action
+                    ),
+                    false,
+                );
+            }
+            None => self.notify(
+                t!(
+                    "Bu öğenin SoundCloud bağlantısı yok",
+                    "This item has no SoundCloud link"
+                ),
+                true,
+            ),
+        }
+    }
+
+    fn copy(&mut self, text: String) {
+        self.ctx.copy_text(text);
+        self.notify(t!("Panoya kopyalandı", "Copied to clipboard"), false);
+    }
+
+    // ---------- çalma ----------
+
+    fn start(&mut self, i: usize) {
+        let Some(track) = self.queue.get(i).cloned() else {
+            return;
+        };
+        self.cur = Some(i);
+        self.gen += 1;
+        let gen = self.gen;
+        self.cancel.store(true, Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
+        self.load_progress = Arc::new(AtomicU32::new(0));
+        self.loading = true;
+        self.badge = track.transcoding_badge();
+        self.player.stop();
+        let (sc, cancel, progress) = (self.sc.clone(), self.cancel.clone(), self.load_progress.clone());
+        let t = track.clone();
+        self.spawn(move || Msg::Audio {
+            gen,
+            res: sc.fetch_audio(&t, &progress, &cancel),
+        });
+        self.fetch_wave(&track);
+    }
+
+    fn fetch_wave(&mut self, track: &Track) {
+        self.wave = None;
+        if let Some(url) = track.waveform_json_url() {
+            let (sc, id) = (self.sc.clone(), track.id);
+            self.spawn(move || Msg::Wave {
+                id,
+                res: sc.waveform(&url, WAVE_BUCKETS),
+            });
+        }
+    }
+
+    fn check_playable(&mut self, t: &Track) -> bool {
+        if t.is_playable() {
+            return true;
+        }
+        let msg = if t.is_drm_only() {
+            t!(
+                "Bu parça DRM korumalı, çalınamıyor",
+                "This track is DRM-protected and can't be played"
+            )
+        } else {
+            t!(
+                "Bu parçanın çalınabilir bir formatı yok",
+                "This track has no playable format"
+            )
+        };
+        self.notify(msg, true);
+        false
+    }
+
+    /// Sayfadaki i. parçayı çal; sayfa sıranın yerine geçer.
+    fn play_page(&mut self, i: usize) {
+        let Some(t) = self.page.tracks.get(i).cloned() else {
+            return;
+        };
+        if !self.check_playable(&t) {
+            return;
+        }
+        if self.current_id() == Some(t.id) && !self.loading && self.queue_is_page() {
+            self.toggle();
+            return;
+        }
+        self.queue = Arc::new(self.page.tracks.clone());
+        self.start(i);
+    }
+
+    fn queue_is_page(&self) -> bool {
+        self.queue.len() == self.page.tracks.len()
+            && self.queue.first().map(|t| t.id) == self.page.tracks.first().map(|t| t.id)
+    }
+
+    /// Büyük oynat düğmesi: sayfa çalıyorsa duraklat, değilse baştan (karıştırma açıksa rastgele) çal.
+    fn play_page_all(&mut self) {
+        if self.queue_is_page() && self.cur.is_some() {
+            self.toggle();
+            return;
+        }
+        let playable: Vec<usize> = (0..self.page.tracks.len())
+            .filter(|&i| self.page.tracks[i].is_playable())
+            .collect();
+        if playable.is_empty() {
+            return;
+        }
+        let i = if self.shuffle {
+            playable[(self.next_rand() % playable.len() as u64) as usize]
+        } else {
+            playable[0]
+        };
+        self.queue = Arc::new(self.page.tracks.clone());
+        self.start(i);
+    }
+
+    fn play_next_track(&mut self, t: Track) {
+        let q = Arc::make_mut(&mut self.queue);
+        let at = self.cur.map_or(0, |c| c + 1).min(q.len());
+        q.insert(at, t);
+        if self.cur.is_none() {
+            self.start(at);
+        } else {
+            self.notify(t!("Sıradaki olarak eklendi", "Will play next"), false);
+        }
+    }
+
+    fn add_to_queue(&mut self, t: Track) {
+        Arc::make_mut(&mut self.queue).push(t);
+        if self.cur.is_none() {
+            let last = self.queue.len() - 1;
+            self.start(last);
+        } else {
+            self.notify(t!("Sıraya eklendi", "Added to queue"), false);
+        }
+    }
+
+    fn remove_from_queue(&mut self, i: usize) {
+        if Some(i) == self.cur || i >= self.queue.len() {
+            return;
+        }
+        Arc::make_mut(&mut self.queue).remove(i);
+        if let Some(c) = self.cur {
+            if i < c {
+                self.cur = Some(c - 1);
+            }
+        }
+    }
+
+    fn toggle(&mut self) {
+        if self.loading {
+            return;
+        }
+        if self.pstat.gen == self.gen && self.pstat.active {
+            self.player.toggle();
+        } else if let Some(c) = self.cur {
+            self.start(c);
+        } else if self.page.view == View::Tracks && !self.page.tracks.is_empty() {
+            self.play_page_all();
+        }
+    }
+
+    fn next(&mut self, auto: bool) {
+        let Some(c) = self.cur else { return };
+        if auto && self.repeat == Repeat::One {
+            self.start(c);
+            return;
+        }
+        let playable: Vec<bool> = self.queue.iter().map(Track::is_playable).collect();
+        let r = self.next_rand();
+        match pick_next(&playable, c, self.shuffle, self.repeat == Repeat::All, r) {
+            Some(i) => self.start(i),
+            None if auto && self.settings.autoplay => self.request_autoplay(),
+            None => {}
+        }
+    }
+
+    fn request_autoplay(&mut self) {
+        let Some(id) = self.current_id() else { return };
+        if self.autoplay_pending {
+            return;
+        }
+        self.autoplay_pending = true;
+        let (sc, gen) = (self.sc.clone(), self.gen);
+        self.spawn(move || Msg::Related {
+            gen,
+            res: sc.related(id),
+        });
+    }
+
+    fn prev(&mut self) {
+        let Some(c) = self.cur else { return };
+        let earlier = (0..c).rev().find(|&i| self.queue[i].is_playable());
+        match earlier {
+            Some(i) if self.pos_ms() <= 3_000 => self.start(i),
+            _ => self.seek_frac(0.0),
+        }
+    }
+
+    fn seek_frac(&mut self, f: f32) {
+        if self.loading || self.pstat.gen != self.gen {
+            return;
+        }
+        let Some(dur) = self.current().map(Track::duration_ms) else {
+            return;
+        };
+        self.player.seek(Duration::from_millis(
+            (f.clamp(0.0, 1.0) as f64 * dur as f64) as u64,
+        ));
+    }
+
+    fn apply_volume(&self) {
+        let v = if self.muted {
+            0.0
+        } else {
+            self.volume * self.volume
+        };
+        self.player.set_volume(v);
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.volume = v.clamp(0.0, 1.0);
+        self.muted = false;
+        self.apply_volume();
+    }
+
+    // ---------- arka plan mesajları ----------
+
+    fn drain(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Tracks {
+                    seq,
+                    append,
+                    title,
+                    res,
+                } => {
+                    if seq != self.search_seq {
+                        continue;
+                    }
+                    self.searching = false;
+                    match res {
+                        Ok((list, more)) => {
+                            self.page.more = more;
+                            if append {
+                                self.page.tracks.extend(list);
+                            } else {
+                                self.page.tracks = list;
+                            }
+                            if let Some(t) = title {
+                                self.page.title = t;
+                            }
+                        }
+                        Err(e) => self.list_error(e),
+                    }
+                }
+                Msg::Entries { seq, append, res } => {
+                    if seq != self.search_seq {
+                        continue;
+                    }
+                    self.searching = false;
+                    match res {
+                        Ok((list, more)) => {
+                            self.page.more = more;
+                            if append {
+                                self.page.entries.extend(list);
+                            } else {
+                                self.page.entries = list;
+                            }
+                        }
+                        Err(e) => self.list_error(e),
+                    }
+                }
+                Msg::Me { from_disk, res } => {
+                    self.login_busy = false;
+                    match res {
+                        Ok((token, me)) => {
+                            if !from_disk {
+                                if let Err(e) = session::save(&token) {
+                                    self.notify(
+                                        tf!(
+                                            "Giriş yapıldı ama kaydedilemedi: {}",
+                                            "Signed in, but the session couldn't be saved: {}",
+                                            e
+                                        ),
+                                        true,
+                                    );
+                                }
+                                self.notify(tf!("Hoş geldin, {}", "Welcome, {}", me.username), false);
+                            }
+                            self.login_open = false;
+                            self.login_input.clear();
+                            self.me = Some(me);
+                            self.load_account_data();
+                            self.load_library_lists();
+                        }
+                        Err(e) => {
+                            self.sc.set_token(None);
+                            let rejected = e.contains("HTTP 401") || e.contains("HTTP 403");
+                            if from_disk && rejected {
+                                session::clear();
+                                self.notify(
+                                    t!(
+                                        "Oturumun süresi dolmuş, tekrar giriş yap",
+                                        "Your session has expired, please sign in again"
+                                    ),
+                                    true,
+                                );
+                            } else if rejected {
+                                self.notify(
+                                    t!(
+                                        "Anahtar kabul edilmedi, doğru değeri kopyaladığından emin ol",
+                                        "The token was rejected; make sure you copied the right value"
+                                    ),
+                                    true,
+                                );
+                            } else {
+                                self.notify(
+                                    tf!("Hesap doğrulanamadı: {}", "Couldn't verify the account: {}", e),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                Msg::LikedIds(res) => match res {
+                    Ok(ids) => self.liked = ids,
+                    Err(e) => self.notify(tf!("Beğeniler okunamadı: {}", "Couldn't load likes: {}", e), true),
+                },
+                Msg::FollowingIds(res) => match res {
+                    Ok(ids) => self.following = ids,
+                    Err(e) => self.notify(
+                        tf!("Takip listesi okunamadı: {}", "Couldn't load followings: {}", e),
+                        true,
+                    ),
+                },
+                Msg::LibPlaylists(res) => {
+                    if let Ok(list) = res {
+                        self.lib_playlists = list;
+                    }
+                }
+                Msg::LibArtists(res) => {
+                    if let Ok(list) = res {
+                        self.lib_artists = list;
+                    }
+                }
+                Msg::Related { gen, res } => {
+                    self.autoplay_pending = false;
+                    if gen != self.gen {
+                        continue;
+                    }
+                    let have: HashSet<u64> = self.queue.iter().map(|t| t.id).collect();
+                    let fresh: Vec<Track> = res
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|t| t.is_playable() && !have.contains(&t.id))
+                        .collect();
+                    if let Some(first) = (!fresh.is_empty()).then(|| self.queue.len()) {
+                        Arc::make_mut(&mut self.queue).extend(fresh);
+                        self.notify(
+                            t!(
+                                "Otomatik oynatma: benzer parçalar eklendi",
+                                "Autoplay: similar tracks added"
+                            ),
+                            false,
+                        );
+                        self.start(first);
+                    }
+                }
+                Msg::Audio { gen, res } => {
+                    if gen != self.gen {
+                        continue;
+                    }
+                    self.loading = false;
+                    match res {
+                        Ok(bytes) => self.player.load(gen, bytes),
+                        Err(e) => self.notify(tf!("Çalınamadı: {}", "Can't play: {}", e), true),
+                    }
+                }
+                Msg::Art { url, img } => {
+                    self.art_inflight = self.art_inflight.saturating_sub(1);
+                    let slot = match img {
+                        Some((image, tint)) => {
+                            let tex = self
+                                .ctx
+                                .load_texture(url.clone(), image, egui::TextureOptions::LINEAR);
+                            ArtSlot::Ready(tex, self.frame, tint)
+                        }
+                        None => ArtSlot::Failed,
+                    };
+                    self.art.insert(url, slot);
+                    self.evict_art();
+                }
+                Msg::Wave { id, res } => {
+                    if self.current_id() == Some(id) {
+                        self.wave = res.ok().map(|w| (id, w));
+                    }
+                }
+                Msg::Update(res) => {
+                    let manual = self.update_checking && self.page.view == View::Settings;
+                    self.update_checking = false;
+                    match res {
+                        Ok((tag, url)) if crate::util::version_newer(&tag, env!("APP_VERSION")) => {
+                            self.update = Some((tag, url))
+                        }
+                        Ok(_) if manual => {
+                            self.notify(t!("RustCloud güncel", "RustCloud is up to date"), false)
+                        }
+                        Err(e) if manual => self.notify(e, true),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn list_error(&mut self, e: String) {
+        if self.me.is_some() && (e.contains("HTTP 401") || e.contains("HTTP 403")) {
+            self.notify(
+                t!(
+                    "Oturum geçersiz görünüyor; çıkış yapıp tekrar giriş yap",
+                    "Your session looks invalid; sign out and sign in again"
+                ),
+                true,
+            );
+        } else {
+            self.notify(e, true);
+        }
+    }
+
+    fn poll_player(&mut self) {
+        let ctx = self.ctx.clone();
+        self.fonts.check(
+            &ctx,
+            self.page
+                .tracks
+                .iter()
+                .flat_map(|t| [t.title(), t.artist()])
+                .chain(
+                    self.page
+                        .entries
+                        .iter()
+                        .flat_map(|e| [e.title.as_str(), e.subtitle.as_str()]),
+                )
+                .chain(self.lib_playlists.iter().map(|e| e.title.as_str()))
+                .chain(self.queue.iter().flat_map(|t| [t.title(), t.artist()])),
+        );
+        self.pstat = self.player.status();
+        if let Some(e) = self.player.take_error() {
+            self.notify(e, true);
+        }
+        if let Some(g) = self.player.take_ended() {
+            if g == self.gen && !self.loading {
+                if self.sleep == Sleep::EndOfTrack {
+                    self.sleep = Sleep::Off;
+                    self.notify(
+                        t!(
+                            "Uyku zamanlayıcısı: parça bitti, durduruldu",
+                            "Sleep timer: track ended, stopped"
+                        ),
+                        false,
+                    );
+                } else {
+                    self.next(true);
+                }
+            }
+        }
+    }
+
+    /// Arka plandaki devam ettiriciyle durum paylaşımı
+    fn sync_continuer(&mut self) {
+        let mut adopt = None;
+        {
+            let mut c = self.cont.shared.lock().unwrap();
+            if c.advanced {
+                c.advanced = false;
+                if c.gen > self.gen {
+                    adopt = Some((c.gen, c.cur));
+                }
+            }
+            if let Some((g, cur)) = adopt {
+                self.gen = g;
+                self.cur = cur;
+                self.loading = false;
+            }
+            c.ui_alive = Instant::now();
+            if !Arc::ptr_eq(&c.queue, &self.queue) {
+                c.queue = self.queue.clone();
+            }
+            c.cur = self.cur;
+            c.gen = self.gen;
+            c.shuffle = self.shuffle;
+            c.repeat_all = self.repeat == Repeat::All;
+            c.repeat_one = self.repeat == Repeat::One;
+            c.stop_after_track = self.sleep == Sleep::EndOfTrack;
+            c.skip_next = false;
+        }
+        if adopt.is_some() {
+            if let Some(t) = self.current().cloned() {
+                self.badge = t.transcoding_badge();
+                self.fetch_wave(&t);
+            }
+        }
+    }
+
+    // ---------- kapak önbelleği ----------
+
+    fn art_tex(&mut self, url: &str) -> Option<TextureId> {
+        let frame = self.frame;
+        if !self.art.contains_key(url) {
+            self.art.insert(url.to_owned(), ArtSlot::Queued(frame));
+            self.art_queue.push_back(url.to_owned());
+            return None;
+        }
+        match self.art.get_mut(url) {
+            Some(ArtSlot::Ready(tex, used, _)) => {
+                *used = frame;
+                Some(tex.id())
+            }
+            Some(ArtSlot::Queued(seen)) => {
+                *seen = frame;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn art_tint(&self, url: &str) -> Option<Color32> {
+        match self.art.get(url) {
+            Some(ArtSlot::Ready(_, _, tint)) => Some(*tint),
+            _ => None,
+        }
+    }
+
+    fn pump_art(&mut self) {
+        while self.art_inflight < ART_INFLIGHT_MAX {
+            let Some(url) = self.art_queue.pop_front() else {
+                break;
+            };
+            let fresh = match self.art.get(&url) {
+                Some(ArtSlot::Queued(seen)) => Some(self.frame.saturating_sub(*seen) <= ART_STALE_FRAMES),
+                _ => None,
+            };
+            match fresh {
+                Some(true) => {}
+                Some(false) => {
+                    self.art.remove(&url);
+                    continue;
+                }
+                None => continue,
+            }
+            self.art.insert(url.clone(), ArtSlot::Loading);
+            self.art_inflight += 1;
+            let sc = self.sc.clone();
+            self.spawn(move || {
+                let img = sc.get_bytes(&url).ok().and_then(|b| decode_art(&b));
+                Msg::Art { url, img }
+            });
+        }
+    }
+
+    fn evict_art(&mut self) {
+        let mut ready: Vec<(u64, String)> = self
+            .art
+            .iter()
+            .filter_map(|(k, s)| match s {
+                ArtSlot::Ready(_, used, _) => Some((*used, k.clone())),
+                _ => None,
+            })
+            .collect();
+        if ready.len() <= ART_CACHE_MAX {
+            return;
+        }
+        ready.sort_unstable_by_key(|(used, _)| *used);
+        let excess = ready.len() - ART_CACHE_MAX;
+        for (_, key) in ready.into_iter().take(excess) {
+            self.art.remove(&key);
+        }
+    }
+
+    fn art_count(&self) -> usize {
+        self.art
+            .values()
+            .filter(|s| matches!(s, ArtSlot::Ready(..)))
+            .count()
+    }
+
+    fn clear_art(&mut self) {
+        self.art.retain(|_, s| matches!(s, ArtSlot::Loading));
+        self.art_queue.clear();
+    }
+
+    // ---------- uyku, mini, Discord, klavye ----------
+
+    fn tick_sleep(&mut self) {
+        if let Sleep::At(t) = self.sleep {
+            if Instant::now() >= t {
+                self.sleep = Sleep::Off;
+                if self.is_playing() {
+                    self.player.pause();
+                }
+                self.notify(t!("Uyku zamanlayıcısı: durduruldu", "Sleep timer: paused"), false);
+            }
+        }
+    }
+
+    fn set_mini(&mut self, on: bool) {
+        if on == self.mini {
+            return;
+        }
+        let ctx = self.ctx.clone();
+        if on {
+            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                self.full_size = r.size();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(320.0, 110.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(420.0, 110.0)));
+            if self.settings.mini_on_top {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            }
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(900.0, 560.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.full_size));
+        }
+        self.mini = on;
+    }
+
+    fn sync_discord(&mut self) {
+        if !Discord::available() {
+            return;
+        }
+        let want = if self.settings.discord {
+            self.current().cloned()
+        } else {
+            None
+        };
+        let Some(track) = want else {
+            if self.discord_key.take().is_some() {
+                self.discord.set(None);
+            }
+            return;
+        };
+        if self.loading {
+            return;
+        }
+        let paused = !self.is_playing();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let start = now_ms - self.pos_ms() as i64;
+        let key = (track.id, paused, if paused { 0 } else { start / 2000 });
+        if self.discord_key == Some(key) {
+            return;
+        }
+        self.discord_key = Some(key);
+        let dur = track.duration_ms() as i64;
+        self.discord.set(Some(Activity {
+            title: track.title().to_owned(),
+            artist: track.artist().to_owned(),
+            url: track.permalink_url.clone(),
+            art: track.art_url("t500x500"),
+            start_ms: (!paused).then_some(start),
+            end_ms: (!paused && dur > 0).then_some(start + dur),
+            paused_label: paused.then(|| t!("Duraklatıldı", "Paused").to_owned()),
+            button_label: t!("SoundCloud'da dinle", "Listen on SoundCloud").to_owned(),
+        }));
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let typing = ctx.wants_keyboard_input();
+        let mut act = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if act(Modifiers::COMMAND, Key::M) {
+            let on = !self.mini;
+            self.set_mini(on);
+        }
+        if act(Modifiers::COMMAND, Key::L) || act(Modifiers::COMMAND, Key::F) {
+            self.focus_search = true;
+        }
+        if act(Modifiers::COMMAND, Key::Comma) {
+            self.open_settings();
+        }
+        if act(Modifiers::ALT, Key::ArrowLeft) {
+            self.go_back();
+        }
+        if act(Modifiers::ALT, Key::ArrowRight) {
+            self.go_forward();
+        }
+        if act(Modifiers::COMMAND, Key::ArrowRight) {
+            self.next(false);
+        }
+        if act(Modifiers::COMMAND, Key::ArrowLeft) {
+            self.prev();
+        }
+        if act(Modifiers::COMMAND, Key::ArrowUp) {
+            let v = self.volume + 0.05;
+            self.set_volume(v);
+        }
+        if act(Modifiers::COMMAND, Key::ArrowDown) {
+            let v = self.volume - 0.05;
+            self.set_volume(v);
+        }
+        if act(Modifiers::COMMAND, Key::S) {
+            self.shuffle = !self.shuffle;
+            self.save_settings();
+        }
+        if act(Modifiers::COMMAND, Key::R) {
+            self.repeat = self.repeat.cycle();
+            self.save_settings();
+        }
+        if act(Modifiers::COMMAND, Key::Q) {
+            self.queue_open = !self.queue_open;
+        }
+        if typing {
+            return;
+        }
+        if act(Modifiers::NONE, Key::Space) {
+            self.toggle();
+        }
+        let dur = self.current().map(Track::duration_ms).unwrap_or(0);
+        for (key, delta) in [(Key::ArrowRight, 10_000i64), (Key::ArrowLeft, -10_000)] {
+            if act(Modifiers::NONE, key) && dur > 0 {
+                let target = self.pos_ms() as i64 + delta;
+                self.seek_frac(target.max(0) as f32 / dur as f32);
+            }
+        }
+    }
+
+    fn handle_remote(&mut self) {
+        for r in self.desktop.poll() {
+            match r {
+                Remote::Next => self.next(false),
+                Remote::Prev => self.prev(),
+                Remote::Show => {}
+            }
+        }
+    }
+
+    fn update_viz(&mut self) {
+        let bands = self.tap.spectrum(self.viz_bands.len());
+        for (v, n) in self.viz_bands.iter_mut().zip(bands) {
+            *v = if n > *v { n } else { *v * 0.86 + n * 0.14 };
+        }
+        self.viz_scope = self.tap.latest(1024);
+    }
+
+    fn viz_visible(&self) -> bool {
+        self.page.view == View::Visualizer
+            || self.mini
+            || self.settings.bar_viz != crate::settings::BarViz::Off
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.frame = self.frame.wrapping_add(1);
+
+        // ilk kare: pencere tutamağı hazır → medya tuşları, tepsi
+        if self.frame == 1 {
+            self.desktop.init(
+                frame,
+                ctx,
+                self.player.clone(),
+                self.cont.shared.clone(),
+                self.settings.media_keys,
+            );
+            if self.start_hidden && self.desktop.has_tray() {
+                self.desktop.hide_window();
+            }
+        }
+        // sistem teması değişince uygula
+        let sys_dark = ctx.input(|i| i.raw.system_theme).map(|t| t == egui::Theme::Dark);
+        if sys_dark != self.system_dark {
+            self.system_dark = sys_dark;
+            if self.settings.theme == ThemePref::System {
+                self.apply_theme();
+            }
+        }
+
+        self.drain();
+        self.sync_continuer();
+        self.poll_player();
+        self.handle_remote();
+        self.keys(ctx);
+        self.tick_sleep();
+        if self.notice.as_ref().is_some_and(|n| n.2.elapsed() > NOTICE_TTL) {
+            self.notice = None;
+        }
+        let viz = self.viz_visible() && self.is_playing();
+        if viz {
+            self.update_viz();
+        }
+
+        if self.mini {
+            self.mini_view(ctx);
+        } else {
+            // panel sırası önemli: alt çubuk → sol kitaplık → sağ sıra → orta
+            self.player_bar(ctx);
+            self.sidebar(ctx);
+            if self.queue_open {
+                self.queue_panel(ctx);
+            }
+            self.central(ctx);
+            self.login_window(ctx);
+            self.shortcuts_window(ctx);
+        }
+
+        // pencere kapatılınca tepside çalmaya devam
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.settings.keep_playing_on_close
+            && self.desktop.has_tray()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.desktop.hide_window();
+            self.notify(
+                t!(
+                    "RustCloud tepside çalmaya devam ediyor",
+                    "RustCloud keeps playing in the tray"
+                ),
+                false,
+            );
+        }
+
+        // tarayıcıda beğen/takip ettikten sonra pencereye dönünce durumları tazele
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused && !self.was_focused && self.refresh_on_focus {
+            self.refresh_on_focus = false;
+            self.load_account_data();
+        }
+        self.was_focused = focused;
+
+        self.pump_art();
+        self.sync_discord();
+        let (cur, playing, pos) = (self.current().cloned(), self.is_playing(), self.pos_ms());
+        self.desktop.update_media(cur.as_ref(), playing, pos);
+
+        if viz {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        } else if self.loading
+            || self.searching
+            || self.login_busy
+            || self.art_inflight > 0
+            || !self.art_queue.is_empty()
+        {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        } else if self.is_playing() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if self.notice.is_some() || matches!(self.sleep, Sleep::At(_)) {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        } else {
+            // arka planda devam ettirici ile senkron kalmak için seyrek uyanış
+            ctx.request_repaint_after(Duration::from_secs(2));
+        }
+    }
+}
+
+// ---------- serbest yardımcılar ----------
+
+fn entry_id(e: &Entry) -> u64 {
+    match e.kind {
+        EntryKind::Playlist(id) | EntryKind::User(id) => id,
+    }
+}
+
+fn search_page(sc: &Sc, q: String, offset: u32) -> Res<(Vec<Track>, Option<More>)> {
+    sc.search(&q, offset).map(|list| {
+        let more = (!list.is_empty()).then(|| More::Search {
+            q: q.clone(),
+            offset: offset + PAGE,
+        });
+        (list, more)
+    })
+}
+
+fn lib_msg(seq: u64, append: bool, lib: Library, res: Res<LibPage>) -> Msg {
+    match res {
+        Ok(LibPage::Tracks(t, next)) => Msg::Tracks {
+            seq,
+            append,
+            title: None,
+            res: Ok((t, next.map(More::Href))),
+        },
+        Ok(LibPage::Entries(e, next)) => Msg::Entries {
+            seq,
+            append,
+            res: Ok((e, next.map(|h| More::LibHref(lib, h)))),
+        },
+        Err(e) => Msg::Tracks {
+            seq,
+            append,
+            title: None,
+            res: Err(e),
+        },
+    }
+}
+
+fn decode_art(bytes: &[u8]) -> Option<(egui::ColorImage, Color32)> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut sum = [0u64; 3];
+    for px in img.pixels() {
+        sum[0] += px[0] as u64;
+        sum[1] += px[1] as u64;
+        sum[2] += px[2] as u64;
+    }
+    let n = (w as u64 * h as u64).max(1);
+    let tint = Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8);
+    Some((
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()),
+        tint,
+    ))
+}

@@ -211,6 +211,141 @@ pub fn version_newer(latest: &str, current: &str) -> bool {
     }
 }
 
+/// Sıradaki parçanın indeksi. `playable[i]` çalınabilirlik, `rand` karıştırma için rastgele sayı.
+/// Tekrar-tek modu çağıran tarafından ele alınır.
+pub fn pick_next(playable: &[bool], cur: usize, shuffle: bool, repeat_all: bool, rand: u64) -> Option<usize> {
+    let options: Vec<usize> = (0..playable.len()).filter(|&i| i != cur && playable[i]).collect();
+    if options.is_empty() {
+        return None;
+    }
+    if shuffle {
+        return Some(options[(rand % options.len() as u64) as usize]);
+    }
+    options
+        .iter()
+        .copied()
+        .find(|&i| i > cur)
+        .or(if repeat_all { Some(options[0]) } else { None })
+}
+
+/// Hann pencereli FFT büyüklükleri (ilk n/2 kova). `input.len()` 2'nin kuvveti olmalı.
+pub fn fft_magnitudes(input: &[f32]) -> Vec<f32> {
+    let n = input.len();
+    if n < 2 || !n.is_power_of_two() {
+        return Vec::new();
+    }
+    let mut re: Vec<f32> = input
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| {
+            let w = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (n - 1) as f32).cos();
+            x * w
+        })
+        .collect();
+    let mut im = vec![0.0f32; n];
+    // bit-reversal
+    let bits = n.trailing_zeros();
+    for i in 0..n {
+        let j = i.reverse_bits() >> (usize::BITS - bits);
+        if j > i {
+            re.swap(i, j);
+        }
+    }
+    let mut len = 2;
+    while len <= n {
+        let ang = -2.0 * std::f32::consts::PI / len as f32;
+        let (wr, wi) = (ang.cos(), ang.sin());
+        for start in (0..n).step_by(len) {
+            let (mut cr, mut ci) = (1.0f32, 0.0f32);
+            for k in 0..len / 2 {
+                let a = start + k;
+                let b = a + len / 2;
+                let tr = re[b] * cr - im[b] * ci;
+                let ti = re[b] * ci + im[b] * cr;
+                re[b] = re[a] - tr;
+                im[b] = im[a] - ti;
+                re[a] += tr;
+                im[a] += ti;
+                let ncr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = ncr;
+            }
+        }
+        len <<= 1;
+    }
+    (0..n / 2)
+        .map(|k| (re[k] * re[k] + im[k] * im[k]).sqrt())
+        .collect()
+}
+
+/// FFT büyüklüklerini logaritmik aralıklı `bands` banda böler; 0..1 (−60 dB … 0 dB).
+pub fn spectrum_bands(mags: &[f32], rate: u32, bands: usize) -> Vec<f32> {
+    if mags.is_empty() || bands == 0 || rate == 0 {
+        return vec![0.0; bands];
+    }
+    let n = mags.len() * 2;
+    let hz_per_bin = rate as f32 / n as f32;
+    let lo = 40.0f32;
+    let hi = (rate as f32 / 2.0).min(16_000.0).max(lo * 2.0);
+    let norm = n as f32 / 4.0; // Hann penceresi tam ölçekli sinüs ≈ n/4
+    (0..bands)
+        .map(|b| {
+            let f0 = lo * (hi / lo).powf(b as f32 / bands as f32);
+            let f1 = lo * (hi / lo).powf((b + 1) as f32 / bands as f32);
+            let k0 = ((f0 / hz_per_bin) as usize).min(mags.len() - 1);
+            let k1 = ((f1 / hz_per_bin).ceil() as usize).clamp(k0 + 1, mags.len());
+            let m = mags[k0..k1].iter().copied().fold(0.0f32, f32::max) / norm;
+            let db = 20.0 * m.max(1e-6).log10();
+            ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+        })
+        .collect()
+}
+
+/// RBJ peaking EQ katsayıları: (b0, b1, b2, a1, a2), a0'a normalize.
+pub fn peaking_coeffs(freq: f32, gain_db: f32, q: f32, rate: f32) -> [f32; 5] {
+    let a = 10f32.powf(gain_db / 40.0);
+    let w0 = 2.0 * std::f32::consts::PI * freq / rate;
+    let (sin, cos) = w0.sin_cos();
+    let alpha = sin / (2.0 * q);
+    let a0 = 1.0 + alpha / a;
+    [
+        (1.0 + alpha * a) / a0,
+        (-2.0 * cos) / a0,
+        (1.0 - alpha * a) / a0,
+        (-2.0 * cos) / a0,
+        (1.0 - alpha / a) / a0,
+    ]
+}
+
+/// "aac_160k" → "AAC 160", "mp3_1_0" → "MP3"
+pub fn format_badge(preset: &str, protocol: &str) -> String {
+    let p = preset.to_ascii_lowercase();
+    let codec = if p.starts_with("aac") {
+        "AAC"
+    } else if p.starts_with("mp3") {
+        "MP3"
+    } else if p.starts_with("opus") {
+        "OPUS"
+    } else if protocol.contains("hls") {
+        "HLS"
+    } else {
+        "MP3"
+    };
+    let kbps: String = p
+        .split('_')
+        .skip(1)
+        .find_map(|part| {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            (digits.len() >= 2).then_some(digits)
+        })
+        .unwrap_or_default();
+    if kbps.is_empty() {
+        codec.to_owned()
+    } else {
+        format!("{codec} {kbps}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +484,52 @@ mod tests {
         assert!(!version_newer("v0.2.1", "0.2.1"));
         assert!(!version_newer("v0.2.0", "0.2.1"));
         assert!(!version_newer("nightly", "0.2.1"));
+    }
+
+    #[test]
+    fn next_pick() {
+        let p = [true, false, true, true];
+        assert_eq!(pick_next(&p, 0, false, false, 0), Some(2));
+        assert_eq!(pick_next(&p, 3, false, false, 0), None);
+        assert_eq!(pick_next(&p, 3, false, true, 0), Some(0));
+        let s = pick_next(&p, 0, true, false, 7).unwrap();
+        assert!(s != 0 && p[s]);
+        assert_eq!(pick_next(&[true], 0, true, true, 1), None);
+    }
+
+    #[test]
+    fn fft_peak() {
+        let n = 1024;
+        let k = 37;
+        let x: Vec<f32> = (0..n)
+            .map(|i| (2.0 * std::f32::consts::PI * k as f32 * i as f32 / n as f32).sin())
+            .collect();
+        let m = fft_magnitudes(&x);
+        assert_eq!(m.len(), n / 2);
+        let peak = m
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .unwrap()
+            .0;
+        assert_eq!(peak, k);
+        // tam ölçekli sinüs ≈ 0 dB → en yüksek bant 1'e yakın
+        let bands = spectrum_bands(&m, 44_100, 24);
+        assert!(bands.iter().copied().fold(0.0, f32::max) > 0.9);
+        assert!(fft_magnitudes(&[0.0; 1000]).is_empty());
+    }
+
+    #[test]
+    fn eq_identity_at_zero_gain() {
+        let c = peaking_coeffs(1000.0, 0.0, 1.41, 44_100.0);
+        assert!((c[0] - 1.0).abs() < 1e-5);
+        assert!((c[1] - c[3]).abs() < 1e-5 && (c[2] - c[4]).abs() < 1e-5);
+    }
+
+    #[test]
+    fn badges() {
+        assert_eq!(format_badge("aac_160k", "hls"), "AAC 160");
+        assert_eq!(format_badge("mp3_1_0", "progressive"), "MP3");
+        assert_eq!(format_badge("mp3_128", "progressive"), "MP3 128");
     }
 }

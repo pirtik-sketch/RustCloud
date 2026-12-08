@@ -5,7 +5,10 @@
 mod i18n;
 mod app;
 mod audio;
+mod continuer;
+mod desktop;
 mod discord;
+mod eq;
 mod fonts;
 mod icons;
 mod player;
@@ -13,7 +16,9 @@ mod probe;
 mod sc;
 mod session;
 mod settings;
+mod theme;
 mod util;
+mod viz;
 
 use eframe::egui;
 use std::io::Write;
@@ -34,8 +39,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("RustCloud")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([760.0, 480.0])
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([900.0, 560.0])
             .with_icon(window_icon()),
         vsync: true,
         ..Default::default()

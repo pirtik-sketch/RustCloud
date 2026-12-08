@@ -17,6 +17,9 @@ ureq = { version = "2.10", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
+# medya tuşları: Windows SMTC, Linux MPRIS (zbus: libdbus gerekmez)
+souvlaki = { version = "0.7", default-features = false, features = ["use_zbus"] }
+raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 
 [profile.release]
@@ -29,6 +32,11 @@ strip = true
 # debug build'de bile bağımlılıklar optimize derlensin (ses/decode akıcı olsun)
 [profile.dev.package."*"]
 opt-level = 2
+
+# Windows: tepsi simgesi ve pencere gizle/göster
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 # exe dosyasına simge gömmek için (yalnızca Windows'ta derlerken)
 [target.'cfg(windows)'.build-dependencies]
