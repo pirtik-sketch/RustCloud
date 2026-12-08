@@ -262,17 +262,18 @@ struct Chunk {
     data: Vec<f32>,
 }
 
-/// Önden çözme tamponu: paket ~23 ms → 36 paket ≈ 0,8 sn
-const AHEAD_CHUNKS: usize = 36;
+/// Önden çözme tamponu: paket ~23 ms → 64 paket ≈ 1,5 sn
+const AHEAD_CHUNKS: usize = 64;
 
 struct Ctl {
     seek: Mutex<Option<(u64, Duration)>>,
+    /// her sarmada artar; çıkış bu nesilden eski verileri atar
+    epoch: AtomicU64,
 }
 
 pub struct SymSource {
     rx: Receiver<Chunk>,
     ctl: Arc<Ctl>,
-    epoch: u64,
     chunk: Option<Chunk>,
     idx: usize,
     channels: u16,
@@ -283,17 +284,29 @@ pub struct SymSource {
     since_store: u32,
     /// probe için: veri yoksa sessizlik yerine bekle
     blocking: bool,
+    boosted: bool,
 }
 
 /// SymSource'un konumunu dışarıdan okumak için (ses thread'i hız değişse de doğru konumu verir)
 #[derive(Clone)]
 pub struct PosHandle {
     counter: Arc<AtomicU64>,
+    ctl: Arc<Ctl>,
     pub rate: u32,
     pub channels: u16,
 }
 
 impl PosHandle {
+    /// Doğrudan çözücüye sar: rodio'nun hız katmanını atlar (hız ≠ 1'de konumun kaymaması için),
+    /// ses thread'ini de bekletmez
+    pub fn seek(&self, pos: Duration) {
+        let ep = self.ctl.epoch.fetch_add(1, Relaxed) + 1;
+        *self.ctl.seek.lock().unwrap() = Some((ep, pos));
+        let ch = self.channels.max(1) as u64;
+        self.counter
+            .store((pos.as_secs_f64() * self.rate as f64) as u64 * ch, Relaxed);
+    }
+
     pub fn get(&self) -> Duration {
         let frames = self.counter.load(Relaxed) / self.channels.max(1) as u64;
         Duration::from_secs_f64(frames as f64 / self.rate.max(1) as f64)
@@ -317,6 +330,7 @@ impl SymSource {
         let (tx, rx) = sync_channel::<Chunk>(AHEAD_CHUNKS);
         let ctl = Arc::new(Ctl {
             seek: Mutex::new(None),
+            epoch: AtomicU64::new(0),
         });
         let c2 = ctl.clone();
         std::thread::Builder::new()
@@ -326,7 +340,6 @@ impl SymSource {
         let mut src = Self {
             rx,
             ctl,
-            epoch: 0,
             chunk: None,
             idx: 0,
             channels,
@@ -335,6 +348,7 @@ impl SymSource {
             counter: Arc::new(AtomicU64::new(0)),
             since_store: 0,
             blocking,
+            boosted: false,
         };
         // ilk parçayı burada (ses thread'i dışında) bekle: başlangıçta boşluk olmasın
         match src.rx.recv_timeout(Duration::from_millis(1500)) {
@@ -348,6 +362,7 @@ impl SymSource {
     pub fn pos_handle(&self) -> PosHandle {
         PosHandle {
             counter: self.counter.clone(),
+            ctl: self.ctl.clone(),
             rate: self.rate,
             channels: self.channels,
         }
@@ -375,6 +390,17 @@ pub fn boost_thread() {
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
         };
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+/// Windows: ses kartı geri çağırma thread'i en yüksek öncelikte çalışsın
+fn boost_audio_callback() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     }
 }
 
@@ -440,8 +466,18 @@ impl Iterator for SymSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if !self.boosted {
+            // ilk çağrı ses kartının thread'inde: başka pencereye geçince de kesilmesin
+            self.boosted = true;
+            boost_audio_callback();
+        }
+        let epoch = self.ctl.epoch.load(Relaxed);
         loop {
             if let Some(c) = &self.chunk {
+                if c.epoch != epoch {
+                    self.chunk = None;
+                    continue;
+                }
                 if self.idx < c.data.len() {
                     let s = c.data[self.idx];
                     self.idx += 1;
@@ -460,7 +496,7 @@ impl Iterator for SymSource {
                 self.rx.try_recv()
             };
             match got {
-                Ok(c) if c.epoch == self.epoch => {
+                Ok(c) if c.epoch == epoch => {
                     self.chunk = Some(c);
                     self.idx = 0;
                     self.store_pos();
@@ -493,13 +529,9 @@ impl Source for SymSource {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         // çözücü thread'i sarar; burada yalnızca istek bırakılır, eski veriler nesil farkıyla atılır
-        self.epoch += 1;
-        *self.ctl.seek.lock().unwrap() = Some((self.epoch, pos));
+        self.pos_handle().seek(pos);
         self.chunk = None;
         self.idx = 0;
-        let ch = self.channels.max(1) as u64;
-        self.counter
-            .store((pos.as_secs_f64() * self.rate as f64) as u64 * ch, Relaxed);
         Ok(())
     }
 }

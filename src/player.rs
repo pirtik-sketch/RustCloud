@@ -356,9 +356,12 @@ fn run(
                 }
                 if let Some(c) = &cur {
                     c.sink.set_volume(volume);
-                    if let Err(e) = c.sink.try_seek(to) {
-                        report(tf!("ileri/geri sarılamadı: {:?}", "seek failed: {:?}", e));
-                    }
+                    // rodio'nun try_seek'i hız katmanından geçerken konumu hızla çarpıyordu (1.25x'te
+                    // tıklanan yerin ilerisine gidiyordu); doğrudan çözücüye sarıyoruz
+                    let to = c
+                        .total
+                        .map_or(to, |t| to.min(t.saturating_sub(Duration::from_millis(200))));
+                    c.pos.seek(to);
                 }
             }
             Ok(Cmd::Volume(v)) => {

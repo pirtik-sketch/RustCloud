@@ -43,6 +43,14 @@ fn main() -> eframe::Result<()> {
         std::process::exit(probe::run(query));
     }
     updater::cleanup();
+    // Windows: arka plandayken (alt-tab, oyun) de ses kesilmesin diye süreç önceliği "normalin üstü"
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
+        };
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
