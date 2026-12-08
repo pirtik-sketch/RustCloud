@@ -5,7 +5,7 @@ use crate::util::{
     stream_score, strip_query_param,
 };
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -47,7 +47,7 @@ fn status_error(method: &str, url: &str, code: u16, resp: ureq::Response) -> Str
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct User {
     pub id: Option<u64>,
     #[serde(default)]
@@ -56,13 +56,13 @@ pub struct User {
     pub avatar_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Format {
     pub protocol: Option<String>,
     pub mime_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Transcoding {
     pub url: String,
     pub preset: Option<String>,
@@ -94,13 +94,13 @@ impl Transcoding {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Media {
     #[serde(default)]
     pub transcodings: Vec<Transcoding>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Track {
     pub id: u64,
     pub title: Option<String>,
@@ -110,13 +110,21 @@ pub struct Track {
     pub duration: Option<u64>,
     pub full_duration: Option<u64>,
     pub playback_count: Option<u64>,
-    #[allow(dead_code)] // ileride tür filtresi için
     pub genre: Option<String>,
     pub policy: Option<String>,
     pub track_authorization: Option<String>,
     pub media: Option<Media>,
     pub permalink_url: Option<String>,
     pub created_at: Option<String>,
+    pub likes_count: Option<u64>,
+    pub reposts_count: Option<u64>,
+    pub comment_count: Option<u64>,
+    /// akışta: parçayı yeniden paylaşan kişi (kendi gönderisiyse None)
+    #[serde(default)]
+    pub reposted_by: Option<String>,
+    /// akışta: gönderinin zamanı
+    #[serde(default)]
+    pub posted_at: Option<String>,
 }
 
 impl Track {
@@ -248,6 +256,7 @@ pub struct Me {
     pub avatar_url: Option<String>,
     pub followers_count: Option<u64>,
     pub followings_count: Option<u64>,
+    pub permalink_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -301,12 +310,23 @@ fn track_of(mut v: Value) -> Option<Track> {
     if v.get("kind").and_then(Value::as_str) == Some("track") {
         return serde_json::from_value(v).ok();
     }
+    let kind = v.get("type").and_then(Value::as_str).unwrap_or("").to_owned();
+    let by = v
+        .get("user")
+        .and_then(|u| u.get("username"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let at = v.get("created_at").and_then(Value::as_str).map(str::to_owned);
     let inner = v.get_mut("track")?.take();
-    if inner.is_object() {
-        serde_json::from_value(inner).ok()
-    } else {
-        None
+    if !inner.is_object() {
+        return None;
     }
+    let mut t: Track = serde_json::from_value(inner).ok()?;
+    if kind.contains("repost") {
+        t.reposted_by = by;
+    }
+    t.posted_at = at.or_else(|| t.created_at.clone());
+    Some(t)
 }
 
 /// Koleksiyon öğesinden playlist/kişi: doğrudan ya da {playlist: {...}} sarmalı (kitaplık).
@@ -550,6 +570,12 @@ impl Sc {
         Ok(out)
     }
 
+    /// Kişi ya da playlist araması (kind: "users" | "playlists_without_albums")
+    pub fn search_entries(&self, kind: &str, q: &str) -> Res<Vec<Entry>> {
+        let page: Page = self.api(&format!("{API_URL}/search/{kind}"), &[("q", q), ("limit", "40")])?;
+        Ok(page.collection.into_iter().filter_map(entry_of).collect())
+    }
+
     pub fn search(&self, q: &str, offset: u32) -> Res<Vec<Track>> {
         let (limit, offset) = (PAGE.to_string(), offset.to_string());
         let page: Page = self.api(
@@ -706,8 +732,23 @@ impl Sc {
         Ok(tracks)
     }
 
-    /// Parçanın sesini belleğe indirir (AAC fMP4 veya MP3). progress: binde.
+    pub fn track_by_id(&self, id: u64) -> Res<Track> {
+        self.api(&format!("{API_URL}/tracks/{id}"), &[])
+    }
+
+    /// Parçanın sesini belleğe indirir. Geçmişten gelen parçanın yetki anahtarı bayatsa
+    /// parça bilgisi yenilenip bir kez daha denenir.
     pub fn fetch_audio(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
+        match self.fetch_audio_once(t, progress, cancel) {
+            Err(e) if e.contains("HTTP 4") && !cancel.load(Relaxed) => {
+                let fresh = self.track_by_id(t.id)?;
+                self.fetch_audio_once(&fresh, progress, cancel)
+            }
+            other => other,
+        }
+    }
+
+    fn fetch_audio_once(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
         let tc = t.pick_transcoding().ok_or_else(|| {
             if t.is_drm_only() {
                 t!(

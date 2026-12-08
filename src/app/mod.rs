@@ -1,13 +1,16 @@
 //! Rust, app/mod.rs, uygulama durumu ve mantığı — sayfalar, gezinme geçmişi, sıra, hesap, arka plan işleri.
 //! Arayüz parçaları alt modüllerde: topbar, sidebar, pages, playerbar, settings_page, queue_panel, mini, widgets.
 
+mod feed;
+mod header;
+mod home;
+mod library;
+mod listpage;
 mod mini;
 mod pages;
 mod playerbar;
 mod queue_panel;
 mod settings_page;
-mod sidebar;
-mod topbar;
 mod widgets;
 
 use crate::continuer::Continuer;
@@ -15,6 +18,7 @@ use crate::desktop::{Desktop, Remote};
 use crate::discord::{Activity, Discord};
 use crate::eq::EqShared;
 use crate::fonts::Fonts;
+use crate::history;
 use crate::i18n;
 use crate::player::{Player, Status};
 use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Res, Sc, Track, PAGE};
@@ -92,6 +96,12 @@ enum Msg {
         res: Res<Vec<f32>>,
     },
     Update(Res<(String, String)>),
+    LikesPreview(Res<Vec<Track>>),
+    HomeRelated(Res<Vec<Track>>),
+    CardWave {
+        id: u64,
+        res: Res<Vec<f32>>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -138,10 +148,29 @@ impl Repeat {
 #[derive(Clone, Copy, PartialEq)]
 enum View {
     Home,
+    Feed,
+    Library,
     Tracks,
-    Entries,
+    Search,
     Settings,
     Visualizer,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LibTab {
+    Overview,
+    Likes,
+    Playlists,
+    Following,
+    Followers,
+    History,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SearchKind {
+    Tracks,
+    People,
+    Playlists,
 }
 
 /// Başlık görselinin türü
@@ -149,25 +178,14 @@ enum View {
 enum ArtKind {
     Image,
     Round,
-    Likes,
-    Feed,
-    Search,
-}
-
-/// Kenar çubuğunda seçili öğe
-#[derive(Clone, Copy, PartialEq)]
-enum SideKey {
-    Home,
-    Search,
-    Likes,
-    Feed,
-    Entry(u64),
-    Lib(Library),
 }
 
 #[derive(Clone)]
 struct Page {
     view: View,
+    lib_tab: LibTab,
+    search_kind: SearchKind,
+    search_q: String,
     label: String,
     title: String,
     art: Option<String>,
@@ -175,15 +193,17 @@ struct Page {
     tracks: Vec<Track>,
     entries: Vec<Entry>,
     more: Option<More>,
-    side: Option<SideKey>,
     link: Option<String>,
     filter: String,
 }
 
 impl Page {
-    fn simple(view: View, side: Option<SideKey>) -> Self {
+    fn simple(view: View) -> Self {
         Self {
             view,
+            lib_tab: LibTab::Overview,
+            search_kind: SearchKind::Tracks,
+            search_q: String::new(),
             label: String::new(),
             title: String::new(),
             art: None,
@@ -191,7 +211,6 @@ impl Page {
             tracks: Vec::new(),
             entries: Vec::new(),
             more: None,
-            side,
             link: None,
             filter: String::new(),
         }
@@ -233,6 +252,16 @@ pub struct App {
     sidebar_tab: u8,
     refresh_on_focus: bool,
     was_focused: bool,
+    history: Vec<Track>,
+    likes_preview: Vec<Track>,
+    home_related: Vec<Track>,
+
+    // kartlardaki dalga formları
+    waves: HashMap<u64, Vec<f32>>,
+    wave_queue: VecDeque<(u64, String)>,
+    wave_pending: HashSet<u64>,
+    wave_inflight: usize,
+    carousel_jump: HashMap<egui::Id, f32>,
 
     // ayarlar ve masaüstü
     settings: Settings,
@@ -315,7 +344,7 @@ impl App {
             tap,
             cont,
             desktop: Desktop::new(),
-            page: Page::simple(View::Home, Some(SideKey::Home)),
+            page: Page::simple(View::Home),
             back_stack: Vec::new(),
             fwd_stack: Vec::new(),
             scroll_reset: false,
@@ -335,6 +364,14 @@ impl App {
             sidebar_tab: 0,
             refresh_on_focus: false,
             was_focused: true,
+            history: history::load(),
+            likes_preview: Vec::new(),
+            home_related: Vec::new(),
+            waves: HashMap::new(),
+            wave_queue: VecDeque::new(),
+            wave_pending: HashSet::new(),
+            wave_inflight: 0,
+            carousel_jump: HashMap::new(),
             shuffle: settings.shuffle,
             repeat: Repeat::from_u8(settings.repeat),
             volume: settings.volume,
@@ -377,6 +414,8 @@ impl App {
         }
         if let Some(token) = stored {
             app.verify_token(token, true);
+        } else {
+            app.load_home_related();
         }
         app
     }
@@ -481,20 +520,74 @@ impl App {
 
     fn go_home(&mut self) {
         if self.page.view != View::Home {
-            self.navigate(Page::simple(View::Home, Some(SideKey::Home)));
+            self.navigate(Page::simple(View::Home));
         }
     }
 
     fn open_settings(&mut self) {
         if self.page.view != View::Settings {
-            self.navigate(Page::simple(View::Settings, None));
+            self.navigate(Page::simple(View::Settings));
         }
     }
 
     fn open_visualizer(&mut self) {
         if self.page.view != View::Visualizer {
-            self.navigate(Page::simple(View::Visualizer, None));
+            self.navigate(Page::simple(View::Visualizer));
         }
+    }
+
+    fn open_feed(&mut self) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            self.login_open = true;
+            return;
+        };
+        let mut page = Page::simple(View::Feed);
+        page.title = t!("Akış", "Feed").to_owned();
+        self.search_seq += 1;
+        self.searching = true;
+        let seq = self.search_seq;
+        self.navigate(page);
+        let sc = self.sc.clone();
+        self.spawn(move || lib_msg(seq, false, Library::Feed, sc.library(Library::Feed, me_id)));
+    }
+
+    /// Kitaplık sekmesi (aynı sayfada sekme değiştirmek geçmişe eklenmez)
+    fn open_lib_tab(&mut self, tab: LibTab) {
+        let logged = self.me.as_ref().map(|m| m.id);
+        if logged.is_none() && tab != LibTab::History && tab != LibTab::Overview {
+            self.login_open = true;
+            return;
+        }
+        let mut page = Page::simple(View::Library);
+        page.lib_tab = tab;
+        if self.page.view == View::Library {
+            self.search_seq += 1;
+            self.searching = false;
+            self.page = page;
+            self.scroll_reset = true;
+        } else {
+            self.navigate(page);
+        }
+        let lib = match tab {
+            LibTab::Overview => {
+                self.load_library_lists();
+                return;
+            }
+            LibTab::History => {
+                self.page.tracks = self.history.clone();
+                return;
+            }
+            LibTab::Likes => Library::Likes,
+            LibTab::Playlists => Library::Playlists,
+            LibTab::Following => Library::Followings,
+            LibTab::Followers => Library::Followers,
+        };
+        let Some(me_id) = logged else { return };
+        self.search_seq += 1;
+        self.searching = true;
+        let seq = self.search_seq;
+        let sc = self.sc.clone();
+        self.spawn(move || lib_msg(seq, false, lib, sc.library(lib, me_id)));
     }
 
     /// Yeni liste sayfası aç ve içeriğini arka planda yükle.
@@ -523,9 +616,8 @@ impl App {
         if q.is_empty() {
             return;
         }
-        let mut page = Page::simple(View::Tracks, Some(SideKey::Search));
-        page.art_kind = ArtKind::Search;
         if q.contains("soundcloud.com/") {
+            let mut page = Page::simple(View::Tracks);
             page.label = t!("Bağlantı", "Link").to_owned();
             page.title = q.clone();
             page.link = Some(q.clone());
@@ -548,10 +640,45 @@ impl App {
                     res: Err(e),
                 },
             });
-        } else {
-            page.label = t!("Arama sonuçları", "Search results").to_owned();
-            page.title = format!("“{q}”");
-            self.open_tracks(page, move |sc| search_page(sc, q, 0));
+            return;
+        }
+        let mut page = Page::simple(View::Search);
+        page.search_q = q;
+        self.navigate(page);
+        self.run_search(SearchKind::Tracks);
+    }
+
+    /// Arama sayfasında tür değiştir/yeniden yükle
+    fn run_search(&mut self, kind: SearchKind) {
+        let q = self.page.search_q.clone();
+        self.page.search_kind = kind;
+        self.page.tracks.clear();
+        self.page.entries.clear();
+        self.page.more = None;
+        self.scroll_reset = true;
+        self.search_seq += 1;
+        self.searching = true;
+        let seq = self.search_seq;
+        let sc = self.sc.clone();
+        match kind {
+            SearchKind::Tracks => self.spawn(move || Msg::Tracks {
+                seq,
+                append: false,
+                title: None,
+                res: search_page(&sc, q, 0),
+            }),
+            SearchKind::People => self.spawn(move || Msg::Entries {
+                seq,
+                append: false,
+                res: sc.search_entries("users", &q).map(|e| (e, None)),
+            }),
+            SearchKind::Playlists => self.spawn(move || Msg::Entries {
+                seq,
+                append: false,
+                res: sc
+                    .search_entries("playlists_without_albums", &q)
+                    .map(|e| (e, None)),
+            }),
         }
     }
 
@@ -617,7 +744,8 @@ impl App {
         self.refresh_on_focus = false;
         self.back_stack.clear();
         self.fwd_stack.clear();
-        self.page = Page::simple(View::Home, Some(SideKey::Home));
+        self.page = Page::simple(View::Home);
+        self.likes_preview.clear();
         self.notify(t!("Çıkış yapıldı", "Signed out"), false);
     }
 
@@ -629,6 +757,77 @@ impl App {
         self.spawn(move || Msg::LikedIds(sc.liked_ids()));
         let sc = self.sc.clone();
         self.spawn(move || Msg::FollowingIds(sc.following_ids(me_id)));
+    }
+
+    fn load_likes_preview(&self) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            return;
+        };
+        let sc = self.sc.clone();
+        self.spawn(move || {
+            Msg::LikesPreview(sc.library(Library::Likes, me_id).map(|p| match p {
+                LibPage::Tracks(t, _) => t,
+                LibPage::Entries(..) => Vec::new(),
+            }))
+        });
+    }
+
+    /// Ana sayfadaki "beğendiklerine benzer" rafı: son beğeniye ya da son çalınana göre
+    fn load_home_related(&self) {
+        let seed = self.likes_preview.first().or(self.history.first()).map(|t| t.id);
+        let Some(id) = seed else { return };
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::HomeRelated(sc.related(id)));
+    }
+
+    /// Bir rafın/listenin parçalarını sıra yapıp i. parçayı çal
+    fn play_list(&mut self, tracks: Vec<Track>, i: usize) {
+        let Some(t) = tracks.get(i).cloned() else { return };
+        if !self.check_playable(&t) {
+            return;
+        }
+        if self.current_id() == Some(t.id) && !self.loading {
+            self.toggle();
+            return;
+        }
+        self.queue = Arc::new(tracks);
+        self.start(i);
+    }
+
+    fn clear_history(&mut self) {
+        self.history.clear();
+        history::save(&self.history);
+        if self.page.view == View::Library && self.page.lib_tab == LibTab::History {
+            self.page.tracks.clear();
+        }
+    }
+
+    /// Kart için dalga formu (yoksa sıraya alır)
+    fn card_wave(&mut self, t: &Track) -> Option<Vec<f32>> {
+        if let Some(w) = self.waves.get(&t.id) {
+            return Some(w.clone());
+        }
+        if !self.wave_pending.contains(&t.id) {
+            if let Some(url) = t.waveform_json_url() {
+                self.wave_pending.insert(t.id);
+                self.wave_queue.push_back((t.id, url));
+            }
+        }
+        None
+    }
+
+    fn pump_waves(&mut self) {
+        while self.wave_inflight < 4 {
+            let Some((id, url)) = self.wave_queue.pop_front() else {
+                break;
+            };
+            self.wave_inflight += 1;
+            let sc = self.sc.clone();
+            self.spawn(move || Msg::CardWave {
+                id,
+                res: sc.waveform(&url, 400),
+            });
+        }
     }
 
     fn load_library_lists(&self) {
@@ -651,47 +850,8 @@ impl App {
         });
     }
 
-    fn open_library(&mut self, lib: Library) {
-        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
-            self.login_open = true;
-            return;
-        };
-        let mut page = Page::simple(
-            if matches!(lib, Library::Feed | Library::Likes) {
-                View::Tracks
-            } else {
-                View::Entries
-            },
-            Some(match lib {
-                Library::Likes => SideKey::Likes,
-                Library::Feed => SideKey::Feed,
-                other => SideKey::Lib(other),
-            }),
-        );
-        page.label = t!("Çalma listesi", "Playlist").to_owned();
-        page.title = lib.title().to_owned();
-        page.art_kind = match lib {
-            Library::Likes => ArtKind::Likes,
-            Library::Feed => ArtKind::Feed,
-            _ => ArtKind::Image,
-        };
-        if lib == Library::Likes {
-            page.title = t!("Beğenilenler", "Liked tracks").to_owned();
-            page.link = self
-                .me
-                .as_ref()
-                .map(|_| "https://soundcloud.com/you/likes".to_owned());
-        }
-        self.search_seq += 1;
-        self.searching = true;
-        let seq = self.search_seq;
-        self.navigate(page);
-        let sc = self.sc.clone();
-        self.spawn(move || lib_msg(seq, false, lib, sc.library(lib, me_id)));
-    }
-
     fn open_entry(&mut self, entry: Entry) {
-        let mut page = Page::simple(View::Tracks, Some(SideKey::Entry(entry_id(&entry))));
+        let mut page = Page::simple(View::Tracks);
         page.title = entry.title.clone();
         page.link = entry.url.clone();
         page.art = entry
@@ -1037,6 +1197,7 @@ impl App {
                             self.me = Some(me);
                             self.load_account_data();
                             self.load_library_lists();
+                            self.load_likes_preview();
                         }
                         Err(e) => {
                             self.sc.set_token(None);
@@ -1117,7 +1278,13 @@ impl App {
                     }
                     self.loading = false;
                     match res {
-                        Ok(bytes) => self.player.load(gen, bytes),
+                        Ok(bytes) => {
+                            self.player.load(gen, bytes);
+                            if let Some(t) = self.current().cloned() {
+                                history::push(&mut self.history, t);
+                                history::save(&self.history);
+                            }
+                        }
                         Err(e) => self.notify(tf!("Çalınamadı: {}", "Can't play: {}", e), true),
                     }
                 }
@@ -1138,6 +1305,31 @@ impl App {
                 Msg::Wave { id, res } => {
                     if self.current_id() == Some(id) {
                         self.wave = res.ok().map(|w| (id, w));
+                    }
+                }
+                Msg::LikesPreview(res) => {
+                    if let Ok(list) = res {
+                        let first_changed =
+                            self.likes_preview.first().map(|t| t.id) != list.first().map(|t| t.id);
+                        self.likes_preview = list;
+                        if first_changed || self.home_related.is_empty() {
+                            self.load_home_related();
+                        }
+                    }
+                }
+                Msg::HomeRelated(res) => {
+                    if let Ok(list) = res {
+                        self.home_related = list;
+                    }
+                }
+                Msg::CardWave { id, res } => {
+                    self.wave_inflight = self.wave_inflight.saturating_sub(1);
+                    self.wave_pending.remove(&id);
+                    if let Ok(w) = res {
+                        if self.waves.len() > 300 {
+                            self.waves.clear();
+                        }
+                        self.waves.insert(id, w);
                     }
                 }
                 Msg::Update(res) => {
@@ -1541,12 +1733,13 @@ impl eframe::App for App {
             self.mini_view(ctx);
         } else {
             // panel sırası önemli: alt çubuk → sol kitaplık → sağ sıra → orta
+            self.header(ctx);
             self.player_bar(ctx);
-            self.sidebar(ctx);
+            self.central(ctx);
             if self.queue_open {
                 self.queue_panel(ctx);
             }
-            self.central(ctx);
+            self.toast(ctx);
             self.login_window(ctx);
             self.shortcuts_window(ctx);
         }
@@ -1576,6 +1769,7 @@ impl eframe::App for App {
         self.was_focused = focused;
 
         self.pump_art();
+        self.pump_waves();
         self.sync_discord();
         let (cur, playing, pos) = (self.current().cloned(), self.is_playing(), self.pos_ms());
         self.desktop.update_media(cur.as_ref(), playing, pos);
@@ -1587,6 +1781,7 @@ impl eframe::App for App {
             || self.login_busy
             || self.art_inflight > 0
             || !self.art_queue.is_empty()
+            || self.wave_inflight > 0
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.is_playing() {

@@ -10,6 +10,7 @@ mod desktop;
 mod discord;
 mod eq;
 mod fonts;
+mod history;
 mod icons;
 mod player;
 mod probe;

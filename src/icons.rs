@@ -32,6 +32,12 @@ pub enum Icon {
     Clock,
     Close,
     Feed,
+    Person,
+    Repost,
+    Share,
+    Comment,
+    Plus,
+    Chevron,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -50,6 +56,14 @@ pub fn button(ui: &mut Ui, icon: Icon, size: f32, active: bool) -> Response {
         ui.painter()
             .circle_filled(pos2(rect.center().x, rect.bottom() - 2.0), 2.0, p.accent);
     }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Renkleri verilen ikon düğmesi (koyu üst çubuk gibi temadan bağımsız zeminler için)
+pub fn button_colored(ui: &mut Ui, icon: Icon, size: f32, normal: Color32, hover: Color32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
+    let color = if resp.hovered() { hover } else { normal };
+    paint(ui.painter(), icon, rect.shrink(size * 0.27), color);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -335,6 +349,123 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
         Icon::Close => {
             p.line_segment([r.left_top(), r.right_bottom()], stroke);
             p.line_segment([r.right_top(), r.left_bottom()], stroke);
+        }
+        Icon::Person => {
+            p.circle_stroke(pos2(r.center().x, r.top() + h * 0.28), w * 0.22, stroke);
+            arc(
+                p,
+                pos2(r.center().x, r.bottom() + h * 0.05),
+                w * 0.45,
+                200.0,
+                340.0,
+                stroke,
+            );
+        }
+        Icon::Repost => {
+            let top = r.top() + h * 0.28;
+            let bot = r.bottom() - h * 0.28;
+            p.add(Shape::line(
+                vec![
+                    pos2(r.left() + w * 0.1, bot),
+                    pos2(r.left() + w * 0.1, top),
+                    pos2(r.right() - w * 0.15, top),
+                ],
+                stroke,
+            ));
+            tri(
+                p,
+                [
+                    pos2(r.right() - w * 0.2, top - h * 0.16),
+                    pos2(r.right(), top),
+                    pos2(r.right() - w * 0.2, top + h * 0.16),
+                ],
+                c,
+            );
+            p.add(Shape::line(
+                vec![
+                    pos2(r.right() - w * 0.1, top),
+                    pos2(r.right() - w * 0.1, bot),
+                    pos2(r.left() + w * 0.15, bot),
+                ],
+                stroke,
+            ));
+            tri(
+                p,
+                [
+                    pos2(r.left() + w * 0.2, bot + h * 0.16),
+                    pos2(r.left(), bot),
+                    pos2(r.left() + w * 0.2, bot - h * 0.16),
+                ],
+                c,
+            );
+        }
+        Icon::Share => {
+            let body = Rect::from_min_max(
+                pos2(r.left() + w * 0.1, r.top() + h * 0.4),
+                r.right_bottom() - vec2(w * 0.1, 0.0),
+            );
+            p.add(Shape::line(
+                vec![
+                    pos2(body.left() + w * 0.2, body.top()),
+                    body.left_top(),
+                    body.left_bottom(),
+                    body.right_bottom(),
+                    body.right_top(),
+                    pos2(body.right() - w * 0.2, body.top()),
+                ],
+                stroke,
+            ));
+            p.line_segment(
+                [
+                    pos2(r.center().x, r.top()),
+                    pos2(r.center().x, r.bottom() - h * 0.3),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    pos2(r.center().x, r.top()),
+                    pos2(r.center().x - w * 0.2, r.top() + h * 0.2),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    pos2(r.center().x, r.top()),
+                    pos2(r.center().x + w * 0.2, r.top() + h * 0.2),
+                ],
+                stroke,
+            );
+        }
+        Icon::Comment => {
+            let body = Rect::from_min_max(r.left_top(), pos2(r.right(), r.bottom() - h * 0.25));
+            p.rect_stroke(body, 2.0, stroke);
+            tri(
+                p,
+                [
+                    pos2(r.left() + w * 0.2, body.bottom()),
+                    pos2(r.left() + w * 0.45, body.bottom()),
+                    pos2(r.left() + w * 0.2, r.bottom()),
+                ],
+                c,
+            );
+        }
+        Icon::Plus => {
+            p.line_segment(
+                [pos2(r.center().x, r.top()), pos2(r.center().x, r.bottom())],
+                stroke,
+            );
+            p.line_segment([pos2(r.left(), cy), pos2(r.right(), cy)], stroke);
+        }
+        Icon::Chevron => {
+            p.add(Shape::line(
+                vec![
+                    pos2(r.left(), r.top() + h * 0.3),
+                    pos2(r.center().x, r.bottom() - h * 0.3),
+                    pos2(r.right(), r.top() + h * 0.3),
+                ],
+                stroke,
+            ));
         }
         Icon::Feed => {
             let c0 = r.left_bottom() + vec2(w * 0.12, -h * 0.12);

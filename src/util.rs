@@ -346,6 +346,40 @@ pub fn format_badge(preset: &str, protocol: &str) -> String {
     }
 }
 
+/// "2026-12-03T10:00:00Z" → unix saniye (UTC). Ayrıştırılamazsa None.
+pub fn iso_to_unix(iso: &str) -> Option<i64> {
+    let b = iso.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let num = |a: usize, n: usize| iso.get(a..a + n)?.parse::<i64>().ok();
+    let (y, m, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    // Howard Hinnant: days_from_civil
+    let y2 = if m <= 2 { y - 1 } else { y };
+    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
+    let yoe = y2 - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+/// Geçen süre (saniye) → (sayı, birim): 0 az önce, 1 dakika, 2 saat, 3 gün, 4 hafta, 5 ay, 6 yıl
+pub fn ago_parts(secs: i64) -> (i64, u8) {
+    let s = secs.max(0);
+    match s {
+        0..=59 => (0, 0),
+        60..=3599 => (s / 60, 1),
+        3600..=86_399 => (s / 3600, 2),
+        86_400..=604_799 => (s / 86_400, 3),
+        604_800..=2_591_999 => (s / 604_800, 4),
+        2_592_000..=31_535_999 => (s / 2_592_000, 5),
+        _ => (s / 31_536_000, 6),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -531,5 +565,16 @@ mod tests {
         assert_eq!(format_badge("aac_160k", "hls"), "AAC 160");
         assert_eq!(format_badge("mp3_1_0", "progressive"), "MP3");
         assert_eq!(format_badge("mp3_128", "progressive"), "MP3 128");
+    }
+
+    #[test]
+    fn time_ago() {
+        assert_eq!(iso_to_unix("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_to_unix("2000-03-01T00:00:00Z"), Some(951_868_800));
+        assert_eq!(iso_to_unix("2026/12/03"), None);
+        assert_eq!(ago_parts(30), (0, 0));
+        assert_eq!(ago_parts(5 * 86_400), (5, 3));
+        assert_eq!(ago_parts(3 * 604_800), (3, 4));
+        assert_eq!(ago_parts(400 * 86_400), (1, 6));
     }
 }
