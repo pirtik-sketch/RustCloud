@@ -1,4 +1,4 @@
-//! Rust, probe.rs, `dalga --probe <arama>` — arama → indirme → rodio çözme → sarma testini stdout'a yazar
+//! Rust, probe.rs, `rustcloud --probe <arama>` — arama → indirme → rodio çözme → sarma testini stdout'a yazar
 
 use crate::audio::SymSource;
 use crate::player::panic_text;

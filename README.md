@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/icon-256.png" width="96" alt="dalga"></p>
+<p align="center"><img src="assets/icon-256.png" width="96" alt="RustCloud"></p>
 
-<h1 align="center">dalga</h1>
+<h1 align="center">RustCloud</h1>
 
 <p align="center">A lightweight, native SoundCloud client written in Rust — no Electron, no Chromium, no webview.</p>
 
@@ -10,8 +10,8 @@
 
 Grab the latest build from [**Releases**](https://github.com/pirtik-sketch/Dalga/releases/latest):
 
-- **Windows:** download `dalga-windows-x64.exe` and run it. No installer, single file.
-- **Linux:** download `dalga-linux-x64`, make it executable with `chmod +x dalga-linux-x64`, then run it.
+- **Windows:** download `RustCloud-windows-x64.exe` and run it. No installer, single file.
+- **Linux:** download `RustCloud-linux-x64`, make it executable with `chmod +x RustCloud-linux-x64`, then run it.
 
 Windows SmartScreen may show a warning because the executable is unsigned. Click **More info → Run anyway**.
 
@@ -33,7 +33,7 @@ The app never asks for your SoundCloud password. It reuses the session from your
 3. Click any request → **Headers** → **Request Headers** → copy the `authorization` value (`OAuth 2-...`).
 4. In the app, click **Giriş yap** (Sign in) in the left panel and paste it.
 
-The token is stored only on your computer (Windows: `%APPDATA%\dalga\session.json`, Linux: `~/.config/dalga/session.json`). Signing out deletes the file. The token grants full access to your account — don't share it with anyone.
+The token is stored only on your computer (Windows: `%APPDATA%\rustcloud\session.json`, Linux: `~/.config/rustcloud/session.json`). Signing out deletes the file. The token grants full access to your account — don't share it with anyone.
 
 ## Limitations
 
@@ -52,7 +52,7 @@ cargo build --release
 
 Linux dependencies: `sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev`
 
-Diagnostics: `dalga --probe "query"` runs search, download, decode and seek, and prints the result to the terminal.
+Diagnostics: `./RustCloud-linux-x64 --probe "query"` runs search, download, decode and seek, and prints the result to the terminal.
 
 ## License
 

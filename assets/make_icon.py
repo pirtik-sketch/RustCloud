@@ -1,4 +1,4 @@
-# dalga uygulama simgesi: turuncu gradyanlı yuvarlak kare + beyaz dalga çubukları
+# rustcloud uygulama simgesi: turuncu gradyanlı yuvarlak kare + beyaz dalga çubukları
 import sys
 from PIL import Image, ImageDraw
 
@@ -37,5 +37,5 @@ for i, h in enumerate(heights):
 
 img.resize((256, 256), Image.LANCZOS).save(f"{out}/icon-256.png")
 img.resize((512, 512), Image.LANCZOS).save(f"{out}/icon-preview.png")
-img.save(f"{out}/dalga.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+img.save(f"{out}/rustcloud.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
 print("ok")

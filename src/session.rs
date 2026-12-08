@@ -1,4 +1,4 @@
-//! Rust, session.rs, oturum anahtarının yerel saklanması — Windows: %APPDATA%\dalga, diğer: ~/.config/dalga
+//! Rust, session.rs, oturum anahtarının yerel saklanması — Windows: %APPDATA%\rustcloud, diğer: ~/.config/rustcloud
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -8,14 +8,23 @@ struct Stored {
     oauth_token: String,
 }
 
-fn dir() -> Option<PathBuf> {
+fn base() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.map(|b| b.join("dalga"))
+    base
+}
+
+fn dir() -> Option<PathBuf> {
+    base().map(|b| b.join("rustcloud"))
+}
+
+/// Uygulamanın eski adı "dalga" iken kullanılan konum
+fn legacy_file() -> Option<PathBuf> {
+    base().map(|b| b.join("dalga").join("session.json"))
 }
 
 fn file() -> Option<PathBuf> {
@@ -23,7 +32,23 @@ fn file() -> Option<PathBuf> {
 }
 
 pub fn load() -> Option<String> {
-    let text = std::fs::read_to_string(file()?).ok()?;
+    if let Some(token) = file().and_then(|f| read(&f)) {
+        return Some(token);
+    }
+    // eski sürümden geçiş: oturumu yeni klasöre taşı
+    let legacy = legacy_file()?;
+    let token = read(&legacy)?;
+    if save(&token).is_ok() {
+        let _ = std::fs::remove_file(&legacy);
+        if let Some(dir) = legacy.parent() {
+            let _ = std::fs::remove_dir(dir); // boşsa silinir
+        }
+    }
+    Some(token)
+}
+
+fn read(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
     let stored: Stored = serde_json::from_str(&text).ok()?;
     Some(stored.oauth_token)
 }
@@ -46,7 +71,7 @@ pub fn save(token: &str) -> Result<(), String> {
 }
 
 pub fn clear() {
-    if let Some(path) = file() {
+    for path in [file(), legacy_file()].into_iter().flatten() {
         let _ = std::fs::remove_file(path);
     }
 }

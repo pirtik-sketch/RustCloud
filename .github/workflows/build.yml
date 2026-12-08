@@ -17,8 +17,8 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: dalga-windows
-          path: target/release/dalga.exe
+          name: rustcloud-windows
+          path: target/release/rustcloud.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -29,13 +29,13 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
-          name: dalga-linux
-          path: target/release/dalga
+          name: rustcloud-linux
+          path: target/release/rustcloud
       - name: probe (indir + çöz + sar)
         continue-on-error: true
         run: |
-          ./target/release/dalga --probe "lofi"
-          ./target/release/dalga --probe "deep house mix"
+          ./target/release/rustcloud --probe "lofi"
+          ./target/release/rustcloud --probe "deep house mix"
 
   release:
     if: github.event_name == 'release'
@@ -48,15 +48,15 @@ jobs:
         with:
           path: dist
       - run: |
-          mv dist/dalga-windows/dalga.exe dalga-windows-x64.exe
-          mv dist/dalga-linux/dalga dalga-linux-x64
-          chmod +x dalga-linux-x64
+          mv dist/rustcloud-windows/rustcloud.exe RustCloud-windows-x64.exe
+          mv dist/rustcloud-linux/rustcloud RustCloud-linux-x64
+          chmod +x RustCloud-linux-x64
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            dalga-windows-x64.exe
-            dalga-linux-x64
+            RustCloud-windows-x64.exe
+            RustCloud-linux-x64
           body: |
-            Windows: download `dalga-windows-x64.exe` and run it (no installer).
+            Windows: download `RustCloud-windows-x64.exe` and run it (no installer).
             If SmartScreen warns you: More info → Run anyway.
-            Linux: make it executable with `chmod +x dalga-linux-x64`.
+            Linux: make it executable with `chmod +x RustCloud-linux-x64`.

@@ -1,5 +1,5 @@
 [package]
-name = "dalga"
+name = "rustcloud"
 version = "0.1.0"
 edition = "2021"
 description = "Lightweight native SoundCloud client (no webview)"

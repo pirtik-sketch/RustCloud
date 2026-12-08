@@ -65,7 +65,7 @@ pub fn logo(ui: &mut Ui) {
             ORANGE,
         );
     }
-    ui.label(RichText::new("dalga").size(20.0).strong().color(ORANGE));
+    ui.label(RichText::new("RustCloud").size(20.0).strong().color(ORANGE));
 }
 
 fn tri(p: &Painter, pts: [Pos2; 3], c: Color32) {
