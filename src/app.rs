@@ -9,7 +9,7 @@ use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
     TextureId,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -64,6 +64,17 @@ enum Msg {
         from_disk: bool,
         res: Res<(String, Me)>,
     },
+    LikedIds(Res<HashSet<u64>>),
+    MyPlaylists(Res<Vec<(u64, String)>>),
+    LikeDone {
+        track: u64,
+        liked: bool,
+        res: Res<()>,
+    },
+    PlaylistDone {
+        refresh: bool,
+        res: Res<String>,
+    },
     Audio {
         gen: u64,
         res: Res<Vec<u8>>,
@@ -76,6 +87,18 @@ enum Msg {
         id: u64,
         res: Res<Vec<f32>>,
     },
+}
+
+struct NewPlaylist {
+    track: u64,
+    title: String,
+    public: bool,
+}
+
+/// Sağ tık / + menüsünden seçilen işlem
+enum PlaylistAction {
+    Add(u64),
+    New,
 }
 
 enum ArtSlot {
@@ -127,6 +150,9 @@ pub struct App {
     login_open: bool,
     login_input: String,
     login_busy: bool,
+    liked: HashSet<u64>,
+    my_playlists: Vec<(u64, String)>,
+    new_playlist: Option<NewPlaylist>,
 
     queue: Vec<Track>,
     cur: Option<usize>,
@@ -187,6 +213,9 @@ impl App {
             login_open: false,
             login_input: String::new(),
             login_busy,
+            liked: HashSet::new(),
+            my_playlists: Vec::new(),
+            new_playlist: None,
             queue: Vec::new(),
             cur: None,
             gen: 0,
@@ -341,6 +370,9 @@ impl App {
         self.sc.set_token(None);
         session::clear();
         self.me = None;
+        self.liked.clear();
+        self.my_playlists.clear();
+        self.new_playlist = None;
         if self.nav.is_some() || self.back.is_some() {
             self.search_seq += 1;
             self.searching = false;
@@ -390,6 +422,132 @@ impl App {
             title: Some(entry.title.clone()),
             res: sc.open_entry(entry.kind).map(|(t, n)| (t, n.map(More::Href))),
         });
+    }
+
+    fn load_account_data(&self) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            return;
+        };
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::LikedIds(sc.liked_ids()));
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::MyPlaylists(sc.my_playlists(me_id)));
+    }
+
+    fn toggle_like(&mut self, track: u64) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            return;
+        };
+        let liked = !self.liked.contains(&track);
+        if liked {
+            self.liked.insert(track);
+        } else {
+            self.liked.remove(&track);
+        }
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::LikeDone {
+            track,
+            liked,
+            res: sc.set_like(me_id, track, liked),
+        });
+    }
+
+    fn run_playlist_action(&mut self, action: PlaylistAction, track: u64) {
+        match action {
+            PlaylistAction::Add(pid) => {
+                let name = self
+                    .my_playlists
+                    .iter()
+                    .find(|p| p.0 == pid)
+                    .map(|p| p.1.clone())
+                    .unwrap_or_default();
+                let sc = self.sc.clone();
+                self.spawn(move || Msg::PlaylistDone {
+                    refresh: false,
+                    res: sc
+                        .add_to_playlist(pid, track)
+                        .map(|_| format!("“{name}” listesine eklendi")),
+                });
+            }
+            PlaylistAction::New => {
+                self.new_playlist = Some(NewPlaylist {
+                    track,
+                    title: String::new(),
+                    public: false,
+                });
+            }
+        }
+    }
+
+    /// Playlist menüsünün içeriği; seçilen işlemi döndürür.
+    fn playlist_menu(ui: &mut egui::Ui, playlists: &[(u64, String)]) -> Option<PlaylistAction> {
+        let mut action = None;
+        ui.label(RichText::new("Playlist'e ekle").size(12.0).color(MUTED));
+        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+            for (pid, title) in playlists {
+                if ui.button(title).clicked() {
+                    action = Some(PlaylistAction::Add(*pid));
+                    ui.close_menu();
+                }
+            }
+        });
+        if playlists.is_empty() {
+            ui.label(RichText::new("Henüz playlist'in yok").size(12.0).color(MUTED));
+        }
+        ui.separator();
+        if ui.button("+ Yeni playlist oluştur…").clicked() {
+            action = Some(PlaylistAction::New);
+            ui.close_menu();
+        }
+        action
+    }
+
+    fn new_playlist_window(&mut self, ctx: &egui::Context) {
+        let Some(np) = self.new_playlist.as_mut() else {
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        egui::Window::new("Yeni playlist")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Seçtiğin parça ile yeni bir playlist oluşturulur.")
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                ui.add_space(6.0);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut np.title)
+                        .hint_text("Playlist adı")
+                        .desired_width(280.0),
+                );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.checkbox(&mut np.public, "Herkese açık");
+                ui.add_space(6.0);
+                let ok = !np.title.trim().is_empty();
+                let btn = ui.add_enabled(
+                    ok,
+                    egui::Button::new(RichText::new("Oluştur").color(Color32::WHITE).strong()).fill(ORANGE),
+                );
+                create = ok && (btn.clicked() || enter);
+            });
+        if create {
+            let np = self.new_playlist.take().expect("yukarıda vardı");
+            let sc = self.sc.clone();
+            let title = np.title.trim().to_owned();
+            self.spawn(move || Msg::PlaylistDone {
+                refresh: true,
+                res: sc
+                    .create_playlist(&title, np.public, &[np.track])
+                    .map(|(_, t)| format!("“{t}” oluşturuldu")),
+            });
+        } else if !open {
+            self.new_playlist = None;
+        }
     }
 
     fn go_back(&mut self) {
@@ -605,6 +763,7 @@ impl App {
                                 self.notify(format!("Hoş geldin, {}", me.username), false);
                             }
                             self.me = Some(me);
+                            self.load_account_data();
                             if !from_disk {
                                 self.open_library(Library::Likes);
                             }
@@ -626,6 +785,34 @@ impl App {
                         }
                     }
                 }
+                Msg::LikedIds(res) => match res {
+                    Ok(ids) => self.liked = ids,
+                    Err(e) => self.notify(format!("Beğeniler okunamadı: {e}"), true),
+                },
+                Msg::MyPlaylists(res) => match res {
+                    Ok(list) => self.my_playlists = list,
+                    Err(e) => self.notify(format!("Playlist'ler okunamadı: {e}"), true),
+                },
+                Msg::LikeDone { track, liked, res } => {
+                    if let Err(e) = res {
+                        // iyimser güncellemeyi geri al
+                        if liked {
+                            self.liked.remove(&track);
+                        } else {
+                            self.liked.insert(track);
+                        }
+                        self.notify(format!("Beğeni kaydedilemedi: {e}"), true);
+                    }
+                }
+                Msg::PlaylistDone { refresh, res } => match res {
+                    Ok(msg) => {
+                        self.notify(msg, false);
+                        if refresh {
+                            self.load_account_data();
+                        }
+                    }
+                    Err(e) => self.notify(format!("Playlist işlemi başarısız: {e}"), true),
+                },
                 Msg::Audio { gen, res } => {
                     if gen != self.gen {
                         continue;
@@ -1029,6 +1216,24 @@ impl App {
                                     }
                                     if preview {
                                         tag(ui, "önizleme · Go+ parçası", ORANGE);
+                                    }
+                                    if self.me.is_some() {
+                                        let liked = self.liked.contains(&id);
+                                        let heart =
+                                            icons::button(ui, Icon::Heart, 24.0, liked).on_hover_text(
+                                                if liked { "Beğeniyi kaldır" } else { "Beğen" },
+                                            );
+                                        if heart.clicked() {
+                                            self.toggle_like(id);
+                                        }
+                                        let mut action = None;
+                                        let playlists = self.my_playlists.clone();
+                                        ui.menu_button(RichText::new("+ Playlist").size(12.0), |ui| {
+                                            action = Self::playlist_menu(ui, &playlists);
+                                        });
+                                        if let Some(a) = action {
+                                            self.run_playlist_action(a, id);
+                                        }
                                     }
                                 });
                             });
@@ -1513,7 +1718,31 @@ impl App {
             dur_g,
             MUTED,
         );
-        let stats_right = right - 60.0;
+        let mut stats_right = right - 60.0;
+        let mut heart_hit = false;
+        if self.me.is_some() {
+            let liked = self.liked.contains(&id);
+            let heart_rect = Rect::from_center_size(pos2(stats_right - 6.0, cy), vec2(22.0, 22.0));
+            let heart = ui
+                .interact(heart_rect, ui.id().with(("heart", id)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if liked { "Beğeniyi kaldır" } else { "Beğen" });
+            let color = if liked {
+                ORANGE
+            } else if heart.hovered() {
+                TEXT
+            } else if hovered {
+                MUTED
+            } else {
+                Color32::from_gray(80)
+            };
+            icons::paint(&p, Icon::Heart, heart_rect.shrink(5.0), color);
+            heart_hit = heart.hovered() || heart.clicked();
+            if heart.clicked() {
+                self.toggle_like(id);
+            }
+            stats_right -= 30.0;
+        }
         if let Some(n) = plays {
             let g = p.layout_no_wrap(fmt_count(n), FontId::proportional(12.0), MUTED);
             let gx = stats_right - g.size().x;
@@ -1566,7 +1795,18 @@ impl App {
                 ORANGE,
             );
         }
-        resp.clicked()
+        let clicked = resp.clicked() && !heart_hit;
+        if self.me.is_some() {
+            let mut action = None;
+            let playlists = self.my_playlists.clone();
+            resp.context_menu(|ui| {
+                action = Self::playlist_menu(ui, &playlists);
+            });
+            if let Some(a) = action {
+                self.run_playlist_action(a, id);
+            }
+        }
+        clicked
     }
 }
 
@@ -1587,6 +1827,7 @@ impl eframe::App for App {
         self.hero(ctx);
         self.list(ctx);
         self.login_window(ctx);
+        self.new_playlist_window(ctx);
         self.pump_art();
 
         // olay yokken yeniden çizim yok; çalarken 4 fps yeterli

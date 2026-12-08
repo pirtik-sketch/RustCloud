@@ -17,6 +17,7 @@ pub enum Icon {
     RepeatOne,
     Volume,
     Mute,
+    Heart,
 }
 
 pub fn button(ui: &mut Ui, icon: Icon, size: f32, active: bool) -> Response {
@@ -162,6 +163,20 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                     c,
                 );
             }
+        }
+        Icon::Heart => {
+            let rad = w * 0.26;
+            p.circle_filled(pos2(r.left() + w * 0.29, r.top() + h * 0.36), rad, c);
+            p.circle_filled(pos2(r.right() - w * 0.29, r.top() + h * 0.36), rad, c);
+            tri(
+                p,
+                [
+                    pos2(r.left() + w * 0.04, r.top() + h * 0.44),
+                    pos2(r.right() - w * 0.04, r.top() + h * 0.44),
+                    pos2(r.center().x, r.bottom() - h * 0.04),
+                ],
+                c,
+            );
         }
         Icon::Volume | Icon::Mute => {
             let cone = Rect::from_min_max(
