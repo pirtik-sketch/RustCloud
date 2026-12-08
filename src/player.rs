@@ -22,6 +22,8 @@ enum Cmd {
     Load {
         gen: u64,
         bytes: Vec<u8>,
+        /// SoundCloud'un bildirdiği süre; fMP4'te çözücünün süresi güvenilmez
+        dur: Option<Duration>,
     },
     Toggle,
     Play,
@@ -36,6 +38,7 @@ enum Cmd {
         gen: u64,
         bytes: Vec<u8>,
         fade: Duration,
+        dur: Option<Duration>,
     },
     ClearQueued,
 }
@@ -99,8 +102,9 @@ impl Player {
         Self { tx, shared, fx }
     }
 
-    pub fn load(&self, gen: u64, bytes: Vec<u8>) {
-        let _ = self.tx.send(Cmd::Load { gen, bytes });
+    /// `dur`: parçanın gerçek süresi (bilinmiyorsa None)
+    pub fn load(&self, gen: u64, bytes: Vec<u8>, dur: Option<Duration>) {
+        let _ = self.tx.send(Cmd::Load { gen, bytes, dur });
     }
     pub fn toggle(&self) {
         let _ = self.tx.send(Cmd::Toggle);
@@ -137,12 +141,13 @@ impl Player {
         self.fx.set_pan8d(hz);
     }
     /// Sıradaki parça: şu an `after` nesli çalıyorsa sonunda (ya da son `fade` içinde) `gen` olarak başlar
-    pub fn queue_next(&self, after: u64, gen: u64, bytes: Vec<u8>, fade: Duration) {
+    pub fn queue_next(&self, after: u64, gen: u64, bytes: Vec<u8>, fade: Duration, dur: Option<Duration>) {
         let _ = self.tx.send(Cmd::QueueNext {
             after,
             gen,
             bytes,
             fade,
+            dur,
         });
     }
     pub fn clear_queued(&self) {
@@ -189,6 +194,7 @@ struct Queued {
     fade: Duration,
     /// boşluksuz modda kaynak zaten aynı sink'e eklendi; konum sayacı burada bekler
     appended: Option<(PosHandle, Option<Duration>)>,
+    total: Option<Duration>,
 }
 
 /// Sesi kısılarak biten eski parça
@@ -245,7 +251,7 @@ fn run(
     loop {
         let tick = if fading.is_some() { FADE_TICK } else { TICK };
         match rx.recv_timeout(tick) {
-            Ok(Cmd::Load { gen: g, bytes }) => {
+            Ok(Cmd::Load { gen: g, bytes, dur }) => {
                 if let Some(old) = cur.take() {
                     old.sink.stop();
                 }
@@ -261,7 +267,7 @@ fn run(
                         Ok(s) => {
                             s.set_volume(volume);
                             s.set_speed(speed);
-                            let (pos, total) = (source.pos_handle(), source.total());
+                            let (pos, total) = (source.pos_handle(), pick_total(dur, source.total()));
                             s.append(chain(source));
                             cur = Some(Playing { sink: s, pos, total });
                             end_reported = false;
@@ -280,6 +286,7 @@ fn run(
                 gen: g,
                 bytes,
                 fade,
+                dur,
             }) => {
                 // bu arada başka parça başladıysa eski hazırlık geçersiz
                 if after == gen && cur.is_some() && queued.is_none() {
@@ -288,7 +295,7 @@ fn run(
                             let total_known = cur.as_ref().is_some_and(|c| c.total.is_some());
                             let q = if fade.is_zero() || !total_known {
                                 // boşluksuz: aynı sink'in sırasına ekle, rodio arka arkaya çalar
-                                let handle = (source.pos_handle(), source.total());
+                                let handle = (source.pos_handle(), pick_total(dur, source.total()));
                                 if let Some(c) = &cur {
                                     c.sink.append(chain(source));
                                 }
@@ -297,10 +304,12 @@ fn run(
                                     source: None,
                                     fade,
                                     appended: Some(handle),
+                                    total: dur,
                                 }
                             } else {
                                 Queued {
                                     gen: g,
+                                    total: pick_total(dur, source.total()),
                                     source: Some(source),
                                     fade,
                                     appended: None,
@@ -358,9 +367,13 @@ fn run(
                     c.sink.set_volume(volume);
                     // rodio'nun try_seek'i hız katmanından geçerken konumu hızla çarpıyordu (1.25x'te
                     // tıklanan yerin ilerisine gidiyordu); doğrudan çözücüye sarıyoruz
-                    let to = c
-                        .total
-                        .map_or(to, |t| to.min(t.saturating_sub(Duration::from_millis(200))));
+                    // süre makul değilse sınırlama yapma (eski hata: süre ~0 görünüp hep başa sarıyordu)
+                    let to = match c.total {
+                        Some(t) if t > Duration::from_secs(5) => {
+                            to.min(t.saturating_sub(Duration::from_millis(200)))
+                        }
+                        _ => to,
+                    };
                     c.pos.seek(to);
                 }
             }
@@ -433,7 +446,7 @@ fn run(
                 if let (Some(source), Ok(s)) = (q.source.take(), Sink::try_new(&handle)) {
                     s.set_volume(0.0);
                     s.set_speed(speed);
-                    let (pos, total) = (source.pos_handle(), source.total());
+                    let (pos, total) = (source.pos_handle(), q.total);
                     s.append(chain(source));
                     let old = take_sink(&mut cur);
                     if let Some(f) = fading.take() {
@@ -507,6 +520,16 @@ fn run(
         if ended_now {
             repaint();
         }
+    }
+}
+
+/// SoundCloud süresi varsa onu kullan: fragmented MP4'te çözücünün bildirdiği süre güvenilmez
+/// (çoğu zaman yalnızca ilk parçanınki) ve sarmayı/geçişi bozar
+fn pick_total(hint: Option<Duration>, decoder: Option<Duration>) -> Option<Duration> {
+    match (hint, decoder) {
+        (Some(h), _) if h > Duration::from_secs(1) => Some(h),
+        (_, Some(d)) if d > Duration::from_secs(5) => Some(d),
+        _ => None,
     }
 }
 

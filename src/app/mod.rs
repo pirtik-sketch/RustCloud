@@ -1946,7 +1946,8 @@ impl App {
                     self.loading = false;
                     match res {
                         Ok(bytes) => {
-                            self.player.load(gen, bytes);
+                            let dur = self.current().map(|t| Duration::from_millis(t.duration_ms()));
+                            self.player.load(gen, bytes, dur);
                             // açılışta geri yüklenen parça: kaldığı saniyeye sar
                             if let Some((id, ms)) = self.resume_pos.take() {
                                 if self.current_id() == Some(id) && ms > 3000 {

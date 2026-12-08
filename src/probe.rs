@@ -146,6 +146,7 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
     );
     let mut dec = SymSource::new_blocking(bytes, Fx::new()).map_err(|e| format!("SymSource::new: {e}"))?;
     let (ch, rate) = (dec.channels(), dec.sample_rate());
+    let dec_total = dec.total();
     let per_sec = rate as usize * ch as usize;
 
     // ilk 10 saniye
@@ -159,7 +160,7 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
     let total_sec = (first + after_seek + rest) as f64 / per_sec.max(1) as f64;
     Ok(format!(
         "{ch} kanal, {rate} Hz, ilk10sn={first} örnek, sarma({:.0}sn)={seek:?}, sarma sonrası={after_seek}, \
-         okunan toplam ≈ {total_sec:.1} sn\n  {fx_line}",
+         okunan toplam ≈ {total_sec:.1} sn, çözücünün süresi {dec_total:?}\n  {fx_line}",
         target.as_secs_f64()
     ))
 }

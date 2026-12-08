@@ -162,7 +162,13 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
                     match crate::cache::fetch(&sc, &track, &progress, &cancel, keep) {
                         Ok(bytes) => {
                             if shared.lock().unwrap().plan == Some(plan) {
-                                player.queue_next(plan.base_gen, plan.next_gen, bytes, fade);
+                                player.queue_next(
+                                    plan.base_gen,
+                                    plan.next_gen,
+                                    bytes,
+                                    fade,
+                                    Some(Duration::from_millis(track.duration_ms())),
+                                );
                             }
                         }
                         Err(_) => {
@@ -208,7 +214,7 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
         if let Ok(bytes) = crate::cache::fetch(&sc, &track, &progress, &cancel, keep) {
             // bu arada arayüz uyanıp başka bir parça başlattıysa eski işi bırak
             if shared.lock().unwrap().gen == gen {
-                player.load(gen, bytes);
+                player.load(gen, bytes, Some(Duration::from_millis(track.duration_ms())));
             }
         }
     }
