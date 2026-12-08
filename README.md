@@ -29,6 +29,11 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Gapless playback (the next track is fetched ~30 s early) and optional crossfade up to 12 s
 - Playback speed 0.5x–2x (nightcore / slowed), from the player bar or Settings
 - Disk cache of recently played tracks so they start instantly next time (size adjustable, can be cleared)
+- Effects: slowed + reverb, nightcore, 8D audio (sound circling your head), reverb with room size, and a keep-pitch mode that changes only the tempo
+- Smooth playback on busy PCs: decoding and effects run ~0.8 s ahead on a high-priority thread, so the audio callback only copies ready samples
+- Listening stats: listening time, top artists and tracks, last 30 days and time-of-day charts (stored only on your computer)
+- Last.fm scrobbling with your own API key
+- In-app updates: downloads the new version and restarts, no browser needed
 - "Next up" overlay with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
 - Like, follow and add to playlist open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
 - Visualizer: full-view spectrum + oscilloscope, optional mini visualizer in the player bar

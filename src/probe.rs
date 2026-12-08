@@ -130,7 +130,9 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
     let fxd = SymSource::new_blocking(bytes.clone(), fx).map_err(|e| format!("efektli: {e}"))?;
     let per = fxd.sample_rate() as f64 * fxd.channels() as f64;
     let (mut n, mut bad) = (0usize, 0usize);
-    for x in fxd {
+    // CI'yi uzatmamak için en fazla 5 dakikalık ses denenir
+    let cap = (per * 300.0) as usize;
+    for x in fxd.take(cap) {
         n += 1;
         if !x.is_finite() || x.abs() > 4.0 {
             bad += 1;
@@ -139,7 +141,7 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
     let fx_line = format!(
         "efektli (1.25x, yankı, 8D): {:.1} sn çıktı, beklenen ≈ {:.1} sn, bozuk örnek {bad}, {:.1} sn'de işlendi",
         n as f64 / per.max(1.0),
-        dur_ms as f64 / 1000.0 / 1.25,
+        (dur_ms as f64 / 1000.0 / 1.25).min(300.0),
         t0.elapsed().as_secs_f64()
     );
     let mut dec = SymSource::new_blocking(bytes, Fx::new()).map_err(|e| format!("SymSource::new: {e}"))?;
