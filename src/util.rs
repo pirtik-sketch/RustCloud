@@ -195,6 +195,22 @@ pub fn strip_query_param(url: &str, key: &str) -> String {
     }
 }
 
+/// "v0.10.2" > "0.9.9" gibi sayısal karşılaştırma; ayrıştırılamazsa false.
+pub fn version_newer(latest: &str, current: &str) -> bool {
+    fn parts(v: &str) -> Option<Vec<u64>> {
+        v.trim()
+            .trim_start_matches(['v', 'V'])
+            .split(['.', '-', '+'])
+            .take(3)
+            .map(|p| p.parse().ok())
+            .collect()
+    }
+    match (parts(latest), parts(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +340,14 @@ mod tests {
             "https://a/b"
         );
         assert_eq!(strip_query_param("https://a/b", "client_id"), "https://a/b");
+    }
+
+    #[test]
+    fn versions() {
+        assert!(version_newer("v0.3.0", "0.2.1"));
+        assert!(version_newer("v0.10.0", "0.9.9"));
+        assert!(!version_newer("v0.2.1", "0.2.1"));
+        assert!(!version_newer("v0.2.0", "0.2.1"));
+        assert!(!version_newer("nightly", "0.2.1"));
     }
 }

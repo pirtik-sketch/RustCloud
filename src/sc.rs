@@ -33,7 +33,13 @@ fn status_error(method: &str, url: &str, code: u16, resp: ureq::Response) -> Str
     let blocked = dd_header || body.contains("captcha-delivery") || body.contains("datadome");
     let snippet: String = body.chars().filter(|c| !c.is_control()).take(160).collect();
     if blocked {
-        format!("HTTP {code} ({method} {short}) — SoundCloud bot koruması (DataDome) isteği engelledi")
+        tf!(
+            "HTTP {} ({} {}) — SoundCloud bot koruması (DataDome) isteği engelledi",
+            "HTTP {} ({} {}) — blocked by SoundCloud bot protection (DataDome)",
+            code,
+            method,
+            short
+        )
     } else if snippet.trim().is_empty() {
         format!("HTTP {code} ({method} {short})")
     } else {
@@ -255,11 +261,11 @@ pub enum Library {
 impl Library {
     pub fn title(self) -> &'static str {
         match self {
-            Library::Feed => "Akış",
-            Library::Likes => "Beğeniler",
-            Library::Playlists => "Playlist'ler",
-            Library::Followings => "Takip edilenler",
-            Library::Followers => "Takipçiler",
+            Library::Feed => t!("Akış", "Feed"),
+            Library::Likes => t!("Beğeniler", "Likes"),
+            Library::Playlists => t!("Playlist'ler", "Playlists"),
+            Library::Followings => t!("Takip edilenler", "Following"),
+            Library::Followers => t!("Takipçiler", "Followers"),
         }
     }
     fn is_tracks(self) -> bool {
@@ -307,8 +313,9 @@ fn entry_of(mut v: Value) -> Option<Entry> {
         "user" => Some(Entry {
             kind: EntryKind::User(id),
             title: s("username").unwrap_or_default(),
-            subtitle: format!(
+            subtitle: tf!(
                 "{} takipçi · {} parça",
+                "{} followers · {} tracks",
                 fmt_count(n("followers_count")),
                 n("track_count")
             ),
@@ -318,8 +325,9 @@ fn entry_of(mut v: Value) -> Option<Entry> {
         "playlist" => Some(Entry {
             kind: EntryKind::Playlist(id),
             title: s("title").unwrap_or_default(),
-            subtitle: format!(
+            subtitle: tf!(
                 "{} · {} parça",
+                "{} · {} tracks",
                 user_s("username").unwrap_or_default(),
                 n("track_count")
             ),
@@ -471,6 +479,24 @@ impl Sc {
         Ok(out)
     }
 
+    /// GitHub'daki son sürüm: (etiket, sayfa adresi)
+    pub fn latest_release(&self) -> Res<(String, String)> {
+        let v: Value = self
+            .agent
+            .get("https://api.github.com/repos/pirtik-sketch/RustCloud/releases/latest")
+            .set("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(es)?
+            .into_json()
+            .map_err(es)?;
+        let tag = v["tag_name"].as_str().ok_or("tag_name yok")?.to_owned();
+        let url = v["html_url"]
+            .as_str()
+            .unwrap_or("https://github.com/pirtik-sketch/RustCloud/releases/latest")
+            .to_owned();
+        Ok((tag, url))
+    }
+
     /// Takip edilen kullanıcı id'leri ("Takiptesin" gösterimi için).
     pub fn following_ids(&self, me: u64) -> Res<std::collections::HashSet<u64>> {
         let mut out = std::collections::HashSet::new();
@@ -533,7 +559,10 @@ impl Sc {
                 let id = v["id"].as_u64().ok_or("kullanıcı id'si yok")?;
                 let name = v["username"].as_str().unwrap_or("Profil").to_owned();
                 let page: Page = self.api(&format!("{API_URL}/users/{id}/tracks"), &[("limit", "50")])?;
-                Ok((format!("{name} — parçalar"), tracks_from(page.collection)))
+                Ok((
+                    tf!("{} — parçalar", "{} — tracks", name),
+                    tracks_from(page.collection),
+                ))
             }
             other => Err(format!("bu link türü desteklenmiyor: {other}")),
         }
@@ -657,9 +686,17 @@ impl Sc {
     pub fn fetch_audio(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
         let tc = t.pick_transcoding().ok_or_else(|| {
             if t.is_drm_only() {
-                "bu parça DRM korumalı, SoundCloud sadece şifreli stream veriyor".to_string()
+                t!(
+                    "bu parça DRM korumalı, SoundCloud sadece şifreli stream veriyor",
+                    "this track is DRM-protected; SoundCloud only serves encrypted streams"
+                )
+                .to_string()
             } else {
-                format!("desteklenen format yok [{}]", t.transcoding_summary())
+                tf!(
+                    "desteklenen format yok [{}]",
+                    "no supported format [{}]",
+                    t.transcoding_summary()
+                )
             }
         })?;
 
@@ -770,7 +807,11 @@ impl Sc {
             return Err("iptal".into());
         }
         if let Some(e) = first_err.into_inner().unwrap() {
-            return Err(format!("segment indirilemedi: {e}"));
+            return Err(tf!(
+                "segment indirilemedi: {}",
+                "couldn't download a segment: {}",
+                e
+            ));
         }
         slots
             .into_iter()

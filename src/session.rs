@@ -18,7 +18,7 @@ fn base() -> Option<PathBuf> {
     base
 }
 
-fn dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     base().map(|b| b.join("rustcloud"))
 }
 
@@ -28,7 +28,7 @@ fn legacy_file() -> Option<PathBuf> {
 }
 
 fn file() -> Option<PathBuf> {
-    dir().map(|d| d.join("session.json"))
+    config_dir().map(|d| d.join("session.json"))
 }
 
 pub fn load() -> Option<String> {
@@ -54,7 +54,7 @@ fn read(path: &std::path::Path) -> Option<String> {
 }
 
 pub fn save(token: &str) -> Result<(), String> {
-    let dir = dir().ok_or("ayar klasörü bulunamadı")?;
+    let dir = config_dir().ok_or("ayar klasörü bulunamadı")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join("session.json");
     let body = serde_json::to_string(&Stored {

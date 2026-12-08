@@ -54,7 +54,11 @@ impl Player {
                 let crash_repaint = repaint.clone();
                 if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| run(rx, thread_shared, repaint))) {
                     if let Ok(mut sh) = crash_shared.lock() {
-                        sh.error = Some(format!("ses sistemi çöktü: {}", panic_text(&p)));
+                        sh.error = Some(tf!(
+                            "ses sistemi çöktü: {}",
+                            "audio system crashed: {}",
+                            panic_text(&p)
+                        ));
                     }
                     crash_repaint();
                 }
@@ -109,7 +113,11 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
     let (_stream, handle) = match OutputStream::try_default() {
         Ok(v) => v,
         Err(e) => {
-            report(format!("ses cihazı açılamadı: {e}"));
+            report(tf!(
+                "ses cihazı açılamadı: {}",
+                "couldn't open the audio device: {}",
+                e
+            ));
             while rx.recv().is_ok() {}
             return;
         }
@@ -132,7 +140,7 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                 let decoded = panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes)));
                 let decoded = match decoded {
                     Ok(r) => r,
-                    Err(p) => Err(format!("çözücü çöktü: {}", panic_text(&p))),
+                    Err(p) => Err(tf!("çözücü çöktü: {}", "decoder crashed: {}", panic_text(&p))),
                 };
                 match decoded {
                     Ok(source) => match Sink::try_new(&handle) {
@@ -142,9 +150,13 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                             sink = Some(s);
                             end_reported = false;
                         }
-                        Err(e) => report(format!("ses çıkışı açılamadı: {e}")),
+                        Err(e) => report(tf!(
+                            "ses çıkışı açılamadı: {}",
+                            "couldn't open audio output: {}",
+                            e
+                        )),
                     },
-                    Err(e) => report(format!("ses çözülemedi: {e}")),
+                    Err(e) => report(tf!("ses çözülemedi: {}", "couldn't decode audio: {}", e)),
                 }
             }
             Ok(Cmd::Toggle) => {
@@ -159,7 +171,7 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
             Ok(Cmd::Seek(to)) => {
                 if let Some(s) = &sink {
                     if let Err(e) = s.try_seek(to) {
-                        report(format!("ileri/geri sarılamadı: {e:?}"));
+                        report(tf!("ileri/geri sarılamadı: {:?}", "seek failed: {:?}", e));
                     }
                 }
             }

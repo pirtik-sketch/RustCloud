@@ -1,9 +1,13 @@
 //! Rust, app.rs, egui arayüzü — koyu tema, turuncu vurgu, dalga formu, alt oynatıcı çubuğu
 
+use crate::discord::{Activity, Discord};
+use crate::fonts::Fonts;
+use crate::i18n::{self, LangPref};
 use crate::icons::{self, Icon};
 use crate::player::{Player, Status};
 use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Res, Sc, Track, PAGE};
 use crate::session;
+use crate::settings::{self, Settings};
 use crate::util::{fmt_count, fmt_time, normalize_token};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
@@ -21,6 +25,8 @@ pub const MUTED: Color32 = Color32::from_rgb(150, 150, 150);
 const ORANGE_HOVER: Color32 = Color32::from_rgb(150, 62, 18);
 const BG: Color32 = Color32::from_rgb(18, 18, 18);
 const PANEL: Color32 = Color32::from_rgb(26, 26, 26);
+/// ikonların "oyulmuş" kısımları için (oynatıcı çubuğu ve mini oynatıcı zemini)
+pub const BAR_BG: Color32 = PANEL;
 const HEADER: Color32 = Color32::from_rgb(10, 10, 10);
 const ROW_HOVER: Color32 = Color32::from_rgb(36, 36, 36);
 const WAVE_IDLE: Color32 = Color32::from_rgb(90, 90, 90);
@@ -78,6 +84,15 @@ enum Msg {
         id: u64,
         res: Res<Vec<f32>>,
     },
+    Update(Res<(String, String)>),
+}
+
+/// Uyku zamanlayıcısı
+#[derive(Clone, Copy, PartialEq)]
+enum Sleep {
+    Off,
+    At(Instant),
+    EndOfTrack,
 }
 
 enum ArtSlot {
@@ -129,6 +144,16 @@ pub struct App {
     login_open: bool,
     login_input: String,
     login_busy: bool,
+    settings: Settings,
+    settings_open: bool,
+    fonts: Fonts,
+    discord: Discord,
+    /// son gönderilen Discord durumunun özeti: (parça, duraklatıldı mı, başlangıç/2 sn)
+    discord_key: Option<(u64, bool, i64)>,
+    update: Option<(String, String)>,
+    sleep: Sleep,
+    mini: bool,
+    full_size: egui::Vec2,
     liked: HashSet<u64>,
     following: HashSet<u64>,
     /// tarayıcıda beğen/takip için sayfa açıldı; pencereye dönülünce durumları yenile
@@ -160,10 +185,13 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
         apply_style(&ctx);
+        let fonts = Fonts::install(&ctx);
+        let loaded_settings = settings::load();
+        i18n::apply(loaded_settings.lang);
         let (tx, rx) = mpsc::channel();
         let repaint_ctx = ctx.clone();
         let player = Player::new(Arc::new(move || repaint_ctx.request_repaint()));
-        let volume = 0.8;
+        let volume = loaded_settings.volume;
         player.set_volume(volume * volume);
         let rng = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -194,6 +222,15 @@ impl App {
             login_open: false,
             login_input: String::new(),
             login_busy,
+            settings: Settings::default(),
+            settings_open: false,
+            fonts,
+            discord: Discord::new(),
+            discord_key: None,
+            update: None,
+            sleep: Sleep::Off,
+            mini: false,
+            full_size: vec2(1100.0, 720.0),
             liked: HashSet::new(),
             following: HashSet::new(),
             refresh_on_focus: false,
@@ -216,6 +253,9 @@ impl App {
             rng,
             frame: 0,
         };
+        app.settings = loaded_settings;
+        let sc = app.sc.clone();
+        app.spawn(move || Msg::Update(sc.latest_release()));
         if let Some(token) = stored {
             app.verify_token(token, true);
         }
@@ -290,7 +330,7 @@ impl App {
                 },
             });
         } else {
-            let title = format!("“{q}” için sonuçlar");
+            let title = tf!("“{}” için sonuçlar", "Results for “{}”", q);
             self.spawn(move || search_msg(&sc, seq, false, Some(title), q, 0));
         }
     }
@@ -342,7 +382,10 @@ impl App {
         match normalize_token(&self.login_input) {
             Some(token) => self.verify_token(token, false),
             None => self.notify(
-                "Bu bir oturum anahtarına benzemiyor (2- ile başlayan değer)",
+                t!(
+                    "Bu bir oturum anahtarına benzemiyor (2- ile başlayan değer)",
+                    "That doesn't look like a session token (it starts with 2-)"
+                ),
                 true,
             ),
         }
@@ -365,7 +408,7 @@ impl App {
             self.back = None;
             self.nav = None;
         }
-        self.notify("Çıkış yapıldı", false);
+        self.notify(t!("Çıkış yapıldı", "Signed out"), false);
     }
 
     fn open_library(&mut self, lib: Library) {
@@ -423,9 +466,22 @@ impl App {
             Some(u) => {
                 self.ctx.open_url(egui::OpenUrl::new_tab(u));
                 self.refresh_on_focus = true;
-                self.notify(format!("{action} için SoundCloud tarayıcıda açıldı"), false);
+                self.notify(
+                    tf!(
+                        "{} için SoundCloud tarayıcıda açıldı",
+                        "Opened SoundCloud in your browser to {}",
+                        action
+                    ),
+                    false,
+                );
             }
-            None => self.notify("Bu öğenin SoundCloud bağlantısı yok", true),
+            None => self.notify(
+                t!(
+                    "Bu öğenin SoundCloud bağlantısı yok",
+                    "This item has no SoundCloud link"
+                ),
+                true,
+            ),
         }
     }
 
@@ -436,15 +492,314 @@ impl App {
         artist_url: &Option<String>,
     ) -> Option<(Option<String>, &'static str)> {
         let mut pick = None;
-        if ui.button("Beğen / playlist'e ekle (SoundCloud'da)").clicked() {
-            pick = Some((track_url.clone(), "Parça"));
+        if ui
+            .button(t!(
+                "Beğen / playlist'e ekle (SoundCloud'da)",
+                "Like / add to playlist (on SoundCloud)"
+            ))
+            .clicked()
+        {
+            pick = Some((track_url.clone(), t!("Beğenmek", "like it")));
             ui.close_menu();
         }
-        if ui.button("Sanatçıyı takip et (SoundCloud'da)").clicked() {
-            pick = Some((artist_url.clone(), "Sanatçı profili"));
+        if ui
+            .button(t!(
+                "Sanatçıyı takip et (SoundCloud'da)",
+                "Follow artist (on SoundCloud)"
+            ))
+            .clicked()
+        {
+            pick = Some((artist_url.clone(), t!("Takip etmek", "follow")));
             ui.close_menu();
         }
         pick
+    }
+
+    // ---------- uyku zamanlayıcısı ----------
+
+    fn sleep_button(&mut self, ui: &mut egui::Ui) {
+        let active = self.sleep != Sleep::Off;
+        let tip = match self.sleep {
+            Sleep::Off => t!("Uyku zamanlayıcısı", "Sleep timer").to_owned(),
+            Sleep::EndOfTrack => t!("Parça bitince duracak", "Stops when the track ends").to_owned(),
+            Sleep::At(t) => {
+                let mins = t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
+                tf!("{} dk sonra duracak", "Stops in {} min", mins)
+            }
+        };
+        let resp = icons::button(ui, Icon::Moon, 26.0, active).on_hover_text(tip);
+        let popup = ui.make_persistent_id("sleep_popup");
+        if resp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        let mut choice = None;
+        egui::popup_above_or_below_widget(
+            ui,
+            popup,
+            &resp,
+            egui::AboveOrBelow::Above,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.set_min_width(170.0);
+                ui.label(
+                    RichText::new(t!("Uyku zamanlayıcısı", "Sleep timer"))
+                        .size(12.0)
+                        .color(MUTED),
+                );
+                for mins in [15u64, 30, 45, 60, 90] {
+                    if ui.button(tf!("{} dakika", "{} minutes", mins)).clicked() {
+                        choice = Some(Sleep::At(Instant::now() + Duration::from_secs(mins * 60)));
+                    }
+                }
+                if ui.button(t!("Parça bitince", "End of track")).clicked() {
+                    choice = Some(Sleep::EndOfTrack);
+                }
+                if ui.button(t!("Kapat", "Off")).clicked() {
+                    choice = Some(Sleep::Off);
+                }
+            },
+        );
+        if let Some(c) = choice {
+            self.sleep = c;
+        }
+    }
+
+    fn tick_sleep(&mut self) {
+        if let Sleep::At(t) = self.sleep {
+            if Instant::now() >= t {
+                self.sleep = Sleep::Off;
+                if self.is_playing() {
+                    self.player.toggle();
+                }
+                self.notify(t!("Uyku zamanlayıcısı: durduruldu", "Sleep timer: paused"), false);
+            }
+        }
+    }
+
+    // ---------- mini oynatıcı ----------
+
+    fn set_mini(&mut self, on: bool) {
+        if on == self.mini {
+            return;
+        }
+        let ctx = self.ctx.clone();
+        if on {
+            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                self.full_size = r.size();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(300.0, 96.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(400.0, 96.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(vec2(760.0, 480.0)));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.full_size));
+        }
+        self.mini = on;
+    }
+
+    fn mini_view(&mut self, ctx: &egui::Context) {
+        let info = self.current().map(|t| {
+            (
+                t.id,
+                t.title().to_owned(),
+                t.artist().to_owned(),
+                t.art_url("t67x67"),
+                t.duration_ms(),
+            )
+        });
+        let tex = info
+            .as_ref()
+            .and_then(|i| i.3.clone())
+            .and_then(|u| self.art_tex(&u));
+        egui::CentralPanel::default()
+            .frame(Frame::none().fill(PANEL).inner_margin(Margin::same(10.0)))
+            .show(ctx, |ui| {
+                let full = ui.max_rect();
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
+                    draw_art(ui.painter(), r, tex, info.as_ref().map_or(0, |i| i.0));
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        let text_w = (ui.available_width() - 150.0).max(60.0);
+                        ui.set_max_width(text_w);
+                        ui.add_space(6.0);
+                        let (title, artist) = info
+                            .as_ref()
+                            .map(|i| (i.1.clone(), i.2.clone()))
+                            .unwrap_or_else(|| {
+                                (
+                                    t!("Çalan bir şey yok", "Nothing playing").to_owned(),
+                                    String::new(),
+                                )
+                            });
+                        ui.add(egui::Label::new(RichText::new(artist).size(11.0).color(MUTED)).truncate());
+                        ui.add(egui::Label::new(RichText::new(title).size(13.0).color(TEXT)).truncate());
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icons::button(ui, Icon::Expand, 26.0, false)
+                            .on_hover_text(t!("Tam pencere", "Full window"))
+                            .clicked()
+                        {
+                            self.set_mini(false);
+                        }
+                        if icons::button(ui, Icon::Next, 28.0, false).clicked() {
+                            self.next(false);
+                        }
+                        let play_icon = if self.is_playing() {
+                            Icon::Pause
+                        } else {
+                            Icon::Play
+                        };
+                        if icons::button(ui, play_icon, 32.0, false).clicked() {
+                            self.toggle();
+                        }
+                        if icons::button(ui, Icon::Prev, 28.0, false).clicked() {
+                            self.prev();
+                        }
+                    });
+                });
+                // en altta ince ilerleme çizgisi
+                let dur = info.as_ref().map_or(0, |i| i.4);
+                let f = if dur > 0 {
+                    (self.pos_ms() as f32 / dur as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let y = full.bottom() + 8.0;
+                let bar = Rect::from_min_max(pos2(full.left() - 10.0, y), pos2(full.right() + 10.0, y + 2.0));
+                ui.painter().rect_filled(bar, 0.0, Color32::from_gray(60));
+                let done = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * f, bar.bottom()));
+                ui.painter().rect_filled(done, 0.0, ORANGE);
+            });
+    }
+
+    // ---------- ayarlar ----------
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut open = true;
+        let mut changed = false;
+        let mut check_update = false;
+        egui::Window::new(t!("Ayarlar", "Settings"))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(360.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(t!("Dil", "Language")).strong().color(TEXT));
+                for (pref, label) in [
+                    (LangPref::System, t!("Sistem dili", "System language")),
+                    (LangPref::Turkish, "Türkçe"),
+                    (LangPref::English, "English"),
+                ] {
+                    if ui.radio_value(&mut self.settings.lang, pref, label).changed() {
+                        i18n::apply(pref);
+                        changed = true;
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new("Discord").strong().color(TEXT));
+                if Discord::available() {
+                    if ui
+                        .checkbox(
+                            &mut self.settings.discord,
+                            t!(
+                                "Dinlediğimi Discord'da göster",
+                                "Show what I'm listening to on Discord"
+                            ),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                        if !self.settings.discord {
+                            self.discord.set(None);
+                            self.discord_key = None;
+                        }
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(t!(
+                            "Bu sürümde Discord durumu yapılandırılmamış.",
+                            "Discord status isn't configured in this build."
+                        ))
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.label(RichText::new(t!("Sürüm", "Version")).strong().color(TEXT));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("RustCloud {}", env!("APP_VERSION"))).color(MUTED));
+                    if ui
+                        .button(t!("Güncellemeleri denetle", "Check for updates"))
+                        .clicked()
+                    {
+                        check_update = true;
+                    }
+                });
+                if let Some((tag, _)) = &self.update {
+                    ui.label(RichText::new(tf!("{} sürümü mevcut", "{} is available", tag)).color(ORANGE));
+                }
+            });
+        if changed {
+            settings::save(&self.settings);
+        }
+        if check_update {
+            let sc = self.sc.clone();
+            self.spawn(move || Msg::Update(sc.latest_release()));
+            self.notify(t!("Güncellemeler denetleniyor…", "Checking for updates…"), false);
+        }
+        if !open {
+            self.settings_open = false;
+        }
+    }
+
+    // ---------- Discord ----------
+
+    fn sync_discord(&mut self) {
+        if !Discord::available() {
+            return;
+        }
+        let want = if self.settings.discord {
+            self.current().cloned()
+        } else {
+            None
+        };
+        let Some(track) = want else {
+            if self.discord_key.take().is_some() {
+                self.discord.set(None);
+            }
+            return;
+        };
+        if self.loading {
+            return; // yüklenirken eski durumu koru
+        }
+        let paused = !self.is_playing();
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let start = now_ms - self.pos_ms() as i64;
+        let key = (track.id, paused, if paused { 0 } else { start / 2000 });
+        if self.discord_key == Some(key) {
+            return;
+        }
+        self.discord_key = Some(key);
+        let dur = track.duration_ms() as i64;
+        self.discord.set(Some(Activity {
+            title: track.title().to_owned(),
+            artist: track.artist().to_owned(),
+            url: track.permalink_url.clone(),
+            art: track.art_url("t500x500"),
+            start_ms: (!paused).then_some(start),
+            end_ms: (!paused && dur > 0).then_some(start + dur),
+            paused_label: paused.then(|| t!("Duraklatıldı", "Paused").to_owned()),
+            button_label: t!("SoundCloud'da dinle", "Listen on SoundCloud").to_owned(),
+        }));
     }
 
     fn go_back(&mut self) {
@@ -495,9 +850,15 @@ impl App {
         let id = self.results[i].id;
         if !self.results[i].is_playable() {
             let msg = if self.results[i].is_drm_only() {
-                "Bu parça DRM korumalı, çalınamıyor"
+                t!(
+                    "Bu parça DRM korumalı, çalınamıyor",
+                    "This track is DRM-protected and can't be played"
+                )
             } else {
-                "Bu parçanın çalınabilir bir formatı yok"
+                t!(
+                    "Bu parçanın çalınabilir bir formatı yok",
+                    "This track has no playable format"
+                )
             };
             self.notify(msg, true);
             return;
@@ -606,7 +967,7 @@ impl App {
                             } else {
                                 self.results = list;
                                 if self.results.is_empty() {
-                                    self.notify("Burada parça yok", false);
+                                    self.notify(t!("Burada parça yok", "No tracks here"), false);
                                 }
                             }
                             if let Some(t) = title {
@@ -635,7 +996,7 @@ impl App {
                             } else {
                                 self.entries = list;
                                 if self.entries.is_empty() {
-                                    self.notify("Burada bir şey yok", false);
+                                    self.notify(t!("Burada bir şey yok", "Nothing here"), false);
                                 }
                             }
                             if let Some(t) = title {
@@ -651,13 +1012,20 @@ impl App {
                         Ok((token, me)) => {
                             if !from_disk {
                                 if let Err(e) = session::save(&token) {
-                                    self.notify(format!("Giriş yapıldı ama kaydedilemedi: {e}"), true);
+                                    self.notify(
+                                        tf!(
+                                            "Giriş yapıldı ama kaydedilemedi: {}",
+                                            "Signed in, but the session couldn't be saved: {}",
+                                            e
+                                        ),
+                                        true,
+                                    );
                                 }
                             }
                             self.login_open = false;
                             self.login_input.clear();
                             if !from_disk {
-                                self.notify(format!("Hoş geldin, {}", me.username), false);
+                                self.notify(tf!("Hoş geldin, {}", "Welcome, {}", me.username), false);
                             }
                             self.me = Some(me);
                             self.load_account_data();
@@ -670,25 +1038,47 @@ impl App {
                             let rejected = e.contains("HTTP 401") || e.contains("HTTP 403");
                             if from_disk && rejected {
                                 session::clear();
-                                self.notify("Oturumun süresi dolmuş, tekrar giriş yap", true);
+                                self.notify(
+                                    t!(
+                                        "Oturumun süresi dolmuş, tekrar giriş yap",
+                                        "Your session has expired, please sign in again"
+                                    ),
+                                    true,
+                                );
                             } else if rejected {
                                 self.notify(
-                                    "Anahtar kabul edilmedi, doğru değeri kopyaladığından emin ol",
+                                    t!(
+                                        "Anahtar kabul edilmedi, doğru değeri kopyaladığından emin ol",
+                                        "The token was rejected; make sure you copied the right value"
+                                    ),
                                     true,
                                 );
                             } else {
-                                self.notify(format!("Hesap doğrulanamadı: {e}"), true);
+                                self.notify(
+                                    tf!("Hesap doğrulanamadı: {}", "Couldn't verify the account: {}", e),
+                                    true,
+                                );
                             }
                         }
                     }
                 }
                 Msg::LikedIds(res) => match res {
                     Ok(ids) => self.liked = ids,
-                    Err(e) => self.notify(format!("Beğeniler okunamadı: {e}"), true),
+                    Err(e) => self.notify(tf!("Beğeniler okunamadı: {}", "Couldn't load likes: {}", e), true),
                 },
+                Msg::Update(res) => {
+                    if let Ok((tag, url)) = res {
+                        if crate::util::version_newer(&tag, env!("APP_VERSION")) {
+                            self.update = Some((tag, url));
+                        }
+                    }
+                }
                 Msg::FollowingIds(res) => match res {
                     Ok(ids) => self.following = ids,
-                    Err(e) => self.notify(format!("Takip listesi okunamadı: {e}"), true),
+                    Err(e) => self.notify(
+                        tf!("Takip listesi okunamadı: {}", "Couldn't load followings: {}", e),
+                        true,
+                    ),
                 },
                 Msg::Audio { gen, res } => {
                     if gen != self.gen {
@@ -697,7 +1087,7 @@ impl App {
                     self.loading = false;
                     match res {
                         Ok(bytes) => self.player.load(gen, bytes),
-                        Err(e) => self.notify(format!("Çalınamadı: {e}"), true),
+                        Err(e) => self.notify(tf!("Çalınamadı: {}", "Can't play: {}", e), true),
                     }
                 }
                 Msg::Art { url, img } => {
@@ -724,13 +1114,38 @@ impl App {
     }
 
     fn poll_player(&mut self) {
+        // yeni gelen başlıklarda Çince/Japonca/Korece varsa fontlarını bir kez yükle
+        let ctx = self.ctx.clone();
+        self.fonts.check(
+            &ctx,
+            self.results
+                .iter()
+                .flat_map(|t| [t.title(), t.artist()])
+                .chain(
+                    self.entries
+                        .iter()
+                        .flat_map(|e| [e.title.as_str(), e.subtitle.as_str()]),
+                )
+                .chain(self.queue.iter().flat_map(|t| [t.title(), t.artist()])),
+        );
         self.pstat = self.player.status();
         if let Some(e) = self.player.take_error() {
             self.notify(e, true);
         }
         if let Some(g) = self.player.take_ended() {
             if g == self.gen && !self.loading {
-                self.next(true);
+                if self.sleep == Sleep::EndOfTrack {
+                    self.sleep = Sleep::Off;
+                    self.notify(
+                        t!(
+                            "Uyku zamanlayıcısı: parça bitti, durduruldu",
+                            "Sleep timer: track ended, stopped"
+                        ),
+                        false,
+                    );
+                } else {
+                    self.next(true);
+                }
             }
         }
     }
@@ -853,12 +1268,15 @@ impl App {
                     let width = (ui.available_width() - 260.0).clamp(160.0, 460.0);
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.query)
-                            .hint_text("Ara ya da SoundCloud linki yapıştır…")
+                            .hint_text(t!(
+                                "Ara ya da SoundCloud linki yapıştır…",
+                                "Search or paste a SoundCloud link…"
+                            ))
                             .desired_width(width),
                     );
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let go = ui.add(
-                        egui::Button::new(RichText::new("Ara").color(Color32::WHITE).strong())
+                        egui::Button::new(RichText::new(t!("Ara", "Search")).color(Color32::WHITE).strong())
                             .fill(ORANGE)
                             .rounding(4.0),
                     );
@@ -871,13 +1289,32 @@ impl App {
                     if self.searching {
                         ui.spinner();
                     }
-                    if let Some((msg, is_err, _)) = &self.notice {
-                        let color = if *is_err { ERROR } else { MUTED };
-                        let msg = msg.clone();
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let notice = self.notice.as_ref().map(|(m, e, _)| (m.clone(), *e));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(t!("Ayarlar", "Settings")).clicked() {
+                            self.settings_open = !self.settings_open;
+                        }
+                        if let Some((tag, url)) = self.update.clone() {
+                            let btn = egui::Button::new(
+                                RichText::new(tf!("Yeni sürüm: {}", "New version: {}", tag))
+                                    .color(Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(ORANGE)
+                            .rounding(4.0);
+                            if ui
+                                .add(btn)
+                                .on_hover_text(t!("İndirme sayfasını açar", "Opens the download page"))
+                                .clicked()
+                            {
+                                self.ctx.open_url(egui::OpenUrl::new_tab(url));
+                            }
+                        }
+                        if let Some((msg, is_err)) = notice {
+                            let color = if is_err { ERROR } else { MUTED };
                             ui.add(egui::Label::new(RichText::new(msg).color(color)).truncate());
-                        });
-                    }
+                        }
+                    });
                 });
             });
     }
@@ -909,7 +1346,7 @@ impl App {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if icons::button(ui, Icon::Prev, 30.0, false)
-                        .on_hover_text("Önceki")
+                        .on_hover_text(t!("Önceki", "Previous"))
                         .clicked()
                     {
                         self.prev();
@@ -923,13 +1360,13 @@ impl App {
                         self.toggle();
                     }
                     if icons::button(ui, Icon::Next, 30.0, false)
-                        .on_hover_text("Sonraki")
+                        .on_hover_text(t!("Sonraki", "Next"))
                         .clicked()
                     {
                         self.next(false);
                     }
                     if icons::button(ui, Icon::Shuffle, 28.0, self.shuffle)
-                        .on_hover_text("Karıştır")
+                        .on_hover_text(t!("Karıştır", "Shuffle"))
                         .clicked()
                     {
                         self.shuffle = !self.shuffle;
@@ -940,7 +1377,7 @@ impl App {
                         Icon::Repeat
                     };
                     if icons::button(ui, rep, 28.0, self.repeat != Repeat::Off)
-                        .on_hover_text("Tekrar")
+                        .on_hover_text(t!("Tekrar", "Repeat"))
                         .clicked()
                     {
                         self.repeat = self.repeat.cycle();
@@ -951,7 +1388,7 @@ impl App {
                     let pos = self.pos_ms();
                     ui.label(RichText::new(fmt_time(pos)).monospace().size(12.0).color(ORANGE));
                     let info_w = 230.0;
-                    let vol_w = 26.0 + 90.0 + 24.0;
+                    let vol_w = 26.0 + 90.0 + 24.0 + 2.0 * 34.0;
                     let bar_w = (ui.available_width() - 50.0 - vol_w - info_w - 24.0).max(60.0);
                     self.progress_bar(ui, bar_w, pos, dur);
                     ui.label(RichText::new(fmt_time(dur)).monospace().size(12.0).color(MUTED));
@@ -969,9 +1406,21 @@ impl App {
                     let slider = egui::Slider::new(&mut self.volume, 0.0..=1.0)
                         .show_value(false)
                         .trailing_fill(true);
-                    if ui.add_sized([90.0, 18.0], slider).changed() {
+                    let vol = ui.add_sized([90.0, 18.0], slider);
+                    if vol.changed() {
                         self.muted = false;
                         self.apply_volume();
+                    }
+                    if vol.drag_stopped() || (vol.changed() && !vol.dragged()) {
+                        self.settings.volume = self.volume;
+                        settings::save(&self.settings);
+                    }
+                    self.sleep_button(ui);
+                    if icons::button(ui, Icon::Mini, 26.0, false)
+                        .on_hover_text(t!("Mini oynatıcı", "Mini player"))
+                        .clicked()
+                    {
+                        self.set_mini(true);
                     }
                     ui.add_space(8.0);
 
@@ -1097,39 +1546,42 @@ impl App {
                                         tag(ui, &format!("# {g}"), Color32::from_gray(200));
                                     }
                                     if preview {
-                                        tag(ui, "önizleme · Go+ parçası", ORANGE);
+                                        tag(ui, t!("önizleme · Go+ parçası", "preview · Go+ track"), ORANGE);
                                     }
                                     if self.me.is_some() {
                                         let liked = self.liked.contains(&id);
                                         let heart = icons::button(ui, Icon::Heart, 24.0, liked)
                                             .on_hover_text(if liked {
-                                                "Beğendin · kaldırmak için SoundCloud'da aç"
+                                                t!("Beğendin · kaldırmak için SoundCloud'da aç", "Liked · open on SoundCloud to unlike")
                                             } else {
-                                                "SoundCloud'da beğen"
+                                                t!("SoundCloud'da beğen", "Like on SoundCloud")
                                             });
                                         if heart.clicked() {
-                                            self.open_on_soundcloud(track_url.clone(), "Beğenmek");
+                                            self.open_on_soundcloud(track_url.clone(), t!("Beğenmek", "like it"));
                                         }
                                         let follows = artist_id.is_some_and(|a| self.following.contains(&a));
-                                        let label = if follows { "Takiptesin" } else { "+ Takip et" };
+                                        let label = if follows { t!("Takiptesin", "Following") } else { t!("+ Takip et", "+ Follow") };
                                         let color = if follows { ORANGE } else { TEXT };
                                         if ui
                                             .add(egui::Button::new(
                                                 RichText::new(label).size(12.0).color(color),
                                             ))
-                                            .on_hover_text("Sanatçının SoundCloud profilini açar")
+                                            .on_hover_text(t!("Sanatçının SoundCloud profilini açar", "Opens the artist's SoundCloud profile"))
                                             .clicked()
                                         {
-                                            self.open_on_soundcloud(artist_url.clone(), "Takip etmek");
+                                            self.open_on_soundcloud(artist_url.clone(), t!("Takip etmek", "follow"));
                                         }
                                         if ui
-                                            .add(egui::Button::new(RichText::new("+ Playlist").size(12.0)))
+                                            .add(egui::Button::new(RichText::new(t!("+ Playlist", "+ Playlist")).size(12.0)))
                                             .on_hover_text(
+                                                t!(
                                                 "Parçayı SoundCloud'da açar; oradan playlist'e eklersin",
+                                                "Opens the track on SoundCloud so you can add it to a playlist"
+                                            ),
                                             )
                                             .clicked()
                                         {
-                                            self.open_on_soundcloud(track_url.clone(), "Playlist'e eklemek");
+                                            self.open_on_soundcloud(track_url.clone(), t!("Playlist'e eklemek", "add it to a playlist"));
                                         }
                                     }
                                 });
@@ -1248,8 +1700,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&self.results_title).size(16.0).strong().color(TEXT));
                     ui.label(
-                        RichText::new(format!(
+                        RichText::new(tf!(
                             "{} parça · {} çalınabilir",
+                            "{} tracks · {} playable",
                             self.results.len(),
                             self.results.iter().filter(|t| t.is_playable()).count()
                         ))
@@ -1285,7 +1738,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.results_title).size(16.0).strong().color(TEXT));
             ui.label(
-                RichText::new(format!("{} öğe", self.entries.len()))
+                RichText::new(tf!("{} öğe", "{} items", self.entries.len()))
                     .size(12.0)
                     .color(MUTED),
             );
@@ -1353,7 +1806,11 @@ impl App {
         let mut follow_hit = false;
         if let (EntryKind::User(uid), true) = (kind, self.me.is_some()) {
             let follows = self.following.contains(&uid);
-            let label = if follows { "Takiptesin" } else { "+ Takip et" };
+            let label = if follows {
+                t!("Takiptesin", "Following")
+            } else {
+                t!("+ Takip et", "+ Follow")
+            };
             let g = p.layout_no_wrap(
                 label.to_owned(),
                 FontId::proportional(12.0),
@@ -1366,7 +1823,10 @@ impl App {
             let r = ui
                 .interact(btn, ui.id().with(("follow", uid)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Profili SoundCloud'da açar");
+                .on_hover_text(t!(
+                    "Profili SoundCloud'da açar",
+                    "Opens the profile on SoundCloud"
+                ));
             let fill = if r.hovered() {
                 Color32::from_gray(60)
             } else {
@@ -1376,7 +1836,7 @@ impl App {
             p.galley(btn.center() - g.size() / 2.0, g, TEXT);
             follow_hit = r.hovered() || r.clicked();
             if r.clicked() {
-                self.open_on_soundcloud(url.clone(), "Takip etmek");
+                self.open_on_soundcloud(url.clone(), t!("Takip etmek", "follow"));
             }
             right_edge = btn.left() - 12.0;
         }
@@ -1385,13 +1845,13 @@ impl App {
         p.galley(pos2(tx, cy + 3.0), one_line(ui, &subtitle, 12.0, MUTED, w), MUTED);
         let mut open = false;
         resp.context_menu(|ui| {
-            if ui.button("SoundCloud'da aç").clicked() {
+            if ui.button(t!("SoundCloud'da aç", "Open on SoundCloud")).clicked() {
                 open = true;
                 ui.close_menu();
             }
         });
         if open {
-            self.open_on_soundcloud(url, "Sayfayı görmek");
+            self.open_on_soundcloud(url, t!("Sayfayı görmek", "view the page"));
         }
         resp.clicked() && !follow_hit
     }
@@ -1410,12 +1870,18 @@ impl App {
             .show(ctx, |ui| {
                 let Some(me) = self.me.clone() else {
                     ui.add_space(8.0);
-                    ui.label(RichText::new("Kitaplık").size(16.0).strong().color(TEXT));
+                    ui.label(
+                        RichText::new(t!("Kitaplık", "Library"))
+                            .size(16.0)
+                            .strong()
+                            .color(TEXT),
+                    );
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new(
+                        RichText::new(t!(
                             "Beğenilerini, playlist'lerini ve takip ettiklerini görmek için giriş yap.",
-                        )
+                            "Sign in to see your likes, playlists and the people you follow."
+                        ))
                         .size(12.0)
                         .color(MUTED),
                     );
@@ -1423,11 +1889,14 @@ impl App {
                     if self.login_busy {
                         ui.spinner();
                     } else {
-                        let btn =
-                            egui::Button::new(RichText::new("Giriş yap").color(Color32::WHITE).strong())
-                                .fill(ORANGE)
-                                .rounding(4.0)
-                                .min_size(vec2(ui.available_width(), 30.0));
+                        let btn = egui::Button::new(
+                            RichText::new(t!("Giriş yap", "Sign in"))
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(ORANGE)
+                        .rounding(4.0)
+                        .min_size(vec2(ui.available_width(), 30.0));
                         if ui.add(btn).clicked() {
                             self.login_open = true;
                         }
@@ -1441,8 +1910,9 @@ impl App {
                     ui.vertical(|ui| {
                         ui.add(egui::Label::new(RichText::new(&me.username).strong().color(TEXT)).truncate());
                         ui.label(
-                            RichText::new(format!(
+                            RichText::new(tf!(
                                 "{} takipçi · {} takip",
+                                "{} followers · {} following",
                                 fmt_count(me.followers_count.unwrap_or(0)),
                                 fmt_count(me.followings_count.unwrap_or(0))
                             ))
@@ -1478,7 +1948,10 @@ impl App {
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     if ui
-                        .add(egui::Label::new(RichText::new("Çıkış yap").color(MUTED)).sense(Sense::click()))
+                        .add(
+                            egui::Label::new(RichText::new(t!("Çıkış yap", "Sign out")).color(MUTED))
+                                .sense(Sense::click()),
+                        )
                         .clicked()
                     {
                         self.logout();
@@ -1492,22 +1965,36 @@ impl App {
             return;
         }
         let mut open = true;
-        egui::Window::new("SoundCloud hesabına giriş")
+        egui::Window::new(t!("SoundCloud hesabına giriş", "Sign in to SoundCloud"))
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(460.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Tarayıcındaki oturumu kullanarak giriş yaparsın:").color(TEXT));
+                ui.label(
+                    RichText::new(t!(
+                        "Tarayıcındaki oturumu kullanarak giriş yaparsın:",
+                        "You sign in using the session from your browser:"
+                    ))
+                    .color(TEXT),
+                );
                 ui.add_space(6.0);
-                for step in [
+                const STEPS_TR: [&str; 5] = [
                     "1. Tarayıcıda soundcloud.com'a giriş yap.",
-                    "2. F12'ye bas. Chrome/Edge: Application (Uygulama), Firefox: Storage (Depolama) sekmesi.",
-                    "3. Soldan Cookies → https://soundcloud.com seç.",
-                    "4. oauth_token satırındaki Value değerini kopyala (2- ile başlar).",
+                    "2. F12 → Network (Ağ) sekmesi → filtreye api-v2 yaz → F5 ile yenile.",
+                    "3. Bir satıra tıkla → Headers → Request Headers.",
+                    "4. authorization değerini kopyala (OAuth 2-... ile başlar).",
                     "5. Aşağıya yapıştır.",
-                ] {
+                ];
+                const STEPS_EN: [&str; 5] = [
+                    "1. Sign in to soundcloud.com in your browser.",
+                    "2. F12 → Network tab → type api-v2 in the filter → reload with F5.",
+                    "3. Click any request → Headers → Request Headers.",
+                    "4. Copy the authorization value (starts with OAuth 2-...).",
+                    "5. Paste it below.",
+                ];
+                for step in if crate::i18n::en() { STEPS_EN } else { STEPS_TR } {
                     ui.label(RichText::new(step).size(12.0).color(MUTED));
                 }
                 ui.add_space(8.0);
@@ -1522,9 +2009,13 @@ impl App {
                 ui.horizontal(|ui| {
                     let go = ui.add_enabled(
                         !self.login_busy,
-                        egui::Button::new(RichText::new("Giriş yap").color(Color32::WHITE).strong())
-                            .fill(ORANGE)
-                            .rounding(4.0),
+                        egui::Button::new(
+                            RichText::new(t!("Giriş yap", "Sign in"))
+                                .color(Color32::WHITE)
+                                .strong(),
+                        )
+                        .fill(ORANGE)
+                        .rounding(4.0),
                     );
                     if (go.clicked() || enter) && !self.login_busy {
                         self.submit_login();
@@ -1535,10 +2026,12 @@ impl App {
                 });
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(
-                        "Anahtar sadece bu bilgisayarda saklanır. Hesabına tam erişim verir, kimseyle paylaşma. \
-                         Çıkış yapınca silinir.",
-                    )
+                    RichText::new(t!(
+                        "Anahtar sadece bu bilgisayarda saklanır. Hesabına tam erişim verir, kimseyle \
+                             paylaşma. Çıkış yapınca silinir.",
+                        "The token is stored only on this computer. It grants full access to your \
+                             account, so don't share it. Signing out deletes it."
+                    ))
                     .size(11.0)
                     .color(MUTED),
                 );
@@ -1550,7 +2043,13 @@ impl App {
 
     fn list_error(&mut self, e: String) {
         if self.me.is_some() && (e.contains("HTTP 401") || e.contains("HTTP 403")) {
-            self.notify("Oturum geçersiz görünüyor; çıkış yapıp tekrar giriş yap", true);
+            self.notify(
+                t!(
+                    "Oturum geçersiz görünüyor; çıkış yapıp tekrar giriş yap",
+                    "Your session looks invalid; sign out and sign in again"
+                ),
+                true,
+            );
         } else {
             self.notify(e, true);
         }
@@ -1565,22 +2064,25 @@ impl App {
             }
             if let Some(lib) = self.nav {
                 ui.label(
-                    RichText::new(format!("{} boş", lib.title()))
+                    RichText::new(tf!("{} boş", "{} is empty", lib.title()))
                         .size(20.0)
                         .color(TEXT),
                 );
                 return;
             }
             ui.label(
-                RichText::new("Ne dinlemek istersin?")
+                RichText::new(t!("Ne dinlemek istersin?", "What do you want to listen to?"))
                     .size(26.0)
                     .strong()
                     .color(TEXT),
             );
             ui.add_space(6.0);
             ui.label(
-                RichText::new("Şarkı ya da sanatçı ara, veya bir parça / playlist / profil linki yapıştır.")
-                    .color(MUTED),
+                RichText::new(t!(
+                    "Şarkı ya da sanatçı ara, veya bir parça / playlist / profil linki yapıştır.",
+                    "Search for a track or artist, or paste a track / playlist / profile link."
+                ))
+                .color(MUTED),
             );
             ui.add_space(18.0);
             ui.horizontal_wrapped(|ui| {
@@ -1673,9 +2175,12 @@ impl App {
                 .interact(heart_rect, ui.id().with(("heart", id)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if liked {
-                    "Beğendin · kaldırmak için SoundCloud'da aç"
+                    t!(
+                        "Beğendin · kaldırmak için SoundCloud'da aç",
+                        "Liked · open on SoundCloud to unlike"
+                    )
                 } else {
-                    "SoundCloud'da beğen"
+                    t!("SoundCloud'da beğen", "Like on SoundCloud")
                 });
             let color = if liked {
                 ORANGE
@@ -1689,7 +2194,7 @@ impl App {
             icons::paint(&p, Icon::Heart, heart_rect.shrink(5.0), color);
             heart_hit = heart.hovered() || heart.clicked();
             if heart.clicked() {
-                self.open_on_soundcloud(track_url.clone(), "Beğenmek");
+                self.open_on_soundcloud(track_url.clone(), t!("Beğenmek", "like it"));
             }
             stats_right -= 30.0;
         }
@@ -1725,9 +2230,9 @@ impl App {
         );
         if !playable {
             let label = if drm {
-                "DRM · çalınamaz"
+                t!("DRM · çalınamaz", "DRM · not playable")
             } else {
-                "format yok · çalınamaz"
+                t!("format yok · çalınamaz", "no format · not playable")
             };
             p.text(
                 pos2(x, cy + 21.0),
@@ -1740,7 +2245,7 @@ impl App {
             p.text(
                 pos2(x, cy + 21.0),
                 Align2::LEFT_TOP,
-                "önizleme · 30 sn",
+                t!("önizleme · 30 sn", "preview · 30 s"),
                 FontId::proportional(10.0),
                 ORANGE,
             );
@@ -1767,13 +2272,20 @@ impl eframe::App for App {
             self.notice = None;
         }
 
-        // panel sırası önemli: üst → alt → sol kitaplık → hero (ortanın üstü) → orta
-        self.header(ctx);
-        self.player_bar(ctx);
-        self.sidebar(ctx);
-        self.hero(ctx);
-        self.list(ctx);
-        self.login_window(ctx);
+        self.tick_sleep();
+        if self.mini {
+            self.mini_view(ctx);
+        } else {
+            // panel sırası önemli: üst → alt → sol kitaplık → hero (ortanın üstü) → orta
+            self.header(ctx);
+            self.player_bar(ctx);
+            self.sidebar(ctx);
+            self.hero(ctx);
+            self.list(ctx);
+            self.login_window(ctx);
+            self.settings_window(ctx);
+        }
+        self.sync_discord();
 
         // tarayıcıda beğen/takip ettikten sonra pencereye dönünce durumları tazele
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
@@ -1794,7 +2306,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(250));
-        } else if self.notice.is_some() {
+        } else if self.notice.is_some() || matches!(self.sleep, Sleep::At(_)) {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }

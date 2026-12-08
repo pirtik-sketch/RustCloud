@@ -1,6 +1,6 @@
 //! Rust, icons.rs, painter ile çizilen ikonlar — font glyph'ine bağımlı değil
 
-use crate::app::{ORANGE, TEXT};
+use crate::app::{BAR_BG, ORANGE, TEXT};
 use eframe::egui::{
     pos2, vec2, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape,
     Stroke, Ui,
@@ -18,6 +18,9 @@ pub enum Icon {
     Volume,
     Mute,
     Heart,
+    Moon,
+    Mini,
+    Expand,
 }
 
 pub fn button(ui: &mut Ui, icon: Icon, size: f32, active: bool) -> Response {
@@ -163,6 +166,33 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                     c,
                 );
             }
+        }
+        Icon::Moon => {
+            // hilal: dolu daire, üstüne arka plan renginde kaydırılmış daire
+            let c0 = r.center();
+            let rad = w * 0.45;
+            p.circle_filled(c0, rad, c);
+            p.circle_filled(c0 + vec2(rad * 0.55, -rad * 0.35), rad * 0.85, BAR_BG);
+        }
+        Icon::Mini => {
+            p.rect_stroke(r, 2.0, stroke);
+            let small = Rect::from_min_max(
+                pos2(r.center().x, r.center().y),
+                r.right_bottom() - vec2(w * 0.12, h * 0.12),
+            );
+            p.rect_filled(small, 1.0, c);
+        }
+        Icon::Expand => {
+            let a = w * 0.35;
+            p.line_segment([r.left_top(), r.left_top() + vec2(a, 0.0)], stroke);
+            p.line_segment([r.left_top(), r.left_top() + vec2(0.0, a)], stroke);
+            p.line_segment([r.right_bottom(), r.right_bottom() - vec2(a, 0.0)], stroke);
+            p.line_segment([r.right_bottom(), r.right_bottom() - vec2(0.0, a)], stroke);
+            p.line_segment([r.left_top(), r.left_top() + vec2(w * 0.4, h * 0.4)], stroke);
+            p.line_segment(
+                [r.right_bottom(), r.right_bottom() - vec2(w * 0.4, h * 0.4)],
+                stroke,
+            );
         }
         Icon::Heart => {
             let rad = w * 0.26;

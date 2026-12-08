@@ -1,13 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Rust, main.rs, rustcloud — native SoundCloud istemcisi, eframe (glow) + rodio, Windows/Linux/macOS
 
+#[macro_use]
+mod i18n;
 mod app;
 mod audio;
+mod discord;
+mod fonts;
 mod icons;
 mod player;
 mod probe;
 mod sc;
 mod session;
+mod settings;
 mod util;
 
 use eframe::egui;
