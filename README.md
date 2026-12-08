@@ -17,16 +17,18 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 ## Features
 
+- Spotify-style layout: library sidebar, back/forward history, big page headers coloured from the artwork, sortable-looking track table with filter
 - Search tracks, or paste a track, playlist, profile or `on.soundcloud.com` link
-- Track header with a gradient taken from the artwork, and a waveform you can click to seek
-- Previous/next, shuffle, repeat, volume. Shortcuts: Space and ←/→
-- Sign in to see your feed, likes, playlists, followings and followers
-- Like, follow and add to playlist — these open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
-- Turkish and English interface, picked from your system language (changeable in Settings)
-- Mini player: a small always-on-top window
-- Sleep timer: 15–90 minutes or end of track
-- Update notice when a new release is out
-- Discord status ("Listening to …")
+- Sign in to browse your feed, likes, playlists, followings and followers; open any artist from a track
+- Queue panel with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
+- Like, follow and add to playlist open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
+- Visualizer: full-view spectrum + oscilloscope, optional mini visualizer in the player bar
+- 10-band equalizer with presets and preamp
+- Media keys and the system media overlay (Windows SMTC, Linux MPRIS)
+- Windows tray: keep playing when the window closes, start with your computer (in the window or the tray)
+- Mini player (Ctrl+M), sleep timer, keyboard shortcuts, copy song link/title/artist
+- Dark, light or system theme with accent colours; Turkish and English interface from your system language
+- Update notice when a new release is out, Discord "Listening to" status
 - Chinese, Japanese and Korean titles render using your system fonts
 - Low resource usage: the UI only redraws when something changes, artwork is fetched small and the cache is capped
 
