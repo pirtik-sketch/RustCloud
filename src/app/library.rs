@@ -8,10 +8,11 @@ use crate::sc::{Entry, EntryKind, Track};
 use crate::theme;
 use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense};
 
-const TABS: [LibTab; 6] = [
+const TABS: [LibTab; 7] = [
     LibTab::Overview,
     LibTab::Likes,
     LibTab::Playlists,
+    LibTab::Local,
     LibTab::Following,
     LibTab::Followers,
     LibTab::History,
@@ -25,6 +26,7 @@ fn tab_name(t: LibTab) -> &'static str {
         LibTab::Following => t!("Takip edilenler", "Following"),
         LibTab::Followers => t!("Takipçiler", "Followers"),
         LibTab::History => t!("Geçmiş", "History"),
+        LibTab::Local => t!("Yerel listeler", "Local"),
     }
 }
 
@@ -33,13 +35,13 @@ impl App {
         let p = theme::p();
         ui.add_space(22.0);
         // sekmeler
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 30.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 26.0;
             for tab in TABS {
                 let sel = self.page.lib_tab == tab;
                 let g = ui
                     .painter()
-                    .layout_no_wrap(tab_name(tab).to_owned(), theme::bold(22.0), p.text);
+                    .layout_no_wrap(tab_name(tab).to_owned(), theme::bold(20.0), p.text);
                 let (r, resp) = ui.allocate_exact_size(g.size() + vec2(0.0, 14.0), Sense::click());
                 let c = if sel || resp.hovered() {
                     p.text
@@ -66,7 +68,11 @@ impl App {
         );
         ui.add_space(22.0);
 
-        if self.me.is_none() && self.page.lib_tab != LibTab::History && self.page.lib_tab != LibTab::Overview
+        if self.me.is_none()
+            && !matches!(
+                self.page.lib_tab,
+                LibTab::History | LibTab::Overview | LibTab::Local
+            )
         {
             ui.label(
                 RichText::new(t!("Bu bölüm için giriş yapmalısın.", "Sign in to see this."))
@@ -84,6 +90,7 @@ impl App {
         sa.show(ui, |ui| {
             match self.page.lib_tab {
                 LibTab::Overview => self.lib_overview(ui, acts),
+                LibTab::Local => self.lib_local(ui, acts),
                 LibTab::Likes | LibTab::History => near_end = self.lib_tracks(ui, acts),
                 LibTab::Playlists | LibTab::Following | LibTab::Followers => {
                     near_end = self.lib_entries(ui, acts)
@@ -111,6 +118,23 @@ impl App {
             self.carousel(ui, "ov_hist", card, list.len(), |s, ui, r, i| {
                 s.track_card(ui, r, &list, i, acts)
             });
+        }
+        if !self.locals.is_empty() {
+            if self.section_head(
+                ui,
+                t!("Yerel listeler", "Local playlists"),
+                Some(t!("Tümünü gör", "View all")),
+            ) {
+                acts.push(Act::Lib(LibTab::Local));
+            }
+            let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
+            self.carousel(
+                ui,
+                "ov_local",
+                vec2(CARD, CARD + 50.0),
+                ids.len(),
+                |s, ui, r, i| s.local_card(ui, r, ids[i], acts),
+            );
         }
         if self.me.is_none() {
             ui.label(
@@ -290,6 +314,79 @@ impl App {
         near && f.is_empty()
     }
 
+    /// Yerel listeler: "+ Yeni liste" kartı ve liste kartları
+    fn lib_local(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let p = theme::p();
+        ui.label(
+            RichText::new(t!(
+                "Bu bilgisayarda tutulan listelerin. Parçalara sağ tıkla → “Yerel listeye ekle”.",
+                "Playlists kept on this computer. Right-click a track → “Add to local playlist”."
+            ))
+            .size(15.0)
+            .color(p.secondary),
+        );
+        ui.add_space(16.0);
+        let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
+        self.grid(ui, vec2(CARD, CARD + 50.0), ids.len() + 1, |s, ui, r, i| {
+            if i == 0 {
+                new_local_card(ui, r, acts);
+            } else {
+                s.local_card(ui, r, ids[i - 1], acts);
+            }
+        });
+    }
+
+    /// Yerel liste kartı: ilk parçanın kapağı, ad, parça sayısı
+    pub(super) fn local_card(&mut self, ui: &mut egui::Ui, r: Rect, id: u64, acts: &mut Vec<Act>) {
+        let p = theme::p();
+        let Some(l) = self.locals.iter().find(|l| l.id == id) else {
+            return;
+        };
+        let (name, n, url) = (l.name.clone(), l.tracks.len(), l.art_url());
+        let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
+        let resp = ui.interact(r, ui.id().with(("local_card", id)), Sense::click());
+        let tex = url.as_deref().and_then(|u| self.art_tex(u));
+        super::widgets::art(ui, art, tex, id.wrapping_mul(7919), 2.0, false);
+        // köşede "yerel" rozeti
+        let badge = Rect::from_min_size(art.min + vec2(8.0, 8.0), vec2(22.0, 22.0));
+        ui.painter()
+            .rect_filled(badge, 3.0, egui::Color32::from_black_alpha(170));
+        crate::icons::paint(
+            ui.painter(),
+            crate::icons::Icon::Library,
+            badge.shrink(5.0),
+            egui::Color32::WHITE,
+        );
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(art, 2.0, egui::Color32::from_black_alpha(70));
+        }
+        ui.painter().galley(
+            pos2(r.left(), art.bottom() + 8.0),
+            super::widgets::one_line(ui, &name, theme::bold(14.0), p.text, r.width()),
+            p.text,
+        );
+        let sub = tf!("{} parça", "{} tracks", n);
+        ui.painter().galley(
+            pos2(r.left(), art.bottom() + 28.0),
+            super::widgets::one_line(ui, &sub, theme::regular(12.0), p.secondary, r.width()),
+            p.secondary,
+        );
+        resp.context_menu(|ui| {
+            if ui.button(t!("Yeniden adlandır", "Rename")).clicked() {
+                acts.push(Act::RenameLocal(id));
+                ui.close_menu();
+            }
+            if ui.button(t!("Sil", "Delete")).clicked() {
+                acts.push(Act::DeleteLocal(id));
+                ui.close_menu();
+            }
+        });
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            acts.push(Act::OpenLocal(id));
+        }
+    }
+
     /// Satır satır kart ızgarası; yalnızca görünen kartları çizer. Son satır görünürse true.
     pub(super) fn grid(
         &mut self,
@@ -329,4 +426,32 @@ fn empty_line(ui: &mut egui::Ui, text: &str) {
     let p = theme::p();
     ui.label(RichText::new(text).size(14.0).color(p.secondary));
     ui.add_space(26.0);
+}
+
+fn new_local_card(ui: &mut egui::Ui, r: Rect, acts: &mut Vec<Act>) {
+    let p = theme::p();
+    let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
+    let resp = ui
+        .interact(r, ui.id().with("new_local"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter()
+        .rect_filled(art, 2.0, if resp.hovered() { p.surface_hi } else { p.surface });
+    ui.painter()
+        .rect_stroke(art, 2.0, egui::Stroke::new(1.0_f32, p.outline));
+    crate::icons::paint(
+        ui.painter(),
+        crate::icons::Icon::Plus,
+        Rect::from_center_size(art.center(), vec2(36.0, 36.0)),
+        if resp.hovered() { p.accent } else { p.secondary },
+    );
+    ui.painter().text(
+        pos2(r.left(), art.bottom() + 8.0),
+        egui::Align2::LEFT_TOP,
+        t!("Yeni liste", "New playlist"),
+        theme::bold(14.0),
+        p.text,
+    );
+    if resp.clicked() {
+        acts.push(Act::NewLocal(Vec::new()));
+    }
 }

@@ -249,6 +249,43 @@ pub struct Me {
     pub permalink_url: Option<String>,
 }
 
+/// Sanatçı profili (başlık bandı ve sağ sütun için)
+#[derive(Debug, Clone, Default)]
+pub struct Profile {
+    pub id: u64,
+    pub username: String,
+    pub full_name: String,
+    pub city: String,
+    pub description: String,
+    pub avatar_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub verified: bool,
+    pub followers: u64,
+    pub followings: u64,
+    pub tracks: u64,
+    pub permalink_url: Option<String>,
+    /// (başlık, adres) — profildeki bağlantılar
+    pub links: Vec<(String, String)>,
+    pub spotlight: Vec<Track>,
+}
+
+/// Profil sekmeleri
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ProfileTab {
+    All,
+    Popular,
+    Tracks,
+    Albums,
+    Playlists,
+    Reposts,
+}
+
+impl ProfileTab {
+    pub fn is_tracks(self) -> bool {
+        !matches!(self, ProfileTab::Albums | ProfileTab::Playlists)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EntryKind {
     Playlist(u64),
@@ -557,6 +594,20 @@ impl Sc {
         Ok(page.collection.into_iter().filter_map(entry_of).collect())
     }
 
+    /// Arama kutusu için öneriler (SoundCloud'un kendi otomatik tamamlaması)
+    pub fn suggest(&self, q: &str) -> Res<Vec<String>> {
+        let v: Value = self.api(&format!("{API_URL}/search/queries"), &[("q", q), ("limit", "8")])?;
+        Ok(v["collection"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x["output"].as_str().or(x["query"].as_str()))
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     pub fn search(&self, q: &str, offset: u32) -> Res<Vec<Track>> {
         let (limit, offset) = (PAGE.to_string(), offset.to_string());
         let page: Page = self.api(
@@ -687,6 +738,88 @@ impl Sc {
                 LibPage::Tracks(t, next) => Ok((t, next)),
                 LibPage::Entries(..) => Ok((Vec::new(), None)),
             },
+        }
+    }
+
+    /// Profil bilgisi + bağlantılar + öne çıkanlar (ikisi isteğe bağlı: hata verirse boş kalır)
+    pub fn profile(&self, id: u64) -> Res<Profile> {
+        let v: Value = self.api(&format!("{API_URL}/users/{id}"), &[])?;
+        let s = |k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
+        let n = |k: &str| v[k].as_u64().unwrap_or(0);
+        let banner = v["visuals"]["visuals"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|x| x["visual_url"].as_str())
+            .map(str::to_owned);
+        let mut city = s("city");
+        let country = s("country_code");
+        if !country.is_empty() {
+            city = if city.is_empty() {
+                country
+            } else {
+                format!("{city}, {country}")
+            };
+        }
+        let links = self
+            .api::<Value>(
+                &format!("{API_URL}/users/soundcloud:users:{id}/web-profiles"),
+                &[],
+            )
+            .ok()
+            .and_then(|w| w.as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|l| {
+                let url = l["url"].as_str()?.to_owned();
+                if !url.starts_with("http") {
+                    return None;
+                }
+                let title = l["title"]
+                    .as_str()
+                    .filter(|t| !t.trim().is_empty())
+                    .or(l["username"].as_str())
+                    .or(l["network"].as_str())
+                    .unwrap_or(url.as_str())
+                    .to_owned();
+                Some((title, url))
+            })
+            .collect();
+        let spotlight = match self.track_page(&format!("{API_URL}/users/{id}/spotlight"), true) {
+            Ok(LibPage::Tracks(t, _)) => t,
+            _ => Vec::new(),
+        };
+        Ok(Profile {
+            id,
+            username: s("username"),
+            full_name: s("full_name"),
+            city,
+            description: s("description"),
+            avatar_url: v["avatar_url"]
+                .as_str()
+                .map(|u| u.replacen("-large.", "-t500x500.", 1)),
+            banner_url: banner,
+            verified: v["verified"].as_bool().unwrap_or(false),
+            followers: n("followers_count"),
+            followings: n("followings_count"),
+            tracks: n("track_count"),
+            permalink_url: v["permalink_url"].as_str().map(str::to_owned),
+            links,
+            spotlight,
+        })
+    }
+
+    /// Profil sekmesinin ilk sayfası
+    pub fn profile_tab(&self, id: u64, tab: ProfileTab) -> Res<LibPage> {
+        let u = |path: &str| format!("{API_URL}{path}");
+        match tab {
+            ProfileTab::All | ProfileTab::Tracks => self.track_page(&u(&format!("/users/{id}/tracks")), true),
+            ProfileTab::Popular => self.track_page(&u(&format!("/users/{id}/toptracks")), true),
+            ProfileTab::Reposts => self.track_page(&u(&format!("/stream/users/{id}/reposts")), true),
+            ProfileTab::Albums => self.entry_page(&u(&format!("/users/{id}/albums")), true),
+            ProfileTab::Playlists => Self::with_fallback(
+                self.entry_page(&u(&format!("/users/{id}/playlists_without_albums")), true),
+                || self.entry_page(&u(&format!("/users/{id}/playlists")), true),
+            ),
         }
     }
 

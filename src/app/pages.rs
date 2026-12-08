@@ -23,6 +23,15 @@ pub(super) enum Act {
     Lib(LibTab),
     Search(String),
     Login,
+    AddLocal(u64, Track),
+    NewLocal(Vec<Track>),
+    RemoveLocal(u64, u64),
+    OpenLocal(u64),
+    RenameLocal(u64),
+    DeleteLocal(u64),
+    ProfTab(crate::sc::ProfileTab),
+    Station,
+    Url(String),
 }
 
 impl App {
@@ -47,6 +56,7 @@ impl App {
                     View::Search => self.search_page(&mut inner, &mut acts),
                     View::Settings => self.settings_page(&mut inner),
                     View::Visualizer => self.visualizer_page(&mut inner),
+                    View::Profile => self.profile_page(&mut inner, &mut acts),
                 }
                 self.apply_acts(acts);
             });
@@ -69,6 +79,34 @@ impl App {
                     self.submit_search();
                 }
                 Act::Login => self.login_open = true,
+                Act::ProfTab(tab) => self.load_profile_tab(tab),
+                Act::Station => self.start_station(),
+                Act::Url(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
+                Act::AddLocal(id, t) => self.add_to_local(id, t),
+                Act::NewLocal(tracks) => {
+                    self.local_dialog = Some(super::LocalDialog::New {
+                        name: String::new(),
+                        tracks,
+                    })
+                }
+                Act::RemoveLocal(id, tid) => self.remove_from_local(id, tid),
+                Act::OpenLocal(id) => self.open_local(id),
+                Act::RenameLocal(id) => {
+                    if let Some(l) = self.locals.iter().find(|l| l.id == id) {
+                        self.local_dialog = Some(super::LocalDialog::Rename {
+                            id,
+                            name: l.name.clone(),
+                        });
+                    }
+                }
+                Act::DeleteLocal(id) => {
+                    if let Some(l) = self.locals.iter().find(|l| l.id == id) {
+                        self.local_dialog = Some(super::LocalDialog::Delete {
+                            id,
+                            name: l.name.clone(),
+                        });
+                    }
+                }
             }
         }
     }
@@ -195,9 +233,10 @@ impl App {
             );
         }
         let tt = t.clone();
+        let ln = self.local_names();
         resp.context_menu(|ui| {
             ui.set_min_width(220.0);
-            track_menu_items(ui, &tt, acts);
+            track_menu_items(ui, &tt, &ln, None, acts);
         });
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             acts.push(Act::PlayList(list.to_vec(), i));
@@ -452,12 +491,25 @@ impl App {
             acts.push(Act::PlayList(list.to_vec(), i));
         }
         let mut text_right = r.right();
+        // başlıksız kartta SoundCloud gibi sağ üstte "4 yıl önce", altında tür etiketi
+        let mut tag_y = top + 2.0;
+        if !with_header {
+            if let Some(ts) = t.created_at.as_deref().and_then(iso_to_unix) {
+                let g =
+                    ui.painter()
+                        .layout_no_wrap(ago_text(now_unix() - ts), theme::regular(12.0), p.secondary);
+                let gx = r.right() - g.size().x;
+                text_right = text_right.min(gx - 10.0);
+                ui.painter().galley(pos2(gx, top + 2.0), g, p.secondary);
+                tag_y = top + 22.0;
+            }
+        }
         if let Some(g) = t.genre.as_deref().filter(|g| !g.trim().is_empty()) {
             let gl = ui
                 .painter()
                 .layout_no_wrap(format!("# {g}"), theme::regular(12.0), p.text);
             let gr = Rect::from_min_size(
-                pos2(r.right() - gl.size().x - 16.0, top + 2.0),
+                pos2(r.right() - gl.size().x - 16.0, tag_y),
                 gl.size() + vec2(16.0, 8.0),
             );
             ui.painter().rect_filled(gr, 12.0, p.surface_hi);
@@ -466,7 +518,7 @@ impl App {
             if gresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 acts.push(Act::Search(g.to_owned()));
             }
-            text_right = gr.left() - 10.0;
+            text_right = text_right.min(gr.left() - 10.0);
         }
         let tw = (text_right - x - 52.0).max(40.0);
         let ag = one_line(ui, t.artist(), theme::regular(13.0), p.secondary, tw);
@@ -589,9 +641,10 @@ impl App {
         if more.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
+        let ln = self.local_names();
         egui::popup_below_widget(ui, popup, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             ui.set_min_width(220.0);
-            track_menu_items(ui, &t, acts);
+            track_menu_items(ui, &t, &ln, None, acts);
         });
         let mut sx = r.right();
         for (icon, v) in [(Icon::Comment, t.comment_count), (Icon::Play, t.playback_count)] {
@@ -742,9 +795,10 @@ impl App {
             sx += gw + 28.0;
         }
         let tt = t.clone();
+        let ln = self.local_names();
         resp.context_menu(|ui| {
             ui.set_min_width(220.0);
-            track_menu_items(ui, &tt, acts);
+            track_menu_items(ui, &tt, &ln, None, acts);
         });
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             acts.push(Act::PlayList(list.to_vec(), i));
@@ -1028,7 +1082,14 @@ fn side_head(ui: &mut egui::Ui, title: &str, link: Option<&str>) -> bool {
 }
 
 /// Parça için menü öğeleri (sağ tık ve "…" menüsü)
-pub(super) fn track_menu_items(ui: &mut egui::Ui, t: &Track, acts: &mut Vec<Act>) {
+/// `locals`: yerel listeler (kimlik, ad); `in_local`: satır bir yerel listedeyse o listenin kimliği
+pub(super) fn track_menu_items(
+    ui: &mut egui::Ui,
+    t: &Track,
+    locals: &[(u64, String)],
+    in_local: Option<u64>,
+    acts: &mut Vec<Act>,
+) {
     if ui.button(t!("Sıradaki olarak çal", "Play next")).clicked() {
         acts.push(Act::PlayNext(t.clone()));
         ui.close_menu();
@@ -1036,6 +1097,33 @@ pub(super) fn track_menu_items(ui: &mut egui::Ui, t: &Track, acts: &mut Vec<Act>
     if ui.button(t!("Sıraya ekle", "Add to queue")).clicked() {
         acts.push(Act::AddQueue(t.clone()));
         ui.close_menu();
+    }
+    ui.menu_button(t!("Yerel listeye ekle", "Add to local playlist"), |ui| {
+        ui.set_min_width(200.0);
+        if ui.button(t!("+ Yeni liste…", "+ New playlist…")).clicked() {
+            acts.push(Act::NewLocal(vec![t.clone()]));
+            ui.close_menu();
+        }
+        if !locals.is_empty() {
+            ui.separator();
+        }
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (id, name) in locals {
+                if Some(*id) != in_local && ui.button(name).clicked() {
+                    acts.push(Act::AddLocal(*id, t.clone()));
+                    ui.close_menu();
+                }
+            }
+        });
+    });
+    if let Some(lid) = in_local {
+        if ui
+            .button(t!("Bu listeden çıkar", "Remove from this playlist"))
+            .clicked()
+        {
+            acts.push(Act::RemoveLocal(lid, t.id));
+            ui.close_menu();
+        }
     }
     ui.separator();
     if ui.button(t!("Sanatçıya git", "Go to artist")).clicked() {

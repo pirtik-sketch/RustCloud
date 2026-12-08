@@ -51,6 +51,7 @@ pub struct Settings {
     pub auto_update: bool,
     pub shuffle: bool,
     pub repeat: u8,
+    pub resume: bool,
 }
 
 impl Default for Settings {
@@ -75,6 +76,7 @@ impl Default for Settings {
             auto_update: true,
             shuffle: false,
             repeat: 0,
+            resume: true,
         }
     }
 }

@@ -138,9 +138,32 @@ impl App {
                     self.focus_search = false;
                     edit.request_focus();
                 }
+                if edit.changed() {
+                    self.query_changed();
+                }
+                // öneri listesinde ok tuşlarıyla gezin
+                if edit.has_focus() && !self.suggest.is_empty() {
+                    let n = self.suggest.len();
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                        self.suggest_sel = Some(self.suggest_sel.map_or(0, |k| (k + 1) % n));
+                    }
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        self.suggest_sel = Some(self.suggest_sel.map_or(n - 1, |k| (k + n - 1) % n));
+                    }
+                }
                 if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || gresp.clicked() {
+                    if let Some(k) = self.suggest_sel.take() {
+                        if let Some(q) = self.suggest.get(k) {
+                            self.query = q.clone();
+                        }
+                    }
+                    self.suggest.clear();
                     self.submit_search();
                 }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.suggest.clear();
+                }
+                self.suggestions_popup(ui.ctx(), sr, edit.has_focus());
 
                 // sağ taraf
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -190,6 +213,9 @@ impl App {
                                 }
                                 if ui.button(t!("Takip edilenler", "Following")).clicked() {
                                     act = Some(HAct::Library(LibTab::Following));
+                                }
+                                if ui.button(t!("Yerel listeler", "Local playlists")).clicked() {
+                                    act = Some(HAct::Library(LibTab::Local));
                                 }
                                 if ui.button(t!("Geçmiş", "History")).clicked() {
                                     act = Some(HAct::Library(LibTab::History));
@@ -351,4 +377,83 @@ fn tab(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     ui.painter()
         .galley(r.center() - galley.size() / 2.0, galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+impl App {
+    /// Arama kutusunun altında SoundCloud önerileri
+    fn suggestions_popup(&mut self, ctx: &egui::Context, field: Rect, focused: bool) {
+        let p = theme::p();
+        if self.suggest.is_empty() || self.query.trim().is_empty() {
+            self.suggest_rect = None;
+            return;
+        }
+        // tıklarken kutu odağı kaybeder; imleç listenin üstündeyse açık tut
+        let over = ctx
+            .input(|i| i.pointer.hover_pos())
+            .zip(self.suggest_rect)
+            .is_some_and(|(hp, r)| r.contains(hp));
+        if !focused && !over {
+            self.suggest_rect = None;
+            return;
+        }
+        let mut pick: Option<String> = None;
+        let area = egui::Area::new(egui::Id::new("search_suggest"))
+            .fixed_pos(pos2(field.left(), field.bottom() + 4.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(p.card)
+                    .stroke(Stroke::new(1.0_f32, p.outline))
+                    .rounding(4.0)
+                    .shadow(egui::epaint::Shadow {
+                        offset: vec2(0.0, 4.0),
+                        blur: 12.0,
+                        spread: 0.0,
+                        color: egui::Color32::from_black_alpha(80),
+                    })
+                    .inner_margin(egui::Margin::symmetric(0.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.set_width(field.width());
+                        let (hr, _) = ui.allocate_exact_size(vec2(field.width(), 26.0), Sense::hover());
+                        ui.painter().text(
+                            pos2(hr.left() + 12.0, hr.center().y),
+                            Align2::LEFT_CENTER,
+                            tf!("“{}” için ara", "Search for “{}”", self.query.trim()),
+                            theme::bold(13.0),
+                            p.text,
+                        );
+                        for (k, s) in self.suggest.iter().enumerate() {
+                            let (r, resp) = ui.allocate_exact_size(vec2(field.width(), 30.0), Sense::click());
+                            let sel = self.suggest_sel == Some(k);
+                            if sel || resp.hovered() {
+                                ui.painter().rect_filled(r, 0.0, p.surface_hi);
+                            }
+                            icons::paint(
+                                ui.painter(),
+                                Icon::Search,
+                                Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(12.0, 12.0)),
+                                p.secondary,
+                            );
+                            ui.painter().text(
+                                pos2(r.left() + 36.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                s,
+                                theme::regular(14.0),
+                                p.text,
+                            );
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                pick = Some(s.clone());
+                            }
+                        }
+                    });
+            });
+        self.suggest_rect = Some(area.response.rect);
+        if let Some(q) = pick {
+            self.query = q;
+            self.suggest.clear();
+            self.suggest_sel = None;
+            self.suggest_rect = None;
+            self.submit_search();
+        }
+    }
 }

@@ -11,6 +11,7 @@ enum QAct {
     Remove(usize),
     MoveNext(usize),
     Clear,
+    Save,
 }
 
 impl App {
@@ -60,6 +61,16 @@ impl App {
                         );
                         if icons::button(&mut child, Icon::Close, 28.0, false).clicked() {
                             close = true;
+                        }
+                        if !self.queue.is_empty()
+                            && widgets::pill(&mut child, t!("Listeye kaydet", "Save as playlist"), false)
+                                .on_hover_text(t!(
+                                    "Sırayı yerel liste olarak kaydet",
+                                    "Save the queue as a local playlist"
+                                ))
+                                .clicked()
+                        {
+                            act = Some(QAct::Save);
                         }
                         if self.queue.len() > self.cur.map_or(0, |c| c + 1)
                             && widgets::pill(&mut child, t!("Temizle", "Clear"), false).clicked()
@@ -115,6 +126,14 @@ impl App {
                         q.insert(c + 1, t);
                     }
                 }
+            }
+            Some(QAct::Save) => {
+                let tracks: Vec<crate::sc::Track> =
+                    self.queue.iter().filter(|t| t.is_playable()).cloned().collect();
+                self.local_dialog = Some(super::LocalDialog::New {
+                    name: String::new(),
+                    tracks,
+                });
             }
             Some(QAct::Clear) => {
                 if let Some(c) = self.cur {

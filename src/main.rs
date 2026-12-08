@@ -12,6 +12,7 @@ mod eq;
 mod fonts;
 mod history;
 mod icons;
+mod local;
 mod player;
 mod probe;
 mod sc;

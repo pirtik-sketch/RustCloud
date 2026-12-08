@@ -26,27 +26,38 @@ impl App {
         });
     }
 
-    /// Ana içerik + (yer varsa) sağ sütun
+    /// Ana içerik + (yer varsa) ana sayfanın sağ sütunu
     pub(super) fn two_columns(
         &mut self,
         ui: &mut egui::Ui,
         acts: &mut Vec<Act>,
         main: impl FnOnce(&mut Self, &mut egui::Ui, &mut Vec<Act>),
     ) {
+        self.columns(ui, acts, main, |s, ui, acts| s.right_column(ui, acts));
+    }
+
+    /// Genel iki sütun: dar pencerede sağ sütun gizlenir
+    pub(super) fn columns(
+        &mut self,
+        ui: &mut egui::Ui,
+        acts: &mut Vec<Act>,
+        main: impl FnOnce(&mut Self, &mut egui::Ui, &mut Vec<Act>),
+        side: impl FnOnce(&mut Self, &mut egui::Ui, &mut Vec<Act>),
+    ) {
         let w = ui.available_width();
-        let side = w > 980.0;
-        let main_w = if side { w - SIDE_W - SIDE_GAP } else { w };
+        let show_side = w > 980.0;
+        let main_w = if show_side { w - SIDE_W - SIDE_GAP } else { w };
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.vertical(|ui| {
                 ui.set_width(main_w);
                 main(self, ui, acts);
             });
-            if side {
+            if show_side {
                 ui.add_space(SIDE_GAP);
                 ui.vertical(|ui| {
                     ui.set_width(SIDE_W);
-                    self.right_column(ui, acts);
+                    side(self, ui, acts);
                 });
             }
         });
@@ -104,6 +115,19 @@ impl App {
             let list: Vec<Entry> = self.lib_playlists.clone();
             self.carousel(ui, "pls", card, list.len(), |s, ui, r, i| {
                 s.entry_card(ui, r, &list[i], acts)
+            });
+        }
+        if !self.locals.is_empty() {
+            if self.section_head(
+                ui,
+                t!("Yerel listelerin", "Your local playlists"),
+                Some(t!("Tümünü gör", "View all")),
+            ) {
+                acts.push(Act::Lib(LibTab::Local));
+            }
+            let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
+            self.carousel(ui, "locals", card, ids.len(), |s, ui, r, i| {
+                s.local_card(ui, r, ids[i], acts)
             });
         }
         if !self.lib_artists.is_empty() {

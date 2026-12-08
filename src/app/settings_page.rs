@@ -162,10 +162,22 @@ impl App {
                 ui,
                 f,
                 t!("Oynatma", "Playback"),
-                &[(t!("Otomatik oynatma", "Autoplay"), ""), (t!("Uyku zamanlayıcısı", "Sleep timer"), "")],
+                &[
+                    (t!("Otomatik oynatma", "Autoplay"), ""),
+                    (t!("Kaldığın yerden devam et", "Resume where you left off"), ""),
+                    (t!("Uyku zamanlayıcısı", "Sleep timer"), ""),
+                ],
                 |ui| {
                     row(ui, f, t!("Otomatik oynatma", "Autoplay"), t!("Liste bitince benzer parçaları çalmaya devam et.", "Keep playing similar tracks when your music ends."), |ui| {
                         changed |= toggle(ui, &mut self.settings.autoplay).changed();
+                    });
+                    row(ui, f, t!("Kaldığın yerden devam et", "Resume where you left off"), t!("Açılışta son sırayı ve parçayı geri getir; oynata basınca kaldığı saniyeden sürer.", "Bring back your last queue and track on start; press play to continue from the same second."), |ui| {
+                        if toggle(ui, &mut self.settings.resume).changed() {
+                            changed = true;
+                            if !self.settings.resume {
+                                crate::local::save_resume(&crate::local::Resume::default());
+                            }
+                        }
                     });
                     row(ui, f, t!("Uyku zamanlayıcısı", "Sleep timer"), t!("Belirli bir süre sonra ya da parça bitince durdur.", "Stop after a while or when the track ends."), |ui| {
                         self.sleep_button(ui);

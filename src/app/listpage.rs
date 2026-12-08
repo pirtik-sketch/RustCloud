@@ -209,23 +209,52 @@ impl App {
                 t!("Beğenmek", "like it"),
             )
         };
-        if small_btn(
-            ui,
-            &mut x,
-            y,
-            like_icon,
-            if is_artist {
-                t!("Takip et", "Follow")
-            } else {
-                t!("Beğen", "Like")
-            },
-            false,
-            ui.id().with("la_like"),
-        )
-        .on_hover_text(like_tip)
-        .clicked()
-        {
-            acts.push(Act::Open(link.clone(), like_what));
+        if let Some(lid) = self.page.local {
+            if small_btn(
+                ui,
+                &mut x,
+                y,
+                Icon::More,
+                t!("Yeniden adlandır", "Rename"),
+                false,
+                ui.id().with("la_ren"),
+            )
+            .clicked()
+            {
+                acts.push(Act::RenameLocal(lid));
+            }
+            if small_btn(
+                ui,
+                &mut x,
+                y,
+                Icon::Close,
+                t!("Sil", "Delete"),
+                false,
+                ui.id().with("la_del"),
+            )
+            .clicked()
+            {
+                acts.push(Act::DeleteLocal(lid));
+            }
+        } else {
+            if small_btn(
+                ui,
+                &mut x,
+                y,
+                like_icon,
+                if is_artist {
+                    t!("Takip et", "Follow")
+                } else {
+                    t!("Beğen", "Like")
+                },
+                false,
+                ui.id().with("la_like"),
+            )
+            .on_hover_text(like_tip)
+            .clicked()
+            {
+                acts.push(Act::Open(link.clone(), like_what));
+            }
         }
         if small_btn(
             ui,
@@ -274,6 +303,32 @@ impl App {
         {
             self.shuffle = !self.shuffle;
             self.save_settings();
+        }
+        if self.page.local.is_none()
+            && !self.page.tracks.is_empty()
+            && small_btn(
+                ui,
+                &mut x,
+                y,
+                Icon::Plus,
+                t!("Yerel listeye kaydet", "Save as local playlist"),
+                false,
+                ui.id().with("la_save"),
+            )
+            .on_hover_text(t!(
+                "Bu sayfadaki parçalarla yeni bir yerel liste oluşturur",
+                "Creates a local playlist with the tracks on this page"
+            ))
+            .clicked()
+        {
+            let tracks: Vec<Track> = self
+                .page
+                .tracks
+                .iter()
+                .filter(|t| t.is_playable())
+                .cloned()
+                .collect();
+            acts.push(Act::NewLocal(tracks));
         }
         if link.is_some()
             && small_btn(
@@ -477,9 +532,11 @@ impl App {
             egui::Stroke::new(1.0_f32, p.outline.gamma_multiply(0.6)),
         );
         let tt = t.clone();
+        let ln = self.local_names();
+        let in_local = self.page.local;
         resp.context_menu(|ui| {
             ui.set_min_width(220.0);
-            track_menu_items(ui, &tt, acts);
+            track_menu_items(ui, &tt, &ln, in_local, acts);
         });
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !hit {
             acts.push(Act::PlayList(list.to_vec(), i));

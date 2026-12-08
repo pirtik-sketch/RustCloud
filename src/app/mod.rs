@@ -1,14 +1,17 @@
 //! Rust, app/mod.rs, uygulama durumu ve mantığı — sayfalar, gezinme geçmişi, sıra, hesap, arka plan işleri.
-//! Arayüz parçaları alt modüllerde: topbar, sidebar, pages, playerbar, settings_page, queue_panel, mini, widgets.
+//! Arayüz parçaları alt modüllerde: header, home, feed, library, listpage, pages, playerbar, queue_panel,
+//! local_dialog, settings_page, mini, widgets.
 
 mod feed;
 mod header;
 mod home;
 mod library;
 mod listpage;
+mod local_dialog;
 mod mini;
 mod pages;
 mod playerbar;
+mod profile;
 mod queue_panel;
 mod settings_page;
 mod widgets;
@@ -20,8 +23,9 @@ use crate::eq::EqShared;
 use crate::fonts::Fonts;
 use crate::history;
 use crate::i18n;
+use crate::local::{self, LocalList};
 use crate::player::{Player, Status};
-use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Res, Sc, Track, PAGE};
+use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Profile, ProfileTab, Res, Sc, Track, PAGE};
 use crate::session;
 use crate::settings::{self, Settings, ThemePref};
 use crate::theme;
@@ -102,6 +106,25 @@ enum Msg {
         id: u64,
         res: Res<Vec<f32>>,
     },
+    Suggest {
+        q: String,
+        res: Res<Vec<String>>,
+    },
+    Profile {
+        id: u64,
+        res: Res<Profile>,
+    },
+    Station {
+        seed: Track,
+        res: Res<Vec<Track>>,
+    },
+}
+
+/// Yerel liste penceresi
+enum LocalDialog {
+    New { name: String, tracks: Vec<Track> },
+    Rename { id: u64, name: String },
+    Delete { id: u64, name: String },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -154,6 +177,7 @@ enum View {
     Search,
     Settings,
     Visualizer,
+    Profile,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -164,6 +188,7 @@ enum LibTab {
     Following,
     Followers,
     History,
+    Local,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -195,6 +220,12 @@ struct Page {
     more: Option<More>,
     link: Option<String>,
     filter: String,
+    /// yerel liste sayfasıysa listenin kimliği
+    local: Option<u64>,
+    /// profil sayfası: kişi, sekme, yüklenen bilgi
+    user: Option<u64>,
+    prof_tab: ProfileTab,
+    profile: Option<Box<Profile>>,
 }
 
 impl Page {
@@ -213,6 +244,10 @@ impl Page {
             more: None,
             link: None,
             filter: String::new(),
+            local: None,
+            user: None,
+            prof_tab: ProfileTab::All,
+            profile: None,
         }
     }
 }
@@ -261,6 +296,18 @@ pub struct App {
     wave_pending: HashSet<u64>,
     wave_inflight: usize,
     carousel_jump: HashMap<egui::Id, f32>,
+
+    // yerel listeler, devam kaydı, arama önerileri
+    locals: Vec<LocalList>,
+    local_dialog: Option<LocalDialog>,
+    resume_pos: Option<(u64, u64)>,
+    resume_saved: Instant,
+    resume_dirty: bool,
+    suggest: Vec<String>,
+    suggest_q: String,
+    suggest_due: Option<Instant>,
+    suggest_sel: Option<usize>,
+    suggest_rect: Option<egui::Rect>,
 
     // ayarlar ve masaüstü
     settings: Settings,
@@ -370,6 +417,16 @@ impl App {
             wave_pending: HashSet::new(),
             wave_inflight: 0,
             carousel_jump: HashMap::new(),
+            locals: local::load_lists(),
+            local_dialog: None,
+            resume_pos: None,
+            resume_saved: Instant::now(),
+            resume_dirty: false,
+            suggest: Vec::new(),
+            suggest_q: String::new(),
+            suggest_due: None,
+            suggest_sel: None,
+            suggest_rect: None,
             shuffle: settings.shuffle,
             repeat: Repeat::from_u8(settings.repeat),
             volume: settings.volume,
@@ -407,6 +464,9 @@ impl App {
             frame: 0,
         };
         app.apply_theme();
+        if app.settings.resume {
+            app.restore_resume();
+        }
         if app.settings.auto_update {
             app.check_update();
         }
@@ -429,6 +489,11 @@ impl App {
     }
 
     fn pos_ms(&self) -> u64 {
+        if let Some((id, ms)) = self.resume_pos {
+            if !self.loading && self.pstat.gen != self.gen && self.current_id() == Some(id) {
+                return ms;
+            }
+        }
         if self.loading || self.pstat.gen != self.gen {
             0
         } else {
@@ -552,7 +617,7 @@ impl App {
     /// Kitaplık sekmesi (aynı sayfada sekme değiştirmek geçmişe eklenmez)
     fn open_lib_tab(&mut self, tab: LibTab) {
         let logged = self.me.as_ref().map(|m| m.id);
-        if logged.is_none() && tab != LibTab::History && tab != LibTab::Overview {
+        if logged.is_none() && !matches!(tab, LibTab::History | LibTab::Overview | LibTab::Local) {
             self.login_open = true;
             return;
         }
@@ -575,6 +640,7 @@ impl App {
                 self.page.tracks = self.history.clone();
                 return;
             }
+            LibTab::Local => return,
             LibTab::Likes => Library::Likes,
             LibTab::Playlists => Library::Playlists,
             LibTab::Following => Library::Followings,
@@ -849,6 +915,14 @@ impl App {
     }
 
     fn open_entry(&mut self, entry: Entry) {
+        if let EntryKind::User(id) = entry.kind {
+            let art = entry
+                .art_url
+                .as_ref()
+                .map(|u| u.replacen("-t67x67.", "-t500x500.", 1));
+            self.open_profile(id, entry.title.clone(), art, entry.url.clone());
+            return;
+        }
         let mut page = Page::simple(View::Tracks);
         page.title = entry.title.clone();
         page.link = entry.url.clone();
@@ -920,6 +994,252 @@ impl App {
         self.notify(t!("Panoya kopyalandı", "Copied to clipboard"), false);
     }
 
+    // ---------- profil ----------
+
+    fn open_profile(&mut self, id: u64, name: String, art: Option<String>, url: Option<String>) {
+        let mut page = Page::simple(View::Profile);
+        page.user = Some(id);
+        page.title = name;
+        page.art = art;
+        page.art_kind = ArtKind::Round;
+        page.link = url;
+        page.label = t!("Sanatçı", "Artist").to_owned();
+        self.navigate(page);
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Profile {
+            id,
+            res: sc.profile(id),
+        });
+        self.load_profile_tab(ProfileTab::All);
+    }
+
+    /// Profil sekmesini değiştir/yükle (aynı sayfada kalır, geçmişe eklenmez)
+    fn load_profile_tab(&mut self, tab: ProfileTab) {
+        let Some(id) = self.page.user else { return };
+        self.page.prof_tab = tab;
+        self.page.tracks.clear();
+        self.page.entries.clear();
+        self.page.more = None;
+        self.page.filter.clear();
+        self.search_seq += 1;
+        self.searching = true;
+        let seq = self.search_seq;
+        let lib = if tab.is_tracks() {
+            Library::Likes
+        } else {
+            Library::Playlists
+        };
+        let sc = self.sc.clone();
+        self.spawn(move || lib_msg(seq, false, lib, sc.profile_tab(id, tab)));
+    }
+
+    /// Sanatçı istasyonu: öne çıkan/ilk parça + benzerleri
+    fn start_station(&mut self) {
+        let seed = self
+            .page
+            .profile
+            .as_ref()
+            .and_then(|p| p.spotlight.iter().find(|t| t.is_playable()).cloned())
+            .or_else(|| self.page.tracks.iter().find(|t| t.is_playable()).cloned());
+        let Some(seed) = seed else {
+            self.notify(
+                t!(
+                    "İstasyon için çalınabilir parça yok",
+                    "No playable track for a station"
+                ),
+                true,
+            );
+            return;
+        };
+        let sc = self.sc.clone();
+        let id = seed.id;
+        self.notify(t!("İstasyon hazırlanıyor…", "Preparing the station…"), false);
+        self.spawn(move || Msg::Station {
+            seed,
+            res: sc.related(id),
+        });
+    }
+
+    // ---------- yerel listeler ----------
+
+    fn local_names(&self) -> Vec<(u64, String)> {
+        self.locals.iter().map(|l| (l.id, l.name.clone())).collect()
+    }
+
+    fn save_locals(&mut self) {
+        local::save_lists(&self.locals);
+        // açık olan yerel liste sayfasını tazele
+        if let Some(id) = self.page.local {
+            match self.locals.iter().find(|l| l.id == id) {
+                Some(l) => {
+                    self.page.title = l.name.clone();
+                    self.page.tracks = l.tracks.clone();
+                    self.page.art = l.art_url();
+                }
+                None => self.go_back(),
+            }
+        }
+    }
+
+    fn open_local(&mut self, id: u64) {
+        let Some(l) = self.locals.iter().find(|l| l.id == id) else {
+            return;
+        };
+        let mut page = Page::simple(View::Tracks);
+        page.label = t!("Yerel liste", "Local playlist").to_owned();
+        page.title = l.name.clone();
+        page.tracks = l.tracks.clone();
+        page.art = l.art_url();
+        page.local = Some(id);
+        self.navigate(page);
+    }
+
+    fn create_local(&mut self, name: String, tracks: Vec<Track>) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let id = self.locals.iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let mut list = LocalList {
+            id,
+            name: name.clone(),
+            tracks: Vec::new(),
+        };
+        for t in tracks {
+            local::add_track(&mut list, t);
+        }
+        let n = list.tracks.len();
+        self.locals.push(list);
+        self.save_locals();
+        if n > 0 {
+            self.notify(
+                tf!(
+                    "“{}” oluşturuldu, {} parça",
+                    "Created “{}” with {} tracks",
+                    name,
+                    n
+                ),
+                false,
+            );
+        } else {
+            self.notify(tf!("“{}” oluşturuldu", "Created “{}”", name), false);
+        }
+    }
+
+    fn add_to_local(&mut self, id: u64, t: Track) {
+        let Some(l) = self.locals.iter_mut().find(|l| l.id == id) else {
+            return;
+        };
+        let name = l.name.clone();
+        if local::add_track(l, t) {
+            self.save_locals();
+            self.notify(tf!("“{}” listesine eklendi", "Added to “{}”", name), false);
+        } else {
+            self.notify(tf!("Zaten “{}” listesinde", "Already in “{}”", name), false);
+        }
+    }
+
+    fn remove_from_local(&mut self, id: u64, track_id: u64) {
+        if let Some(l) = self.locals.iter_mut().find(|l| l.id == id) {
+            l.tracks.retain(|t| t.id != track_id);
+            self.save_locals();
+        }
+    }
+
+    fn rename_local(&mut self, id: u64, name: String) {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        if let Some(l) = self.locals.iter_mut().find(|l| l.id == id) {
+            l.name = name;
+            self.save_locals();
+        }
+    }
+
+    fn delete_local(&mut self, id: u64) {
+        self.locals.retain(|l| l.id != id);
+        self.save_locals();
+        self.notify(t!("Liste silindi", "Playlist deleted"), false);
+    }
+
+    // ---------- kaldığın yerden devam ----------
+
+    fn restore_resume(&mut self) {
+        let r = local::load_resume();
+        if r.queue.is_empty() || r.cur >= r.queue.len() {
+            return;
+        }
+        let id = r.queue[r.cur].id;
+        self.queue = Arc::new(r.queue);
+        self.cur = Some(r.cur);
+        self.resume_pos = Some((id, r.pos_ms));
+        if let Some(t) = self.current().cloned() {
+            self.badge = t.transcoding_badge();
+            self.fetch_wave(&t);
+        }
+    }
+
+    fn save_resume_now(&mut self) {
+        self.resume_saved = Instant::now();
+        self.resume_dirty = false;
+        if !self.settings.resume {
+            return;
+        }
+        let r = match self.cur {
+            Some(c) if c < self.queue.len() => local::resume_of(&self.queue, c, self.pos_ms()),
+            _ => local::Resume::default(),
+        };
+        local::save_resume(&r);
+    }
+
+    /// Çalarken 15 sn'de bir, parça değiştiyse 2 sn içinde kaydet
+    fn tick_resume(&mut self) {
+        let every = if self.resume_dirty {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(15)
+        };
+        if (self.is_playing() || self.resume_dirty) && self.resume_saved.elapsed() > every {
+            self.save_resume_now();
+        }
+    }
+
+    // ---------- arama önerileri ----------
+
+    /// Arama kutusu yazıldıkça çağrılır: 250 ms bekleyip öneri iste
+    fn query_changed(&mut self) {
+        let q = self.query.trim();
+        if q.chars().count() < 2 || q.contains("soundcloud.com") {
+            self.suggest.clear();
+            self.suggest_q.clear();
+            self.suggest_due = None;
+            return;
+        }
+        self.suggest_due = Some(Instant::now() + Duration::from_millis(250));
+        self.ctx.request_repaint_after(Duration::from_millis(260));
+    }
+
+    fn pump_suggest(&mut self) {
+        let Some(due) = self.suggest_due else { return };
+        let now = Instant::now();
+        if now < due {
+            self.ctx.request_repaint_after(due - now);
+            return;
+        }
+        self.suggest_due = None;
+        let q = self.query.trim().to_owned();
+        if q == self.suggest_q {
+            return;
+        }
+        self.suggest_q = q.clone();
+        let sc = self.sc.clone();
+        self.spawn(move || {
+            let res = sc.suggest(&q);
+            Msg::Suggest { q, res }
+        });
+    }
+
     // ---------- çalma ----------
 
     fn start(&mut self, i: usize) {
@@ -927,6 +1247,7 @@ impl App {
             return;
         };
         self.cur = Some(i);
+        self.resume_dirty = true;
         self.gen += 1;
         let gen = self.gen;
         self.cancel.store(true, Relaxed);
@@ -1262,6 +1583,12 @@ impl App {
                     match res {
                         Ok(bytes) => {
                             self.player.load(gen, bytes);
+                            // açılışta geri yüklenen parça: kaldığı saniyeye sar
+                            if let Some((id, ms)) = self.resume_pos.take() {
+                                if self.current_id() == Some(id) && ms > 3000 {
+                                    self.player.seek(Duration::from_millis(ms));
+                                }
+                            }
                             if let Some(t) = self.current().cloned() {
                                 history::push(&mut self.history, t);
                                 history::save(&self.history);
@@ -1297,6 +1624,44 @@ impl App {
                         if first_changed || self.home_related.is_empty() {
                             self.load_home_related();
                         }
+                    }
+                }
+                Msg::Profile { id, res } => match res {
+                    Ok(p) => {
+                        if self.page.user == Some(id) {
+                            if !p.username.is_empty() {
+                                self.page.title = p.username.clone();
+                            }
+                            if p.permalink_url.is_some() {
+                                self.page.link = p.permalink_url.clone();
+                            }
+                            if p.avatar_url.is_some() {
+                                self.page.art = p.avatar_url.clone();
+                            }
+                            self.page.profile = Some(Box::new(p));
+                        }
+                    }
+                    Err(e) => self.notify(
+                        tf!("Profil yüklenemedi: {}", "Couldn't load the profile: {}", e),
+                        true,
+                    ),
+                },
+                Msg::Station { seed, res } => match res {
+                    Ok(mut list) => {
+                        list.retain(|t| t.id != seed.id && t.is_playable());
+                        list.insert(0, seed);
+                        self.play_list(list, 0);
+                    }
+                    Err(e) => self.notify(
+                        tf!("İstasyon açılamadı: {}", "Couldn't start the station: {}", e),
+                        true,
+                    ),
+                },
+                Msg::Suggest { q, res } => {
+                    if q == self.query.trim() {
+                        self.suggest = res.unwrap_or_default();
+                        self.suggest.retain(|s| s.to_lowercase() != q.to_lowercase());
+                        self.suggest_sel = None;
                     }
                 }
                 Msg::HomeRelated(res) => {
@@ -1439,6 +1804,15 @@ impl App {
                 *seen = frame;
                 None
             }
+            _ => None,
+        }
+    }
+
+    /// Kapak dokusu ve piksel boyutu (afiş kırpmak için)
+    fn art_tex_sized(&mut self, url: &str) -> Option<(TextureId, egui::Vec2)> {
+        self.art_tex(url)?;
+        match self.art.get(url) {
+            Some(ArtSlot::Ready(tex, _, _)) => Some((tex.id(), tex.size_vec2())),
             _ => None,
         }
     }
@@ -1672,6 +2046,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_resume_now();
+    }
+
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame = self.frame.wrapping_add(1);
 
@@ -1724,6 +2102,7 @@ impl eframe::App for App {
             self.toast(ctx);
             self.login_window(ctx);
             self.shortcuts_window(ctx);
+            self.local_dialog_window(ctx);
         }
 
         // pencere kapatılınca tepside çalmaya devam
@@ -1752,6 +2131,8 @@ impl eframe::App for App {
 
         self.pump_art();
         self.pump_waves();
+        self.pump_suggest();
+        self.tick_resume();
         self.sync_discord();
         let (cur, playing, pos) = (self.current().cloned(), self.is_playing(), self.pos_ms());
         self.desktop.update_media(cur.as_ref(), playing, pos);
