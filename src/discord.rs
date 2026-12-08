@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 /// discord.com/developers/applications → uygulama → "Application ID".
 /// Boşken Discord durumu kapalıdır.
-pub const APP_ID: &str = "";
+pub const APP_ID: &str = "1579837690738769922";
 
 const RETRY: Duration = Duration::from_secs(15);
 
