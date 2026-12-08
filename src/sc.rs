@@ -252,7 +252,6 @@ pub struct Me {
 /// Sanatçı profili (başlık bandı ve sağ sütun için)
 #[derive(Debug, Clone, Default)]
 pub struct Profile {
-    pub id: u64,
     pub username: String,
     pub full_name: String,
     pub city: String,
@@ -789,7 +788,6 @@ impl Sc {
             _ => Vec::new(),
         };
         Ok(Profile {
-            id,
             username: s("username"),
             full_name: s("full_name"),
             city,

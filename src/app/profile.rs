@@ -307,7 +307,7 @@ impl App {
     fn profile_main(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) -> bool {
         let p = theme::p();
         let tab = self.page.prof_tab;
-        let mut near_end = false;
+        let near_end;
         if tab == ProfileTab::All {
             let spot = self
                 .page

@@ -26,6 +26,44 @@ pub fn run(query: &str) -> i32 {
         playable.len()
     );
 
+    // bilgi amaçlı: öneriler ve ilk sanatçının profil uç noktaları (çıkış kodunu etkilemez)
+    match sc.suggest(query) {
+        Ok(v) => println!(
+            "öneriler: {} → {:?}",
+            v.len(),
+            v.iter().take(4).collect::<Vec<_>>()
+        ),
+        Err(e) => println!("ÖNERİ HATASI: {e}"),
+    }
+    if let Some(uid) = tracks.iter().find_map(|t| t.artist_id()) {
+        match sc.profile(uid) {
+            Ok(p) => println!(
+                "profil #{uid} '{}': {} takipçi, {} parça, afiş {}, {} bağlantı, {} öne çıkan",
+                p.username,
+                p.followers,
+                p.tracks,
+                p.banner_url.is_some(),
+                p.links.len(),
+                p.spotlight.len()
+            ),
+            Err(e) => println!("PROFİL HATASI: {e}"),
+        }
+        use crate::sc::{LibPage, ProfileTab};
+        for tab in [
+            ProfileTab::Popular,
+            ProfileTab::Tracks,
+            ProfileTab::Albums,
+            ProfileTab::Playlists,
+            ProfileTab::Reposts,
+        ] {
+            match sc.profile_tab(uid, tab) {
+                Ok(LibPage::Tracks(t, _)) => println!("  {tab:?}: {} parça", t.len()),
+                Ok(LibPage::Entries(e, _)) => println!("  {tab:?}: {} öğe", e.len()),
+                Err(e) => println!("  {tab:?} HATASI: {e}"),
+            }
+        }
+    }
+
     let mut ok = 0;
     for t in playable.iter().take(3) {
         let tc = t.pick_transcoding().expect("is_playable kontrol edildi");
