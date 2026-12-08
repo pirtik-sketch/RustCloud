@@ -65,16 +65,7 @@ enum Msg {
         res: Res<(String, Me)>,
     },
     LikedIds(Res<HashSet<u64>>),
-    MyPlaylists(Res<Vec<(u64, String)>>),
-    LikeDone {
-        track: u64,
-        liked: bool,
-        res: Res<()>,
-    },
-    PlaylistDone {
-        refresh: bool,
-        res: Res<String>,
-    },
+    FollowingIds(Res<HashSet<u64>>),
     Audio {
         gen: u64,
         res: Res<Vec<u8>>,
@@ -87,18 +78,6 @@ enum Msg {
         id: u64,
         res: Res<Vec<f32>>,
     },
-}
-
-struct NewPlaylist {
-    track: u64,
-    title: String,
-    public: bool,
-}
-
-/// Sağ tık / + menüsünden seçilen işlem
-enum PlaylistAction {
-    Add(u64),
-    New,
 }
 
 enum ArtSlot {
@@ -151,8 +130,10 @@ pub struct App {
     login_input: String,
     login_busy: bool,
     liked: HashSet<u64>,
-    my_playlists: Vec<(u64, String)>,
-    new_playlist: Option<NewPlaylist>,
+    following: HashSet<u64>,
+    /// tarayıcıda beğen/takip için sayfa açıldı; pencereye dönülünce durumları yenile
+    refresh_on_focus: bool,
+    was_focused: bool,
 
     queue: Vec<Track>,
     cur: Option<usize>,
@@ -214,8 +195,9 @@ impl App {
             login_input: String::new(),
             login_busy,
             liked: HashSet::new(),
-            my_playlists: Vec::new(),
-            new_playlist: None,
+            following: HashSet::new(),
+            refresh_on_focus: false,
+            was_focused: true,
             queue: Vec::new(),
             cur: None,
             gen: 0,
@@ -371,8 +353,8 @@ impl App {
         session::clear();
         self.me = None;
         self.liked.clear();
-        self.my_playlists.clear();
-        self.new_playlist = None;
+        self.following.clear();
+        self.refresh_on_focus = false;
         if self.nav.is_some() || self.back.is_some() {
             self.search_seq += 1;
             self.searching = false;
@@ -431,123 +413,38 @@ impl App {
         let sc = self.sc.clone();
         self.spawn(move || Msg::LikedIds(sc.liked_ids()));
         let sc = self.sc.clone();
-        self.spawn(move || Msg::MyPlaylists(sc.my_playlists(me_id)));
+        self.spawn(move || Msg::FollowingIds(sc.following_ids(me_id)));
     }
 
-    fn toggle_like(&mut self, track: u64) {
-        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
-            return;
-        };
-        let liked = !self.liked.contains(&track);
-        if liked {
-            self.liked.insert(track);
-        } else {
-            self.liked.remove(&track);
-        }
-        let sc = self.sc.clone();
-        self.spawn(move || Msg::LikeDone {
-            track,
-            liked,
-            res: sc.set_like(me_id, track, liked),
-        });
-    }
-
-    fn run_playlist_action(&mut self, action: PlaylistAction, track: u64) {
-        match action {
-            PlaylistAction::Add(pid) => {
-                let name = self
-                    .my_playlists
-                    .iter()
-                    .find(|p| p.0 == pid)
-                    .map(|p| p.1.clone())
-                    .unwrap_or_default();
-                let sc = self.sc.clone();
-                self.spawn(move || Msg::PlaylistDone {
-                    refresh: false,
-                    res: sc
-                        .add_to_playlist(pid, track)
-                        .map(|_| format!("“{name}” listesine eklendi")),
-                });
+    /// SoundCloud yazma isteklerini bot korumasıyla kestiği için beğen/takip/playlist
+    /// işlemleri ilgili sayfa tarayıcıda açılarak yapılır.
+    fn open_on_soundcloud(&mut self, url: Option<String>, action: &str) {
+        match url.filter(|u| u.starts_with("https://soundcloud.com/")) {
+            Some(u) => {
+                self.ctx.open_url(egui::OpenUrl::new_tab(u));
+                self.refresh_on_focus = true;
+                self.notify(format!("{action} için SoundCloud tarayıcıda açıldı"), false);
             }
-            PlaylistAction::New => {
-                self.new_playlist = Some(NewPlaylist {
-                    track,
-                    title: String::new(),
-                    public: false,
-                });
-            }
+            None => self.notify("Bu öğenin SoundCloud bağlantısı yok", true),
         }
     }
 
-    /// Playlist menüsünün içeriği; seçilen işlemi döndürür.
-    fn playlist_menu(ui: &mut egui::Ui, playlists: &[(u64, String)]) -> Option<PlaylistAction> {
-        let mut action = None;
-        ui.label(RichText::new("Playlist'e ekle").size(12.0).color(MUTED));
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-            for (pid, title) in playlists {
-                if ui.button(title).clicked() {
-                    action = Some(PlaylistAction::Add(*pid));
-                    ui.close_menu();
-                }
-            }
-        });
-        if playlists.is_empty() {
-            ui.label(RichText::new("Henüz playlist'in yok").size(12.0).color(MUTED));
-        }
-        ui.separator();
-        if ui.button("+ Yeni playlist oluştur…").clicked() {
-            action = Some(PlaylistAction::New);
+    /// Satır/başlık sağ tık menüsü; seçilen (url, işlem) döner.
+    fn link_menu(
+        ui: &mut egui::Ui,
+        track_url: &Option<String>,
+        artist_url: &Option<String>,
+    ) -> Option<(Option<String>, &'static str)> {
+        let mut pick = None;
+        if ui.button("Beğen / playlist'e ekle (SoundCloud'da)").clicked() {
+            pick = Some((track_url.clone(), "Parça"));
             ui.close_menu();
         }
-        action
-    }
-
-    fn new_playlist_window(&mut self, ctx: &egui::Context) {
-        let Some(np) = self.new_playlist.as_mut() else {
-            return;
-        };
-        let mut open = true;
-        let mut create = false;
-        egui::Window::new("Yeni playlist")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Seçtiğin parça ile yeni bir playlist oluşturulur.")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-                ui.add_space(6.0);
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut np.title)
-                        .hint_text("Playlist adı")
-                        .desired_width(280.0),
-                );
-                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.checkbox(&mut np.public, "Herkese açık");
-                ui.add_space(6.0);
-                let ok = !np.title.trim().is_empty();
-                let btn = ui.add_enabled(
-                    ok,
-                    egui::Button::new(RichText::new("Oluştur").color(Color32::WHITE).strong()).fill(ORANGE),
-                );
-                create = ok && (btn.clicked() || enter);
-            });
-        if create {
-            let np = self.new_playlist.take().expect("yukarıda vardı");
-            let sc = self.sc.clone();
-            let title = np.title.trim().to_owned();
-            self.spawn(move || Msg::PlaylistDone {
-                refresh: true,
-                res: sc
-                    .create_playlist(&title, np.public, &[np.track])
-                    .map(|(_, t)| format!("“{t}” oluşturuldu")),
-            });
-        } else if !open {
-            self.new_playlist = None;
+        if ui.button("Sanatçıyı takip et (SoundCloud'da)").clicked() {
+            pick = Some((artist_url.clone(), "Sanatçı profili"));
+            ui.close_menu();
         }
+        pick
     }
 
     fn go_back(&mut self) {
@@ -789,29 +686,9 @@ impl App {
                     Ok(ids) => self.liked = ids,
                     Err(e) => self.notify(format!("Beğeniler okunamadı: {e}"), true),
                 },
-                Msg::MyPlaylists(res) => match res {
-                    Ok(list) => self.my_playlists = list,
-                    Err(e) => self.notify(format!("Playlist'ler okunamadı: {e}"), true),
-                },
-                Msg::LikeDone { track, liked, res } => {
-                    if let Err(e) = res {
-                        // iyimser güncellemeyi geri al
-                        if liked {
-                            self.liked.remove(&track);
-                        } else {
-                            self.liked.insert(track);
-                        }
-                        self.notify(format!("Beğeni kaydedilemedi: {e}"), true);
-                    }
-                }
-                Msg::PlaylistDone { refresh, res } => match res {
-                    Ok(msg) => {
-                        self.notify(msg, false);
-                        if refresh {
-                            self.load_account_data();
-                        }
-                    }
-                    Err(e) => self.notify(format!("Playlist işlemi başarısız: {e}"), true),
+                Msg::FollowingIds(res) => match res {
+                    Ok(ids) => self.following = ids,
+                    Err(e) => self.notify(format!("Takip listesi okunamadı: {e}"), true),
                 },
                 Msg::Audio { gen, res } => {
                     if gen != self.gen {
@@ -1155,17 +1032,22 @@ impl App {
     }
 
     fn hero(&mut self, ctx: &egui::Context) {
-        let Some((id, title, artist, art_url, dur, preview, genre)) = self.current().map(|t| {
-            (
-                t.id,
-                t.title().to_owned(),
-                t.artist().to_owned(),
-                t.art_url("t300x300"),
-                t.duration_ms(),
-                t.is_preview(),
-                t.genre.clone().filter(|g| !g.trim().is_empty()),
-            )
-        }) else {
+        let Some((id, title, artist, art_url, dur, preview, genre, track_url, artist_url, artist_id)) =
+            self.current().map(|t| {
+                (
+                    t.id,
+                    t.title().to_owned(),
+                    t.artist().to_owned(),
+                    t.art_url("t300x300"),
+                    t.duration_ms(),
+                    t.is_preview(),
+                    t.genre.clone().filter(|g| !g.trim().is_empty()),
+                    t.permalink_url.clone(),
+                    t.artist_url(),
+                    t.artist_id(),
+                )
+            })
+        else {
             return;
         };
         let tex = art_url.as_deref().and_then(|u| self.art_tex(u));
@@ -1219,20 +1101,35 @@ impl App {
                                     }
                                     if self.me.is_some() {
                                         let liked = self.liked.contains(&id);
-                                        let heart =
-                                            icons::button(ui, Icon::Heart, 24.0, liked).on_hover_text(
-                                                if liked { "Beğeniyi kaldır" } else { "Beğen" },
-                                            );
+                                        let heart = icons::button(ui, Icon::Heart, 24.0, liked)
+                                            .on_hover_text(if liked {
+                                                "Beğendin · kaldırmak için SoundCloud'da aç"
+                                            } else {
+                                                "SoundCloud'da beğen"
+                                            });
                                         if heart.clicked() {
-                                            self.toggle_like(id);
+                                            self.open_on_soundcloud(track_url.clone(), "Beğenmek");
                                         }
-                                        let mut action = None;
-                                        let playlists = self.my_playlists.clone();
-                                        ui.menu_button(RichText::new("+ Playlist").size(12.0), |ui| {
-                                            action = Self::playlist_menu(ui, &playlists);
-                                        });
-                                        if let Some(a) = action {
-                                            self.run_playlist_action(a, id);
+                                        let follows = artist_id.is_some_and(|a| self.following.contains(&a));
+                                        let label = if follows { "Takiptesin" } else { "+ Takip et" };
+                                        let color = if follows { ORANGE } else { TEXT };
+                                        if ui
+                                            .add(egui::Button::new(
+                                                RichText::new(label).size(12.0).color(color),
+                                            ))
+                                            .on_hover_text("Sanatçının SoundCloud profilini açar")
+                                            .clicked()
+                                        {
+                                            self.open_on_soundcloud(artist_url.clone(), "Takip etmek");
+                                        }
+                                        if ui
+                                            .add(egui::Button::new(RichText::new("+ Playlist").size(12.0)))
+                                            .on_hover_text(
+                                                "Parçayı SoundCloud'da açar; oradan playlist'e eklersin",
+                                            )
+                                            .clicked()
+                                        {
+                                            self.open_on_soundcloud(track_url.clone(), "Playlist'e eklemek");
                                         }
                                     }
                                 });
@@ -1420,9 +1317,15 @@ impl App {
     }
 
     fn entry_row(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        let (kind, title, subtitle, art_url) = {
+        let (kind, title, subtitle, art_url, url) = {
             let e = &self.entries[i];
-            (e.kind, e.title.clone(), e.subtitle.clone(), e.art_url.clone())
+            (
+                e.kind,
+                e.title.clone(),
+                e.subtitle.clone(),
+                e.art_url.clone(),
+                e.url.clone(),
+            )
         };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
         if !ui.is_rect_visible(rect) {
@@ -1446,10 +1349,51 @@ impl App {
             seed,
         );
         let tx = x + ROW_ART + 14.0;
-        let w = (rect.right() - 20.0 - tx).max(40.0);
+        let mut right_edge = rect.right() - 20.0;
+        let mut follow_hit = false;
+        if let (EntryKind::User(uid), true) = (kind, self.me.is_some()) {
+            let follows = self.following.contains(&uid);
+            let label = if follows { "Takiptesin" } else { "+ Takip et" };
+            let g = p.layout_no_wrap(
+                label.to_owned(),
+                FontId::proportional(12.0),
+                if follows { ORANGE } else { TEXT },
+            );
+            let btn = Rect::from_center_size(
+                pos2(rect.right() - 20.0 - (g.size().x + 20.0) / 2.0, cy),
+                vec2(g.size().x + 20.0, 26.0),
+            );
+            let r = ui
+                .interact(btn, ui.id().with(("follow", uid)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Profili SoundCloud'da açar");
+            let fill = if r.hovered() {
+                Color32::from_gray(60)
+            } else {
+                Color32::from_gray(42)
+            };
+            p.rect_filled(btn, 13.0, fill);
+            p.galley(btn.center() - g.size() / 2.0, g, TEXT);
+            follow_hit = r.hovered() || r.clicked();
+            if r.clicked() {
+                self.open_on_soundcloud(url.clone(), "Takip etmek");
+            }
+            right_edge = btn.left() - 12.0;
+        }
+        let w = (right_edge - tx).max(40.0);
         p.galley(pos2(tx, cy - 17.0), one_line(ui, &title, 14.0, TEXT, w), TEXT);
         p.galley(pos2(tx, cy + 3.0), one_line(ui, &subtitle, 12.0, MUTED, w), MUTED);
-        resp.clicked()
+        let mut open = false;
+        resp.context_menu(|ui| {
+            if ui.button("SoundCloud'da aç").clicked() {
+                open = true;
+                ui.close_menu();
+            }
+        });
+        if open {
+            self.open_on_soundcloud(url, "Sayfayı görmek");
+        }
+        resp.clicked() && !follow_hit
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -1655,7 +1599,7 @@ impl App {
 
     /// Tek satır; tıklandıysa true.
     fn row(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        let (id, title, artist, art_url, dur, plays, preview, playable, drm) = {
+        let (id, title, artist, art_url, dur, plays, preview, playable, drm, track_url, artist_url) = {
             let t = &self.results[i];
             (
                 t.id,
@@ -1667,6 +1611,8 @@ impl App {
                 t.is_preview(),
                 t.is_playable(),
                 t.is_drm_only(),
+                t.permalink_url.clone(),
+                t.artist_url(),
             )
         };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -1726,7 +1672,11 @@ impl App {
             let heart = ui
                 .interact(heart_rect, ui.id().with(("heart", id)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(if liked { "Beğeniyi kaldır" } else { "Beğen" });
+                .on_hover_text(if liked {
+                    "Beğendin · kaldırmak için SoundCloud'da aç"
+                } else {
+                    "SoundCloud'da beğen"
+                });
             let color = if liked {
                 ORANGE
             } else if heart.hovered() {
@@ -1739,7 +1689,7 @@ impl App {
             icons::paint(&p, Icon::Heart, heart_rect.shrink(5.0), color);
             heart_hit = heart.hovered() || heart.clicked();
             if heart.clicked() {
-                self.toggle_like(id);
+                self.open_on_soundcloud(track_url.clone(), "Beğenmek");
             }
             stats_right -= 30.0;
         }
@@ -1796,15 +1746,12 @@ impl App {
             );
         }
         let clicked = resp.clicked() && !heart_hit;
-        if self.me.is_some() {
-            let mut action = None;
-            let playlists = self.my_playlists.clone();
-            resp.context_menu(|ui| {
-                action = Self::playlist_menu(ui, &playlists);
-            });
-            if let Some(a) = action {
-                self.run_playlist_action(a, id);
-            }
+        let mut pick = None;
+        resp.context_menu(|ui| {
+            pick = Self::link_menu(ui, &track_url, &artist_url);
+        });
+        if let Some((url, what)) = pick {
+            self.open_on_soundcloud(url, what);
         }
         clicked
     }
@@ -1827,7 +1774,14 @@ impl eframe::App for App {
         self.hero(ctx);
         self.list(ctx);
         self.login_window(ctx);
-        self.new_playlist_window(ctx);
+
+        // tarayıcıda beğen/takip ettikten sonra pencereye dönünce durumları tazele
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        if focused && !self.was_focused && self.refresh_on_focus {
+            self.refresh_on_focus = false;
+            self.load_account_data();
+        }
+        self.was_focused = focused;
         self.pump_art();
 
         // olay yokken yeniden çizim yok; çalarken 4 fps yeterli

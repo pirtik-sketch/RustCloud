@@ -43,8 +43,10 @@ fn status_error(method: &str, url: &str, code: u16, resp: ureq::Response) -> Str
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct User {
+    pub id: Option<u64>,
     #[serde(default)]
     pub username: String,
+    pub permalink_url: Option<String>,
     pub avatar_url: Option<String>,
 }
 
@@ -106,11 +108,20 @@ pub struct Track {
     pub policy: Option<String>,
     pub track_authorization: Option<String>,
     pub media: Option<Media>,
+    pub permalink_url: Option<String>,
 }
 
 impl Track {
     pub fn title(&self) -> &str {
         self.title.as_deref().unwrap_or("")
+    }
+
+    pub fn artist_id(&self) -> Option<u64> {
+        self.user.as_ref().and_then(|u| u.id)
+    }
+
+    pub fn artist_url(&self) -> Option<String> {
+        self.user.as_ref().and_then(|u| u.permalink_url.clone())
     }
 
     pub fn artist(&self) -> &str {
@@ -228,6 +239,8 @@ pub struct Entry {
     pub title: String,
     pub subtitle: String,
     pub art_url: Option<String>,
+    /// soundcloud.com sayfası (tarayıcıda açmak için)
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -300,6 +313,7 @@ fn entry_of(mut v: Value) -> Option<Entry> {
                 n("track_count")
             ),
             art_url: s("avatar_url").map(small),
+            url: s("permalink_url"),
         }),
         "playlist" => Some(Entry {
             kind: EntryKind::Playlist(id),
@@ -310,6 +324,7 @@ fn entry_of(mut v: Value) -> Option<Entry> {
                 n("track_count")
             ),
             art_url: s("artwork_url").or_else(|| user_s("avatar_url")).map(small),
+            url: s("permalink_url"),
         }),
         _ => None,
     }
@@ -413,47 +428,6 @@ impl Sc {
         Err("client_id yenilendi ama istek yine reddedildi".into())
     }
 
-    /// Yazma isteği (PUT/POST/DELETE), giriş gerekli. Boş yanıt → Value::Null.
-    fn send(&self, method: &str, url: &str, body: Option<&Value>) -> Res<Value> {
-        let token = self
-            .token
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or("bunun için giriş yapmalısın")?;
-        for attempt in 0..2 {
-            let cid = self.client_id()?;
-            let req = self
-                .agent
-                .request(method, url)
-                .set("Accept", "application/json")
-                .set("Origin", "https://soundcloud.com")
-                .set("Referer", WEB_URL)
-                .set("Authorization", &format!("OAuth {token}"))
-                .query("client_id", &cid);
-            let result = match body {
-                Some(b) => req.send_json(b),
-                None => req.send_string(""),
-            };
-            match result {
-                Ok(resp) => {
-                    let text = resp.into_string().map_err(es)?;
-                    if text.trim().is_empty() {
-                        return Ok(Value::Null);
-                    }
-                    return serde_json::from_str(&text).map_err(es);
-                }
-                Err(ureq::Error::Status(code, _)) if code == 403 && attempt == 0 => {
-                    // 403 bazen eski client_id'den; bir kez yenile
-                    *self.client_id.lock().unwrap() = None;
-                }
-                Err(ureq::Error::Status(code, resp)) => return Err(status_error(method, url, code, resp)),
-                Err(e) => return Err(es(e)),
-            }
-        }
-        Err("istek reddedildi".into())
-    }
-
     /// Teşhis: girişsiz ham istek; durum kodu, sunucu başlıkları ve gövdenin başı.
     pub fn diag_request(&self, method: &str, path: &str) -> String {
         let cid = match self.client_id() {
@@ -497,60 +471,33 @@ impl Sc {
         Ok(out)
     }
 
-    pub fn set_like(&self, me: u64, track: u64, liked: bool) -> Res<()> {
-        let url = format!("{API_URL}/users/{me}/track_likes/{track}");
-        self.send(if liked { "PUT" } else { "DELETE" }, &url, None)
-            .map(|_| ())
-    }
-
-    /// Kullanıcının kendi playlist'leri: (id, başlık)
-    pub fn my_playlists(&self, me: u64) -> Res<Vec<(u64, String)>> {
-        let page: Page = self.api(&format!("{API_URL}/users/{me}/playlists"), &[("limit", "200")])?;
-        Ok(page
-            .collection
-            .iter()
-            .filter_map(|v| Some((v.get("id")?.as_u64()?, v.get("title")?.as_str()?.to_owned())))
-            .collect())
-    }
-
-    pub fn create_playlist(&self, title: &str, public: bool, tracks: &[u64]) -> Res<(u64, String)> {
-        let body = serde_json::json!({
-            "playlist": {
-                "title": title,
-                "sharing": if public { "public" } else { "private" },
-                "tracks": tracks,
-                "_resource_type": "playlist",
+    /// Takip edilen kullanıcı id'leri ("Takiptesin" gösterimi için).
+    pub fn following_ids(&self, me: u64) -> Res<std::collections::HashSet<u64>> {
+        let mut out = std::collections::HashSet::new();
+        if let Ok(mut page) = self.api::<Page>(&format!("{API_URL}/me/followings/ids"), &[("limit", "5000")])
+        {
+            for _ in 0..20 {
+                out.extend(page.collection.iter().filter_map(Value::as_u64));
+                let Some(next) = page.next_href.take() else { break };
+                page = self.api(&strip_query_param(&next, "client_id"), &[])?;
             }
-        });
-        let v = self.send("POST", &format!("{API_URL}/playlists"), Some(&body))?;
-        let id = v
-            .get("id")
-            .and_then(Value::as_u64)
-            .ok_or("playlist oluşturuldu ama id dönmedi")?;
-        Ok((
-            id,
-            v.get("title").and_then(Value::as_str).unwrap_or(title).to_owned(),
-        ))
-    }
-
-    /// Parçayı playlist'in sonuna ekler; zaten varsa hata döner.
-    pub fn add_to_playlist(&self, playlist: u64, track: u64) -> Res<()> {
-        let v: Value = self.api(&format!("{API_URL}/playlists/{playlist}"), &[])?;
-        let mut ids: Vec<u64> = v["tracks"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|t| t.get("id").and_then(Value::as_u64))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if ids.contains(&track) {
-            return Err("bu parça zaten o playlist'te".into());
+            return Ok(out);
         }
-        ids.push(track);
-        let body = serde_json::json!({ "playlist": { "tracks": ids } });
-        self.send("PUT", &format!("{API_URL}/playlists/{playlist}"), Some(&body))
-            .map(|_| ())
+        // yedek: takip listesini sayfa sayfa gez
+        let mut page: Page = self.api(
+            &format!("{API_URL}/users/{me}/followings"),
+            &[("limit", "200"), ("linked_partitioning", "1")],
+        )?;
+        for _ in 0..25 {
+            out.extend(
+                page.collection
+                    .iter()
+                    .filter_map(|u| u.get("id").and_then(Value::as_u64)),
+            );
+            let Some(next) = page.next_href.take() else { break };
+            page = self.api(&strip_query_param(&next, "client_id"), &[])?;
+        }
+        Ok(out)
     }
 
     pub fn search(&self, q: &str, offset: u32) -> Res<Vec<Track>> {
