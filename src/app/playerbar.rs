@@ -220,9 +220,10 @@ impl App {
         if ui
             .interact(title_rect, ui.id().with("bar_title"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(t!("Parça sayfası ve yorumlar", "Track page and comments"))
             .clicked()
         {
-            self.queue_open = !self.queue_open;
+            self.open_track(t.clone());
         }
         // kalp, takip, sıra
         let mut x = r.right() - icons_w + 4.0;

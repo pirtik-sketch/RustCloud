@@ -125,6 +125,19 @@ pub struct Track {
     /// akışta: gönderinin zamanı
     #[serde(default)]
     pub posted_at: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Parça yorumu; `timestamp` parçanın kaçıncı milisaniyesine yazıldığı
+#[derive(Debug, Clone, Deserialize)]
+pub struct Comment {
+    pub id: u64,
+    #[serde(default)]
+    pub body: String,
+    pub timestamp: Option<u64>,
+    pub created_at: Option<String>,
+    pub user: Option<User>,
 }
 
 impl Track {
@@ -221,6 +234,16 @@ impl Track {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+fn comments_of(page: Page) -> (Vec<Comment>, Option<String>) {
+    let list = page
+        .collection
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<Comment>(v).ok())
+        .filter(|c| !c.body.trim().is_empty())
+        .collect();
+    (list, page.next_href)
 }
 
 fn tracks_from(values: Vec<Value>) -> Vec<Track> {
@@ -804,6 +827,26 @@ impl Sc {
             links,
             spotlight,
         })
+    }
+
+    /// Parça yorumları (en yeniler önce); devamı için next_href
+    pub fn comments(&self, track: u64) -> Res<(Vec<Comment>, Option<String>)> {
+        let page: Page = self.api(
+            &format!("{API_URL}/tracks/{track}/comments"),
+            &[
+                ("threaded", "0"),
+                ("filter_replies", "0"),
+                ("sort", "newest"),
+                ("limit", "100"),
+                ("offset", "0"),
+                ("linked_partitioning", "1"),
+            ],
+        )?;
+        Ok(comments_of(page))
+    }
+
+    pub fn comments_next(&self, next_href: &str) -> Res<(Vec<Comment>, Option<String>)> {
+        Ok(comments_of(self.page(next_href, false)?))
     }
 
     /// Profil sekmesinin ilk sayfası

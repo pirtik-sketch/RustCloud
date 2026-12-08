@@ -14,6 +14,7 @@ mod playerbar;
 mod profile;
 mod queue_panel;
 mod settings_page;
+mod trackpage;
 mod widgets;
 
 use crate::continuer::Continuer;
@@ -25,7 +26,7 @@ use crate::history;
 use crate::i18n;
 use crate::local::{self, LocalList};
 use crate::player::{Player, Status};
-use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Profile, ProfileTab, Res, Sc, Track, PAGE};
+use crate::sc::{Comment, Entry, EntryKind, LibPage, Library, Me, Profile, ProfileTab, Res, Sc, Track, PAGE};
 use crate::session;
 use crate::settings::{self, Settings, ThemePref};
 use crate::theme;
@@ -118,6 +119,11 @@ enum Msg {
         seed: Track,
         res: Res<Vec<Track>>,
     },
+    Comments {
+        id: u64,
+        append: bool,
+        res: Res<(Vec<Comment>, Option<String>)>,
+    },
 }
 
 /// Yerel liste penceresi
@@ -178,6 +184,7 @@ enum View {
     Settings,
     Visualizer,
     Profile,
+    Track,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -226,6 +233,11 @@ struct Page {
     user: Option<u64>,
     prof_tab: ProfileTab,
     profile: Option<Box<Profile>>,
+    /// parça sayfası: parça, yorumlar (tracks = benzer parçalar)
+    track: Option<Box<Track>>,
+    comments: Vec<Comment>,
+    comments_more: Option<String>,
+    comments_busy: bool,
 }
 
 impl Page {
@@ -248,6 +260,10 @@ impl Page {
             user: None,
             prof_tab: ProfileTab::All,
             profile: None,
+            track: None,
+            comments: Vec::new(),
+            comments_more: None,
+            comments_busy: false,
         }
     }
 }
@@ -1009,6 +1025,46 @@ impl App {
         self.notify(t!("Panoya kopyalandı", "Copied to clipboard"), false);
     }
 
+    // ---------- parça sayfası ----------
+
+    fn open_track(&mut self, t: Track) {
+        let mut page = Page::simple(View::Track);
+        page.title = t.title().to_owned();
+        page.label = t.artist().to_owned();
+        page.link = t.permalink_url.clone();
+        page.art = t.art_url("t500x500");
+        page.comments_busy = true;
+        let id = t.id;
+        page.track = Some(Box::new(t));
+        // benzer parçalar sayfanın parça listesine gelir
+        self.open_tracks(page, move |sc| sc.related(id).map(|l| (l, None)));
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Comments {
+            id,
+            append: false,
+            res: sc.comments(id),
+        });
+    }
+
+    fn load_more_comments(&mut self) {
+        if self.page.comments_busy {
+            return;
+        }
+        let (Some(href), Some(id)) = (
+            self.page.comments_more.take(),
+            self.page.track.as_ref().map(|t| t.id),
+        ) else {
+            return;
+        };
+        self.page.comments_busy = true;
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Comments {
+            id,
+            append: true,
+            res: sc.comments_next(&href),
+        });
+    }
+
     // ---------- profil ----------
 
     fn open_profile(&mut self, id: u64, name: String, art: Option<String>, url: Option<String>) {
@@ -1640,6 +1696,25 @@ impl App {
                         self.likes_preview = list;
                         if first_changed || self.home_related.is_empty() {
                             self.load_home_related();
+                        }
+                    }
+                }
+                Msg::Comments { id, append, res } => {
+                    if self.page.track.as_ref().map(|t| t.id) == Some(id) {
+                        self.page.comments_busy = false;
+                        match res {
+                            Ok((list, more)) => {
+                                if append {
+                                    self.page.comments.extend(list);
+                                } else {
+                                    self.page.comments = list;
+                                }
+                                self.page.comments_more = more;
+                            }
+                            Err(e) => self.notify(
+                                tf!("Yorumlar yüklenemedi: {}", "Couldn't load comments: {}", e),
+                                true,
+                            ),
                         }
                     }
                 }

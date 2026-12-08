@@ -32,6 +32,8 @@ pub(super) enum Act {
     ProfTab(crate::sc::ProfileTab),
     Station,
     Url(String),
+    OpenTrack(Track),
+    MoreComments,
 }
 
 impl App {
@@ -57,6 +59,7 @@ impl App {
                     View::Settings => self.settings_page(&mut inner),
                     View::Visualizer => self.visualizer_page(&mut inner),
                     View::Profile => self.profile_page(&mut inner, &mut acts),
+                    View::Track => self.track_page(&mut inner, &mut acts),
                 }
                 self.apply_acts(acts);
             });
@@ -82,6 +85,8 @@ impl App {
                 Act::ProfTab(tab) => self.load_profile_tab(tab),
                 Act::Station => self.start_station(),
                 Act::Url(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
+                Act::OpenTrack(t) => self.open_track(t),
+                Act::MoreComments => self.load_more_comments(),
                 Act::AddLocal(id, t) => self.add_to_local(id, t),
                 Act::NewLocal(tracks) => {
                     self.local_dialog = Some(super::LocalDialog::New {
@@ -248,11 +253,16 @@ impl App {
         } else {
             p.faint
         };
-        ui.painter().galley(
-            pos2(r.left(), art.bottom() + 8.0),
-            one_line(ui, t.title(), theme::bold(14.0), tc, r.width()),
-            tc,
-        );
+        let tg = one_line(ui, t.title(), theme::bold(14.0), tc, r.width());
+        let title_rect = Rect::from_min_size(pos2(r.left(), art.bottom() + 8.0), tg.size());
+        ui.painter().galley(title_rect.min, tg, tc);
+        if ui
+            .interact(title_rect, ui.id().with(("card_title", t.id, i)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            acts.push(Act::OpenTrack(t.clone()));
+        }
         let ag = one_line(ui, t.artist(), theme::regular(13.0), p.secondary, r.width());
         let ar = Rect::from_min_size(pos2(r.left(), art.bottom() + 28.0), ag.size());
         ui.painter().galley(ar.min, ag, p.secondary);
@@ -551,11 +561,17 @@ impl App {
         } else if t.is_preview() {
             title = format!("{title}  ·  {}", t!("önizleme", "preview"));
         }
-        ui.painter().galley(
-            pos2(x + 52.0, top + 20.0),
-            one_line(ui, &title, theme::bold(15.0), tc, tw),
-            tc,
-        );
+        let tg = one_line(ui, &title, theme::bold(15.0), tc, tw);
+        let title_rect = Rect::from_min_size(pos2(x + 52.0, top + 20.0), tg.size());
+        ui.painter().galley(title_rect.min, tg, tc);
+        if ui
+            .interact(title_rect, ui.id().with(("sc_title", t.id, i)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(t!("Parça sayfası ve yorumlar", "Track page and comments"))
+            .clicked()
+        {
+            acts.push(Act::OpenTrack(t.clone()));
+        }
         let wr = Rect::from_min_max(pos2(x, top + 54.0), pos2(r.right(), top + 120.0));
         if let Some(f) = self.waveform_widget(ui, wr, &t, ui.id().with(("wave", t.id, i))) {
             if is_cur {
@@ -740,7 +756,7 @@ impl App {
         }
     }
 
-    fn side_track(&mut self, ui: &mut egui::Ui, list: &[Track], i: usize, acts: &mut Vec<Act>) {
+    pub(super) fn side_track(&mut self, ui: &mut egui::Ui, list: &[Track], i: usize, acts: &mut Vec<Act>) {
         let p = theme::p();
         let t = &list[i];
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::click());
@@ -1126,6 +1142,13 @@ pub(super) fn track_menu_items(
         }
     }
     ui.separator();
+    if ui
+        .button(t!("Parça sayfası ve yorumlar", "Track page and comments"))
+        .clicked()
+    {
+        acts.push(Act::OpenTrack(t.clone()));
+        ui.close_menu();
+    }
     if ui.button(t!("Sanatçıya git", "Go to artist")).clicked() {
         acts.push(Act::Artist(t.clone()));
         ui.close_menu();

@@ -64,6 +64,20 @@ pub fn run(query: &str) -> i32 {
         }
     }
 
+    if let Some(t) = tracks.iter().max_by_key(|t| t.comment_count.unwrap_or(0)) {
+        match sc.comments(t.id) {
+            Ok((c, more)) => println!(
+                "yorumlar #{}: {} yorum (sayaç {:?}), {} zamanlı, devamı {}",
+                t.id,
+                c.len(),
+                t.comment_count,
+                c.iter().filter(|c| c.timestamp.is_some()).count(),
+                more.is_some()
+            ),
+            Err(e) => println!("YORUM HATASI: {e}"),
+        }
+    }
+
     let mut ok = 0;
     for t in playable.iter().take(3) {
         let tc = t.pick_transcoding().expect("is_playable kontrol edildi");
