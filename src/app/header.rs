@@ -21,6 +21,7 @@ enum HAct {
     Login,
     Back,
     Forward,
+    Stats,
 }
 
 impl App {
@@ -106,7 +107,7 @@ impl App {
 
                 // arama kutusu
                 let right_w = if self.me.is_some() { 200.0 } else { 220.0 }
-                    + if self.update.is_some() { 150.0 } else { 0.0 };
+                    + if self.update.is_some() { 230.0 } else { 0.0 };
                 let sw = (ui.available_width() - right_w).clamp(200.0, 560.0);
                 let (sr, _) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::hover());
                 ui.painter().rect_filled(sr, 4.0, p.header_field);
@@ -220,6 +221,9 @@ impl App {
                                 if ui.button(t!("Geçmiş", "History")).clicked() {
                                     act = Some(HAct::Library(LibTab::History));
                                 }
+                                if ui.button(t!("İstatistiklerin", "Your stats")).clicked() {
+                                    act = Some(HAct::Stats);
+                                }
                                 ui.separator();
                                 if ui.button(t!("Ayarlar", "Settings")).clicked() {
                                     act = Some(HAct::Settings);
@@ -281,18 +285,24 @@ impl App {
                     {
                         act = Some(HAct::Mini);
                     }
-                    if let Some((tag, url)) = self.update.clone() {
+                    if let Some(label) = self.update_label() {
                         ui.add_space(6.0);
-                        let label = tf!("Yeni sürüm: {}", "New version: {}", tag);
+                        if self.update_progress.is_some() {
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(200));
+                        }
                         let r = ui.add(
                             egui::Button::new(RichText::new(label).font(theme::bold(13.0)).color(p.accent))
                                 .fill(egui::Color32::TRANSPARENT)
                                 .frame(false),
                         );
-                        if r.on_hover_text(t!("İndirme sayfasını açar", "Opens the download page"))
-                            .clicked()
+                        if r.on_hover_text(t!(
+                            "Tarayıcı açmadan indirip kurar",
+                            "Downloads and installs it without a browser"
+                        ))
+                        .clicked()
                         {
-                            self.ctx.open_url(egui::OpenUrl::new_tab(url));
+                            self.start_update();
                         }
                     }
                 });
@@ -317,6 +327,7 @@ impl App {
                 }
             }
             Some(HAct::Settings) => self.open_settings(),
+            Some(HAct::Stats) => self.open_stats(),
             Some(HAct::Shortcuts) => self.shortcuts_open = true,
             Some(HAct::Visualizer) => self.open_visualizer(),
             Some(HAct::Mini) => self.set_mini(true),

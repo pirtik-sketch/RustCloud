@@ -127,6 +127,15 @@ pub struct Track {
     pub posted_at: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
+    /// yayıncı bilgisi: asıl sanatçı adı (Last.fm için)
+    #[serde(default)]
+    pub publisher_metadata: Option<Publisher>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct Publisher {
+    #[serde(default)]
+    pub artist: Option<String>,
 }
 
 /// Parça yorumu; `timestamp` parçanın kaçıncı milisaniyesine yazıldığı
@@ -141,6 +150,29 @@ pub struct Comment {
 }
 
 impl Track {
+    /// Last.fm için (sanatçı, parça adı)
+    pub fn scrobble_names(&self) -> (String, String) {
+        let title = self.title().trim();
+        if let Some(a) = self
+            .publisher_metadata
+            .as_ref()
+            .and_then(|p| p.artist.as_deref())
+            .map(str::trim)
+        {
+            if !a.is_empty() {
+                // "Sanatçı - Parça" başlığında sanatçı tekrarını at
+                let t = title
+                    .strip_prefix(a)
+                    .and_then(|r| r.trim_start().strip_prefix(['-', '–', '—']))
+                    .map(str::trim)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(title);
+                return (a.to_owned(), t.to_owned());
+            }
+        }
+        crate::util::split_artist_title(title, self.artist())
+    }
+
     pub fn transcoding_badge(&self) -> String {
         self.pick_transcoding()
             .map(|t| crate::util::format_badge(t.preset.as_deref().unwrap_or(""), t.protocol()))
@@ -563,8 +595,13 @@ impl Sc {
         Ok(tracks_from(page.collection))
     }
 
-    /// GitHub'daki son sürüm: (etiket, sayfa adresi)
-    pub fn latest_release(&self) -> Res<(String, String)> {
+    /// Ham GET (güncelleme indirme gibi büyük dosyalar için; okuma çağırana kalır)
+    pub fn get_raw(&self, url: &str) -> Res<ureq::Response> {
+        self.agent.get(url).call().map_err(es)
+    }
+
+    /// GitHub'daki son sürüm: (etiket, sayfa adresi, bu platformun exe indirme adresi)
+    pub fn latest_release(&self) -> Res<(String, String, Option<String>)> {
         let v: Value = self
             .agent
             .get("https://api.github.com/repos/pirtik-sketch/RustCloud/releases/latest")
@@ -578,7 +615,13 @@ impl Sc {
             .as_str()
             .unwrap_or("https://github.com/pirtik-sketch/RustCloud/releases/latest")
             .to_owned();
-        Ok((tag, url))
+        let asset = v["assets"].as_array().and_then(|a| {
+            a.iter()
+                .find(|x| x["name"].as_str() == Some(crate::updater::asset_name()))
+                .and_then(|x| x["browser_download_url"].as_str())
+                .map(str::to_owned)
+        });
+        Ok((tag, url, asset))
     }
 
     /// Takip edilen kullanıcı id'leri ("Takiptesin" gösterimi için).

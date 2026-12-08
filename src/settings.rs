@@ -66,6 +66,12 @@ pub struct Settings {
     /// 8D ses ve dönme hızı (tur/sn)
     pub pan8d: bool,
     pub pan8d_rate: f32,
+    /// Last.fm: kullanıcının kendi API anahtarı/gizli anahtarı ve oturumu
+    pub lastfm_key: String,
+    pub lastfm_secret: String,
+    pub lastfm_session: String,
+    pub lastfm_user: String,
+    pub lastfm_on: bool,
 }
 
 impl Default for Settings {
@@ -99,6 +105,11 @@ impl Default for Settings {
             room: 0.6,
             pan8d: false,
             pan8d_rate: 0.12,
+            lastfm_key: String::new(),
+            lastfm_secret: String::new(),
+            lastfm_session: String::new(),
+            lastfm_user: String::new(),
+            lastfm_on: true,
         }
     }
 }

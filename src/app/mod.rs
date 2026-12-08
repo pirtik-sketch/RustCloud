@@ -14,6 +14,7 @@ mod playerbar;
 mod profile;
 mod queue_panel;
 mod settings_page;
+mod statspage;
 mod trackpage;
 mod widgets;
 
@@ -34,6 +35,7 @@ use crate::util::{normalize_token, pick_next};
 use crate::viz::Tap;
 use eframe::egui::{self, Color32, TextureId};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -100,7 +102,12 @@ enum Msg {
         id: u64,
         res: Res<Vec<f32>>,
     },
-    Update(Res<(String, String)>),
+    Update(Res<(String, String, Option<String>)>),
+    UpdateInstalled(Res<std::path::PathBuf>),
+    PlayOne(Res<Track>),
+    LastFmToken(Res<String>),
+    LastFmSession(Res<(String, String)>),
+    LastFmScrobble(Res<()>),
     LikesPreview(Res<Vec<Track>>),
     HomeRelated(Res<Vec<Track>>),
     CardWave {
@@ -124,6 +131,14 @@ enum Msg {
         append: bool,
         res: Res<(Vec<Comment>, Option<String>)>,
     },
+}
+
+/// Şu an dinlenen parçanın kaydı
+struct Listen {
+    track: Track,
+    ms: u64,
+    started: i64,
+    now_playing_sent: bool,
 }
 
 /// Yerel liste penceresi
@@ -185,6 +200,7 @@ enum View {
     Visualizer,
     Profile,
     Track,
+    Stats,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -323,6 +339,16 @@ pub struct App {
     plan_reset: bool,
     plan_sig: (usize, bool, u8),
     cache_usage: Option<(usize, u64)>,
+
+    // dinleme kaydı (istatistik + Last.fm)
+    listen: Option<Listen>,
+    listen_tick: Instant,
+    stats_period: u8,
+    stats_view: Option<(u8, Rc<crate::stats::Summary>)>,
+    stats_clear_armed: bool,
+    lastfm_token: Option<String>,
+    lastfm_busy: bool,
+    lastfm_err_shown: bool,
     suggest: Vec<String>,
     suggest_q: String,
     suggest_due: Option<Instant>,
@@ -337,6 +363,10 @@ pub struct App {
     discord_key: Option<(u64, bool, i64)>,
     update: Option<(String, String)>,
     update_checking: bool,
+    /// bu platformun exe indirme adresi (varsa uygulama içinden güncellenir)
+    update_asset: Option<String>,
+    update_progress: Option<Arc<AtomicU32>>,
+    update_ready: Option<std::path::PathBuf>,
     sleep: Sleep,
     mini: bool,
     full_size: egui::Vec2,
@@ -448,6 +478,14 @@ impl App {
             plan_reset: false,
             plan_sig: (0, false, 0),
             cache_usage: None,
+            listen: None,
+            listen_tick: Instant::now(),
+            stats_period: 1,
+            stats_view: None,
+            stats_clear_armed: false,
+            lastfm_token: None,
+            lastfm_busy: false,
+            lastfm_err_shown: false,
             suggest: Vec::new(),
             suggest_q: String::new(),
             suggest_due: None,
@@ -463,6 +501,9 @@ impl App {
             discord_key: None,
             update: None,
             update_checking: false,
+            update_asset: None,
+            update_progress: None,
+            update_ready: None,
             sleep: Sleep::Off,
             mini: false,
             full_size: egui::vec2(1280.0, 800.0),
@@ -566,6 +607,42 @@ impl App {
             ThemePref::System => self.system_dark.unwrap_or(true),
         };
         theme::set(&self.ctx, dark, theme::from_u32(self.settings.accent));
+    }
+
+    /// Yeni sürümü uygulama içinden indir ve yerleştir; indirme adresi yoksa sayfayı aç
+    fn start_update(&mut self) {
+        if let Some(exe) = self.update_ready.clone() {
+            self.save_resume_now();
+            if let Err(e) = crate::updater::restart(&exe) {
+                self.notify(tf!("Yeniden başlatılamadı: {}", "Couldn't restart: {}", e), true);
+            }
+            return;
+        }
+        if self.update_progress.is_some() {
+            return;
+        }
+        let Some(url) = self.update_asset.clone() else {
+            if let Some((_, page)) = self.update.clone() {
+                self.ctx.open_url(egui::OpenUrl::new_tab(page));
+            }
+            return;
+        };
+        let progress = Arc::new(AtomicU32::new(0));
+        self.update_progress = Some(progress.clone());
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::UpdateInstalled(crate::updater::download_and_install(&sc, &url, &progress)));
+    }
+
+    /// Başlıkta/ayarlarda gösterilecek güncelleme yazısı
+    fn update_label(&self) -> Option<String> {
+        let (tag, _) = self.update.as_ref()?;
+        Some(if self.update_ready.is_some() {
+            tf!("{} hazır · yeniden başlat", "{} ready · restart", tag)
+        } else if let Some(p) = &self.update_progress {
+            tf!("İndiriliyor %{}", "Downloading {}%", p.load(Relaxed) / 10)
+        } else {
+            tf!("Yeni sürüm: {} · güncelle", "New version: {} · update", tag)
+        })
     }
 
     fn check_update(&mut self) {
@@ -1082,6 +1159,161 @@ impl App {
     fn copy(&mut self, text: String) {
         self.ctx.copy_text(text);
         self.notify(t!("Panoya kopyalandı", "Copied to clipboard"), false);
+    }
+
+    // ---------- dinleme kaydı, istatistik, Last.fm ----------
+
+    fn lastfm_creds(&self) -> Option<crate::lastfm::Creds> {
+        let s = &self.settings;
+        (s.lastfm_on && !s.lastfm_session.is_empty() && !s.lastfm_key.is_empty()).then(|| {
+            crate::lastfm::Creds {
+                key: s.lastfm_key.trim().to_owned(),
+                secret: s.lastfm_secret.trim().to_owned(),
+                session: s.lastfm_session.clone(),
+            }
+        })
+    }
+
+    /// Her karede: çalınan süreyi say, parça değişince kaydı kapat
+    fn tick_listen(&mut self) {
+        let now = Instant::now();
+        // pencere uzun süre çizilmediyse (tepsi) aradaki süre en fazla 10 dk sayılır
+        let dt = now.duration_since(self.listen_tick).min(Duration::from_secs(600));
+        self.listen_tick = now;
+        let cur = self.current().cloned();
+        let same = matches!((&self.listen, &cur), (Some(l), Some(t)) if l.track.id == t.id);
+        if !same {
+            self.commit_listen();
+            if let Some(t) = cur {
+                self.listen = Some(Listen {
+                    track: t,
+                    ms: 0,
+                    started: pages::now_unix(),
+                    now_playing_sent: false,
+                });
+            }
+        }
+        if !self.is_playing() {
+            return;
+        }
+        let mut np: Option<Track> = None;
+        if let Some(l) = &mut self.listen {
+            l.ms += dt.as_millis() as u64;
+            if !l.now_playing_sent && l.ms > 5000 {
+                l.now_playing_sent = true;
+                np = Some(l.track.clone());
+            }
+        }
+        if let (Some(t), Some(c)) = (np, self.lastfm_creds()) {
+            let (artist, title) = t.scrobble_names();
+            let dur = t.duration_ms() / 1000;
+            std::thread::spawn(move || {
+                let _ = crate::lastfm::now_playing(&c, &artist, &title, dur);
+            });
+        }
+    }
+
+    fn commit_listen(&mut self) {
+        let Some(l) = self.listen.take() else { return };
+        if l.ms < crate::stats::MIN_MS {
+            return;
+        }
+        let t = &l.track;
+        crate::stats::append(&crate::stats::Play {
+            ts: l.started,
+            id: t.id,
+            title: t.title().to_owned(),
+            artist: t.artist().to_owned(),
+            artist_id: t.artist_id(),
+            art: t.art_url("t300x300"),
+            ms: l.ms,
+        });
+        self.stats_view = None;
+        if let Some(c) = self.lastfm_creds() {
+            if crate::lastfm::should_scrobble(t.duration_ms(), l.ms) {
+                let (artist, title) = t.scrobble_names();
+                let (ts, dur) = (l.started, t.duration_ms() / 1000);
+                self.spawn(move || {
+                    Msg::LastFmScrobble(crate::lastfm::scrobble(&c, &artist, &title, ts, dur))
+                });
+            }
+        }
+    }
+
+    fn open_stats(&mut self) {
+        self.stats_view = None;
+        self.stats_clear_armed = false;
+        self.navigate(Page::simple(View::Stats));
+    }
+
+    fn stats_summary(&mut self) -> Rc<crate::stats::Summary> {
+        if let Some((p, s)) = &self.stats_view {
+            if *p == self.stats_period {
+                return s.clone();
+            }
+        }
+        let now = pages::now_unix();
+        let since = match self.stats_period {
+            0 => now - 7 * 86_400,
+            1 => now - 30 * 86_400,
+            2 => now - 365 * 86_400,
+            _ => 0,
+        };
+        let s = Rc::new(crate::stats::summarize(
+            &crate::stats::load(),
+            since,
+            now,
+            crate::stats::local_offset(),
+            30,
+        ));
+        self.stats_view = Some((self.stats_period, s.clone()));
+        s
+    }
+
+    fn play_by_id(&mut self, id: u64) {
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::PlayOne(sc.track_by_id(id)));
+    }
+
+    /// Last.fm bağlantısı 1. adım: jeton al, onay sayfasını aç
+    fn lastfm_connect(&mut self) {
+        let (key, secret) = (
+            self.settings.lastfm_key.trim().to_owned(),
+            self.settings.lastfm_secret.trim().to_owned(),
+        );
+        if key.is_empty() || secret.is_empty() {
+            self.notify(
+                t!(
+                    "Önce API anahtarını ve gizli anahtarı gir",
+                    "Enter the API key and shared secret first"
+                ),
+                true,
+            );
+            return;
+        }
+        self.save_settings();
+        self.lastfm_busy = true;
+        self.spawn(move || Msg::LastFmToken(crate::lastfm::get_token(&key, &secret)));
+    }
+
+    /// 2. adım: kullanıcı tarayıcıda onayladıktan sonra
+    fn lastfm_finish(&mut self) {
+        let Some(token) = self.lastfm_token.clone() else {
+            return;
+        };
+        let (key, secret) = (
+            self.settings.lastfm_key.trim().to_owned(),
+            self.settings.lastfm_secret.trim().to_owned(),
+        );
+        self.lastfm_busy = true;
+        self.spawn(move || Msg::LastFmSession(crate::lastfm::get_session(&key, &secret, &token)));
+    }
+
+    fn lastfm_disconnect(&mut self) {
+        self.settings.lastfm_session.clear();
+        self.settings.lastfm_user.clear();
+        self.lastfm_token = None;
+        self.save_settings();
     }
 
     // ---------- parça sayfası ----------
@@ -1830,12 +2062,95 @@ impl App {
                         self.waves.insert(id, w);
                     }
                 }
+                Msg::PlayOne(res) => match res {
+                    Ok(t) => self.play_list(vec![t], 0),
+                    Err(e) => self.notify(tf!("Parça açılamadı: {}", "Couldn't open the track: {}", e), true),
+                },
+                Msg::LastFmToken(res) => {
+                    self.lastfm_busy = false;
+                    match res {
+                        Ok(token) => {
+                            let url = crate::lastfm::auth_url(self.settings.lastfm_key.trim(), &token);
+                            self.lastfm_token = Some(token);
+                            self.ctx.open_url(egui::OpenUrl::new_tab(url));
+                            self.notify(
+                                t!(
+                                    "Tarayıcıda RustCloud'a izin ver, sonra “Onayladım”a bas",
+                                    "Allow RustCloud in the browser, then press “I've allowed it”"
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => self.notify(e, true),
+                    }
+                }
+                Msg::LastFmSession(res) => {
+                    self.lastfm_busy = false;
+                    match res {
+                        Ok((key, user)) => {
+                            self.settings.lastfm_session = key;
+                            self.settings.lastfm_user = user.clone();
+                            self.settings.lastfm_on = true;
+                            self.lastfm_token = None;
+                            self.save_settings();
+                            self.notify(
+                                tf!("Last.fm bağlandı: {}", "Connected to Last.fm: {}", user),
+                                false,
+                            );
+                        }
+                        Err(e) => self.notify(
+                            tf!(
+                                "{} (tarayıcıda onayladın mı?)",
+                                "{} (did you allow it in the browser?)",
+                                e
+                            ),
+                            true,
+                        ),
+                    }
+                }
+                Msg::LastFmScrobble(res) => {
+                    if let Err(e) = res {
+                        if !self.lastfm_err_shown {
+                            self.lastfm_err_shown = true;
+                            self.notify(tf!("Last.fm'e işlenemedi: {}", "Couldn't scrobble: {}", e), true);
+                        }
+                    }
+                }
+                Msg::UpdateInstalled(res) => {
+                    self.update_progress = None;
+                    match res {
+                        Ok(exe) => {
+                            self.update_ready = Some(exe);
+                            self.notify(
+                                t!(
+                                    "Güncelleme hazır; yeniden başlatınca yeni sürüm açılır",
+                                    "Update ready; restart to open the new version"
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.notify(
+                                tf!(
+                                    "Güncellenemedi: {} — sayfa açılıyor",
+                                    "Update failed: {} — opening the page",
+                                    e
+                                ),
+                                true,
+                            );
+                            if let Some((_, page)) = self.update.clone() {
+                                self.ctx.open_url(egui::OpenUrl::new_tab(page));
+                            }
+                        }
+                    }
+                }
                 Msg::Update(res) => {
                     let manual = self.update_checking && self.page.view == View::Settings;
                     self.update_checking = false;
                     match res {
-                        Ok((tag, url)) if crate::util::version_newer(&tag, env!("APP_VERSION")) => {
-                            self.update = Some((tag, url))
+                        Ok((tag, url, asset)) if crate::util::version_newer(&tag, env!("APP_VERSION")) => {
+                            self.update = Some((tag, url));
+                            self.update_asset = asset;
                         }
                         Ok(_) if manual => {
                             self.notify(t!("RustCloud güncel", "RustCloud is up to date"), false)
@@ -2220,6 +2535,7 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_resume_now();
+        self.commit_listen();
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -2305,6 +2621,7 @@ impl eframe::App for App {
         self.pump_waves();
         self.pump_suggest();
         self.tick_resume();
+        self.tick_listen();
         self.sync_discord();
         let (cur, playing, pos) = (self.current().cloned(), self.is_playing(), self.pos_ms());
         self.desktop.update_media(cur.as_ref(), playing, pos);

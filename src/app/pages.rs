@@ -33,6 +33,7 @@ pub(super) enum Act {
     Station,
     Url(String),
     OpenTrack(Track),
+    PlayId(u64),
 }
 
 impl App {
@@ -59,6 +60,7 @@ impl App {
                     View::Visualizer => self.visualizer_page(&mut inner),
                     View::Profile => self.profile_page(&mut inner, &mut acts),
                     View::Track => self.track_page(&mut inner, &mut acts),
+                    View::Stats => self.stats_page(&mut inner, &mut acts),
                 }
                 self.apply_acts(acts);
             });
@@ -85,6 +87,7 @@ impl App {
                 Act::Station => self.start_station(),
                 Act::Url(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Act::OpenTrack(t) => self.open_track(t),
+                Act::PlayId(id) => self.play_by_id(id),
                 Act::AddLocal(id, t) => self.add_to_local(id, t),
                 Act::NewLocal(tracks) => {
                     self.local_dialog = Some(super::LocalDialog::New {

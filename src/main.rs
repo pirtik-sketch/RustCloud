@@ -14,13 +14,16 @@ mod eq;
 mod fonts;
 mod history;
 mod icons;
+mod lastfm;
 mod local;
 mod player;
 mod probe;
 mod sc;
 mod session;
 mod settings;
+mod stats;
 mod theme;
+mod updater;
 mod util;
 mod viz;
 
@@ -39,6 +42,7 @@ fn main() -> eframe::Result<()> {
         let query = args.get(2).map(String::as_str).unwrap_or("lofi");
         std::process::exit(probe::run(query));
     }
+    updater::cleanup();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

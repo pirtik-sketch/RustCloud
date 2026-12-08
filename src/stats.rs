@@ -1,0 +1,205 @@
+//! Rust, stats.rs, dinleme istatistikleri — her dinleme plays.jsonl dosyasına bir satır olarak eklenir
+//! (yalnızca bu bilgisayarda). Özet: toplam süre, en çok dinlenen sanatçı/parçalar, saatlere ve günlere dağılım.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Write;
+
+/// Bir dinleme (30 sn'den kısa dinlemeler kaydedilmez)
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Play {
+    /// başlangıç, unix sn
+    pub ts: i64,
+    pub id: u64,
+    pub title: String,
+    pub artist: String,
+    #[serde(default)]
+    pub artist_id: Option<u64>,
+    #[serde(default)]
+    pub art: Option<String>,
+    /// gerçekten dinlenen süre
+    pub ms: u64,
+}
+
+pub const MIN_MS: u64 = 30_000;
+
+fn path() -> Option<std::path::PathBuf> {
+    crate::session::config_dir().map(|d| d.join("plays.jsonl"))
+}
+
+pub fn append(p: &Play) {
+    let Some(path) = path() else { return };
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let Ok(line) = serde_json::to_string(p) else {
+        return;
+    };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+pub fn load() -> Vec<Play> {
+    let Some(text) = path().and_then(|p| std::fs::read_to_string(p).ok()) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+pub fn clear() {
+    if let Some(p) = path() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+pub struct ArtistStat {
+    pub name: String,
+    pub id: Option<u64>,
+    pub art: Option<String>,
+    pub ms: u64,
+    pub plays: u32,
+}
+
+pub struct TrackStat {
+    pub id: u64,
+    pub title: String,
+    pub artist: String,
+    pub art: Option<String>,
+    pub ms: u64,
+    pub plays: u32,
+}
+
+pub struct Summary {
+    pub total_ms: u64,
+    pub plays: u32,
+    pub artists: Vec<ArtistStat>,
+    pub tracks: Vec<TrackStat>,
+    /// yerel saate göre 0..23
+    pub hours: [u64; 24],
+    /// son `days` günün dakikaları, eskiden yeniye
+    pub days: Vec<u64>,
+}
+
+/// `since`: bu andan sonraki dinlemeler (unix sn); `tz`: yerel saat farkı (sn); `days`: gün grafiği uzunluğu
+pub fn summarize(plays: &[Play], since: i64, now: i64, tz: i64, days: usize) -> Summary {
+    let mut artists: HashMap<String, ArtistStat> = HashMap::new();
+    let mut tracks: HashMap<u64, TrackStat> = HashMap::new();
+    let mut hours = [0u64; 24];
+    let mut day_ms = vec![0u64; days];
+    let today = (now + tz).div_euclid(86_400);
+    let (mut total_ms, mut count) = (0u64, 0u32);
+    for p in plays.iter().filter(|p| p.ts >= since && p.ts <= now) {
+        total_ms += p.ms;
+        count += 1;
+        let local = p.ts + tz;
+        hours[(local.rem_euclid(86_400) / 3600) as usize] += p.ms;
+        let back = today - local.div_euclid(86_400);
+        if back >= 0 && (back as usize) < days {
+            day_ms[days - 1 - back as usize] += p.ms;
+        }
+        let a = artists
+            .entry(p.artist.to_lowercase())
+            .or_insert_with(|| ArtistStat {
+                name: p.artist.clone(),
+                id: p.artist_id,
+                art: p.art.clone(),
+                ms: 0,
+                plays: 0,
+            });
+        a.ms += p.ms;
+        a.plays += 1;
+        let t = tracks.entry(p.id).or_insert_with(|| TrackStat {
+            id: p.id,
+            title: p.title.clone(),
+            artist: p.artist.clone(),
+            art: p.art.clone(),
+            ms: 0,
+            plays: 0,
+        });
+        t.ms += p.ms;
+        t.plays += 1;
+    }
+    let mut artists: Vec<ArtistStat> = artists.into_values().collect();
+    artists.sort_by(|a, b| b.ms.cmp(&a.ms));
+    let mut tracks: Vec<TrackStat> = tracks.into_values().collect();
+    tracks.sort_by(|a, b| b.plays.cmp(&a.plays).then(b.ms.cmp(&a.ms)));
+    Summary {
+        total_ms,
+        plays: count,
+        artists,
+        tracks,
+        hours,
+        days: day_ms.into_iter().map(|ms| ms / 60_000).collect(),
+    }
+}
+
+/// Yerel saat dilimi farkı (sn, yaz saati dahil)
+pub fn local_offset() -> i64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        let mut tz: TIME_ZONE_INFORMATION = std::mem::zeroed();
+        let r = GetTimeZoneInformation(&mut tz);
+        // 2 = TIME_ZONE_ID_DAYLIGHT
+        let bias = tz.Bias + if r == 2 { tz.DaylightBias } else { tz.StandardBias };
+        -(bias as i64) * 60
+    }
+    #[cfg(not(windows))]
+    {
+        // "+0300" biçiminde
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| {
+                let s = s.trim();
+                let sign = if s.starts_with('-') { -1 } else { 1 };
+                let d = s.trim_start_matches(['+', '-']);
+                let h: i64 = d.get(0..2)?.parse().ok()?;
+                let m: i64 = d.get(2..4)?.parse().ok()?;
+                Some(sign * (h * 3600 + m * 60))
+            })
+            .unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn play(ts: i64, id: u64, artist: &str, ms: u64) -> Play {
+        Play {
+            ts,
+            id,
+            title: format!("t{id}"),
+            artist: artist.into(),
+            artist_id: None,
+            art: None,
+            ms,
+        }
+    }
+
+    #[test]
+    fn summary_counts_and_orders() {
+        let now = 1_000_000;
+        let plays = vec![
+            play(now - 100, 1, "A", 60_000),
+            play(now - 200, 1, "A", 60_000),
+            play(now - 300, 2, "B", 180_000),
+            play(now - 90_000, 3, "C", 60_000),  // dünden
+            play(now - 900_000, 4, "D", 60_000), // aralık dışı
+        ];
+        let s = summarize(&plays, now - 100_000, now, 0, 7);
+        assert_eq!(s.plays, 4);
+        assert_eq!(s.total_ms, 360_000);
+        assert_eq!(s.artists[0].name, "B");
+        assert_eq!(s.tracks[0].id, 1);
+        assert_eq!(s.days.len(), 7);
+        assert_eq!(s.days.iter().sum::<u64>(), 6);
+        assert_eq!(s.hours.iter().sum::<u64>(), 360_000);
+    }
+}

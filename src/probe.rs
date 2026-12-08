@@ -121,6 +121,27 @@ pub fn run(query: &str) -> i32 {
 }
 
 fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
+    // efekt zinciri: tempo 1.25 (ton korunur) + yankı + 8D → çıktı ≈ süre / 1.25
+    let fx = Fx::new();
+    fx.set_tempo(1.25);
+    fx.set_reverb(0.5, 0.8);
+    fx.set_pan8d(0.2);
+    let t0 = std::time::Instant::now();
+    let fxd = SymSource::new_blocking(bytes.clone(), fx).map_err(|e| format!("efektli: {e}"))?;
+    let per = fxd.sample_rate() as f64 * fxd.channels() as f64;
+    let (mut n, mut bad) = (0usize, 0usize);
+    for x in fxd {
+        n += 1;
+        if !x.is_finite() || x.abs() > 4.0 {
+            bad += 1;
+        }
+    }
+    let fx_line = format!(
+        "efektli (1.25x, yankı, 8D): {:.1} sn çıktı, beklenen ≈ {:.1} sn, bozuk örnek {bad}, {:.1} sn'de işlendi",
+        n as f64 / per.max(1.0),
+        dur_ms as f64 / 1000.0 / 1.25,
+        t0.elapsed().as_secs_f64()
+    );
     let mut dec = SymSource::new_blocking(bytes, Fx::new()).map_err(|e| format!("SymSource::new: {e}"))?;
     let (ch, rate) = (dec.channels(), dec.sample_rate());
     let per_sec = rate as usize * ch as usize;
@@ -136,7 +157,7 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
     let total_sec = (first + after_seek + rest) as f64 / per_sec.max(1) as f64;
     Ok(format!(
         "{ch} kanal, {rate} Hz, ilk10sn={first} örnek, sarma({:.0}sn)={seek:?}, sarma sonrası={after_seek}, \
-         okunan toplam ≈ {total_sec:.1} sn",
+         okunan toplam ≈ {total_sec:.1} sn\n  {fx_line}",
         target.as_secs_f64()
     ))
 }

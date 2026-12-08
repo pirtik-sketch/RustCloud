@@ -464,20 +464,66 @@ impl App {
                 });
             });
 
+            // ---- Last.fm
+            section(
+                ui,
+                f,
+                "Last.fm",
+                &[(t!("Last.fm'e işle", "Scrobble to Last.fm"), "scrobble"), (t!("API anahtarı", "API key"), "")],
+                |ui| {
+                    if !self.settings.lastfm_session.is_empty() {
+                        let user = self.settings.lastfm_user.clone();
+                        row(ui, f, &tf!("Bağlı: {}", "Connected: {}", user), t!("Yarısı ya da 4 dakikası dinlenen parçalar profiline işlenir.", "Tracks you play past half (or 4 minutes) are scrobbled."), |ui| {
+                            if widgets::pill(ui, t!("Bağlantıyı kes", "Disconnect"), false).clicked() {
+                                self.lastfm_disconnect();
+                            }
+                            if widgets::pill(ui, t!("Profili aç", "Open profile"), false).clicked() {
+                                self.ctx.open_url(egui::OpenUrl::new_tab(format!("https://www.last.fm/user/{user}")));
+                            }
+                            changed |= toggle(ui, &mut self.settings.lastfm_on).changed();
+                        });
+                    } else {
+                        row(ui, f, t!("API anahtarı", "API key"), t!("last.fm/api/account/create sayfasından ücretsiz bir API hesabı aç, iki anahtarı buraya yapıştır. Anahtarlar yalnızca bu bilgisayarda saklanır.", "Create a free API account at last.fm/api/account/create and paste both keys here. They're stored only on this computer."), |ui| {
+                            if widgets::pill(ui, t!("Anahtar al", "Get keys"), false).clicked() {
+                                self.ctx.open_url(egui::OpenUrl::new_tab("https://www.last.fm/api/account/create"));
+                            }
+                            ui.add(egui::TextEdit::singleline(&mut self.settings.lastfm_secret).password(true).hint_text(t!("Gizli anahtar", "Shared secret")).desired_width(150.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.settings.lastfm_key).hint_text(t!("API anahtarı", "API key")).desired_width(150.0));
+                        });
+                        row(ui, f, t!("Last.fm'e işle", "Scrobble to Last.fm"), t!("Bağlan'a bas, tarayıcıda izin ver, sonra Onayladım'a bas.", "Press Connect, allow it in the browser, then press I've allowed it."), |ui| {
+                            if self.lastfm_busy {
+                                ui.spinner();
+                            } else if self.lastfm_token.is_some() {
+                                if widgets::pill(ui, t!("Onayladım", "I've allowed it"), true).clicked() {
+                                    self.lastfm_finish();
+                                }
+                            } else if widgets::pill(ui, t!("Bağlan", "Connect"), true).clicked() {
+                                self.lastfm_connect();
+                            }
+                        });
+                    }
+                },
+            );
+
             // ---- Güncellemeler
             section(ui, f, t!("Güncellemeler", "Updates"), &[(t!("Otomatik güncelleme denetimi", "Automatic update checks"), "")], |ui| {
                 row(ui, f, t!("Otomatik güncelleme denetimi", "Automatic update checks"), t!("Açılışta yeni sürüm var mı bak.", "Look for a new version at startup."), |ui| {
                     changed |= toggle(ui, &mut self.settings.auto_update).changed();
                 });
                 let status = match &self.update {
-                    Some((tag, _)) => tf!("{} sürümü mevcut", "{} is available", tag),
+                    Some(_) => self.update_label().unwrap_or_default(),
                     None if self.update_checking => t!("Denetleniyor…", "Checking…").to_owned(),
                     None => tf!("RustCloud {}", "RustCloud {}", env!("APP_VERSION")),
                 };
                 row(ui, f, t!("Güncellemeleri denetle", "Check for updates"), &status, |ui| {
-                    if let Some((_, url)) = self.update.clone() {
-                        if widgets::pill(ui, t!("İndir", "Download"), true).clicked() {
-                            self.ctx.open_url(egui::OpenUrl::new_tab(url));
+                    if self.update.is_some() {
+                        let label = if self.update_ready.is_some() {
+                            t!("Yeniden başlat", "Restart")
+                        } else {
+                            t!("Güncelle", "Update")
+                        };
+                        if self.update_progress.is_none() && widgets::pill(ui, label, true).clicked() {
+                            self.start_update();
                         }
                     }
                     if widgets::pill(ui, t!("Şimdi denetle", "Check now"), false).clicked() {
