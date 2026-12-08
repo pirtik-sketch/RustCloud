@@ -2,57 +2,58 @@
 
 <h1 align="center">dalga</h1>
 
-<p align="center">Hafif, native bir SoundCloud istemcisi. Rust ile yazıldı; Electron, Chromium ya da webview yok.</p>
+<p align="center">A lightweight, native SoundCloud client written in Rust — no Electron, no Chromium, no webview.</p>
 
-> SoundCloud ile bağlantılı ya da onlar tarafından onaylanmış değildir. Resmi olmayan bir istemcidir.
+> Not affiliated with or endorsed by SoundCloud. This is an unofficial client.
 
-## İndir
+## Download
 
-[**Releases**](https://github.com/pirtik-sketch/Dalga/releases/latest) sayfasından:
+Grab the latest build from [**Releases**](https://github.com/pirtik-sketch/Dalga/releases/latest):
 
-- **Windows:** `dalga-windows-x64.exe` dosyasını indir ve çalıştır. Kurulum yok, tek dosya.
-- **Linux:** `dalga-linux-x64` dosyasını indir, `chmod +x dalga-linux-x64` ile çalıştırılabilir yap ve aç.
+- **Windows:** download `dalga-windows-x64.exe` and run it. No installer, single file.
+- **Linux:** download `dalga-linux-x64`, make it executable with `chmod +x dalga-linux-x64`, then run it.
 
-Windows SmartScreen uyarı verebilir, çünkü exe imzalı değil. **Ek bilgi → Yine de çalıştır** ile açılır.
+Windows SmartScreen may show a warning because the executable is unsigned. Click **More info → Run anyway**.
 
-## Özellikler
+## Features
 
-- Parça arama; parça, playlist, profil ya da `on.soundcloud.com` linki yapıştırma
-- Kapak renginden gradyanlı parça başlığı ve tıklayınca sarılan dalga formu
-- Önceki/sonraki, karıştır, tekrar, ses ayarı. Kısayollar: Space ve ←/→
-- Hesapla giriş: akış, beğeniler, playlist'ler, takip edilenler, takipçiler
-- Beğen / beğeniyi kaldır, playlist'e ekle, yeni playlist oluştur
-- Düşük kaynak: arayüz sadece bir şey değişince çizilir, kapaklar küçük boyutta ve sınırlı sayıda tutulur
+- Search tracks, or paste a track, playlist, profile or `on.soundcloud.com` link
+- Track header with a gradient taken from the artwork, and a waveform you can click to seek
+- Previous/next, shuffle, repeat, volume. Shortcuts: Space and ←/→
+- Sign in to see your feed, likes, playlists, followings and followers
+- Like / unlike, add to playlist, create a new playlist
+- Low resource usage: the UI only redraws when something changes, artwork is fetched small and the cache is capped
 
-## Hesapla giriş
+## Signing in
 
-Uygulama SoundCloud şifreni istemez. Tarayıcıdaki oturumunu kullanır:
+The app never asks for your SoundCloud password. It reuses the session from your browser:
 
-1. Tarayıcıda soundcloud.com'a giriş yap.
-2. **F12** → **Network** (Ağ) sekmesi → filtreye `api-v2` yaz → **F5** ile sayfayı yenile.
-3. Listeden bir satıra tıkla → **Headers** → **Request Headers** → `authorization` değerini kopyala (`OAuth 2-...`).
-4. Uygulamada sol paneldeki **Giriş yap**'a bas ve kopyaladığını yapıştır.
+1. Sign in to soundcloud.com in your browser.
+2. Press **F12** → open the **Network** tab → type `api-v2` in the filter → reload the page with **F5**.
+3. Click any request → **Headers** → **Request Headers** → copy the `authorization` value (`OAuth 2-...`).
+4. In the app, click **Giriş yap** (Sign in) in the left panel and paste it.
 
-Anahtar yalnızca senin bilgisayarında saklanır (Windows: `%APPDATA%\dalga\session.json`, Linux: `~/.config/dalga/session.json`). **Çıkış yap** dosyayı siler. Bu anahtar hesabına tam erişim verir; kimseyle paylaşma.
+The token is stored only on your computer (Windows: `%APPDATA%\dalga\session.json`, Linux: `~/.config/dalga/session.json`). Signing out deletes the file. The token grants full access to your account — don't share it with anyone.
 
-## Sınırlar
+## Limitations
 
-- SoundCloud bazı parçaları yalnızca DRM ile şifrelenmiş olarak veriyor. Bu parçalar listede soluk görünür ve "DRM · çalınamaz" olarak işaretlenir.
-- Parçalar çalmadan önce belleğe indirilir. Saatlerce süren mix'ler yüzlerce MB RAM kullanabilir.
-- Uygulama SoundCloud'un resmi olmayan web API'sini kullanır. SoundCloud bu API'yi değiştirirse bazı özellikler bozulabilir.
-- Varsayılan fontta Japonca/Korece/Çince karakterler görünmez.
+- SoundCloud serves some tracks only as DRM-encrypted streams. These show up dimmed and marked "DRM · çalınamaz" (not playable).
+- Tracks are downloaded into memory before playback, so multi-hour mixes can use hundreds of MB of RAM.
+- The app uses SoundCloud's unofficial web API; if SoundCloud changes it, some features may break.
+- The default font does not include Japanese/Korean/Chinese characters.
+- The interface is currently in Turkish.
 
-## Kaynaktan derleme
+## Building from source
 
 ```
-# Windows (MSVC) ya da Linux
+# Windows (MSVC) or Linux
 cargo build --release
 ```
 
-Linux'ta gerekenler: `sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev`
+Linux dependencies: `sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev`
 
-Teşhis: `dalga --probe "arama"` arama, indirme, çözme ve sarma adımlarını dener, sonucu terminale yazar.
+Diagnostics: `dalga --probe "query"` runs search, download, decode and seek, and prints the result to the terminal.
 
-## Lisans
+## License
 
 [MIT](LICENSE)

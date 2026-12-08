@@ -2,7 +2,7 @@
 name = "dalga"
 version = "0.1.0"
 edition = "2021"
-description = "Hafif, native SoundCloud istemcisi (webview yok)"
+description = "Lightweight native SoundCloud client (no webview)"
 license = "MIT"
 repository = "https://github.com/pirtik-sketch/Dalga"
 
