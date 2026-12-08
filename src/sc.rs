@@ -1,7 +1,8 @@
 //! Rust, sc.rs, SoundCloud api-v2 istemcisi (web player'ın API'si) — ureq + std thread, tokio yok
 
 use crate::util::{
-    downsample_max, find_client_id, join_url, master_variant, parse_media_playlist, script_urls, stream_score,
+    downsample_max, find_client_id, fmt_count, join_url, master_variant, parse_media_playlist, script_urls,
+    stream_score, strip_query_param,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -184,11 +185,124 @@ fn tracks_from(values: Vec<Value>) -> Vec<Track> {
 struct Page {
     #[serde(default)]
     collection: Vec<Value>,
+    next_href: Option<String>,
+}
+
+/// Giriş yapan kullanıcı (/me)
+#[derive(Debug, Clone, Deserialize)]
+pub struct Me {
+    pub id: u64,
+    #[serde(default)]
+    pub username: String,
+    pub avatar_url: Option<String>,
+    pub followers_count: Option<u64>,
+    pub followings_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EntryKind {
+    Playlist(u64),
+    User(u64),
+}
+
+/// Playlist ya da kişi satırı
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub kind: EntryKind,
+    pub title: String,
+    pub subtitle: String,
+    pub art_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Library {
+    Feed,
+    Likes,
+    Playlists,
+    Followings,
+    Followers,
+}
+
+impl Library {
+    pub fn title(self) -> &'static str {
+        match self {
+            Library::Feed => "Akış",
+            Library::Likes => "Beğeniler",
+            Library::Playlists => "Playlist'ler",
+            Library::Followings => "Takip edilenler",
+            Library::Followers => "Takipçiler",
+        }
+    }
+    fn is_tracks(self) -> bool {
+        matches!(self, Library::Feed | Library::Likes)
+    }
+}
+
+pub enum LibPage {
+    Tracks(Vec<Track>, Option<String>),
+    Entries(Vec<Entry>, Option<String>),
+}
+
+/// Koleksiyon öğesinden parça: ya doğrudan track ya da {track: {...}} sarmalı (beğeni/akış).
+fn track_of(mut v: Value) -> Option<Track> {
+    if v.get("kind").and_then(Value::as_str) == Some("track") {
+        return serde_json::from_value(v).ok();
+    }
+    let inner = v.get_mut("track")?.take();
+    if inner.is_object() {
+        serde_json::from_value(inner).ok()
+    } else {
+        None
+    }
+}
+
+/// Koleksiyon öğesinden playlist/kişi: doğrudan ya da {playlist: {...}} sarmalı (kitaplık).
+fn entry_of(mut v: Value) -> Option<Entry> {
+    if let Some(inner) = v.get_mut("playlist").map(Value::take) {
+        if inner.is_object() {
+            return entry_of(inner);
+        }
+    }
+    let kind = v.get("kind")?.as_str()?.to_owned();
+    let id = v.get("id")?.as_u64()?;
+    let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let user_s = |k: &str| {
+        v.get("user")
+            .and_then(|u| u.get(k))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let small = |u: String| u.replacen("-large.", "-t67x67.", 1);
+    match kind.as_str() {
+        "user" => Some(Entry {
+            kind: EntryKind::User(id),
+            title: s("username").unwrap_or_default(),
+            subtitle: format!(
+                "{} takipçi · {} parça",
+                fmt_count(n("followers_count")),
+                n("track_count")
+            ),
+            art_url: s("avatar_url").map(small),
+        }),
+        "playlist" => Some(Entry {
+            kind: EntryKind::Playlist(id),
+            title: s("title").unwrap_or_default(),
+            subtitle: format!(
+                "{} · {} parça",
+                user_s("username").unwrap_or_default(),
+                n("track_count")
+            ),
+            art_url: s("artwork_url").or_else(|| user_s("avatar_url")).map(small),
+        }),
+        _ => None,
+    }
 }
 
 pub struct Sc {
     agent: ureq::Agent,
     client_id: Mutex<Option<String>>,
+    token: Mutex<Option<String>>,
 }
 
 impl Sc {
@@ -201,7 +315,12 @@ impl Sc {
         Self {
             agent,
             client_id: Mutex::new(None),
+            token: Mutex::new(None),
         }
+    }
+
+    pub fn set_token(&self, token: Option<String>) {
+        *self.token.lock().unwrap() = token;
     }
 
     fn client_id(&self) -> Res<String> {
@@ -259,6 +378,9 @@ impl Sc {
                 .set("Accept", "application/json")
                 .set("Origin", "https://soundcloud.com")
                 .set("Referer", WEB_URL);
+            if let Some(token) = self.token.lock().unwrap().as_deref() {
+                req = req.set("Authorization", &format!("OAuth {token}"));
+            }
             for (k, v) in params {
                 req = req.query(k, v);
             }
@@ -306,11 +428,7 @@ impl Sc {
                 let t: Track = serde_json::from_value(v).map_err(es)?;
                 Ok((t.title().to_owned(), vec![t]))
             }
-            "playlist" | "system-playlist" => {
-                let title = v["title"].as_str().unwrap_or("Playlist").to_owned();
-                let raw = v["tracks"].as_array().cloned().unwrap_or_default();
-                Ok((title, self.fill_stubs(tracks_from(raw))?))
-            }
+            "playlist" | "system-playlist" => self.playlist_from(&v),
             "user" => {
                 let id = v["id"].as_u64().ok_or("kullanıcı id'si yok")?;
                 let name = v["username"].as_str().unwrap_or("Profil").to_owned();
@@ -318,6 +436,105 @@ impl Sc {
                 Ok((format!("{name} — parçalar"), tracks_from(page.collection)))
             }
             other => Err(format!("bu link türü desteklenmiyor: {other}")),
+        }
+    }
+
+    fn playlist_from(&self, v: &Value) -> Res<(String, Vec<Track>)> {
+        let title = v["title"].as_str().unwrap_or("Playlist").to_owned();
+        let raw = v["tracks"].as_array().cloned().unwrap_or_default();
+        Ok((title, self.fill_stubs(tracks_from(raw))?))
+    }
+
+    pub fn me(&self) -> Res<Me> {
+        self.api(&format!("{API_URL}/me"), &[])
+    }
+
+    fn page(&self, url: &str, first: bool) -> Res<Page> {
+        if first {
+            self.api(url, &[("limit", "50"), ("linked_partitioning", "1")])
+        } else {
+            // next_href zaten offset/limit taşır; eski client_id'yi çıkar, api() yenisini ekler
+            self.api(&strip_query_param(url, "client_id"), &[])
+        }
+    }
+
+    fn track_page(&self, url: &str, first: bool) -> Res<LibPage> {
+        let p = self.page(url, first)?;
+        Ok(LibPage::Tracks(
+            p.collection.into_iter().filter_map(track_of).collect(),
+            p.next_href,
+        ))
+    }
+
+    fn entry_page(&self, url: &str, first: bool) -> Res<LibPage> {
+        let p = self.page(url, first)?;
+        Ok(LibPage::Entries(
+            p.collection.into_iter().filter_map(entry_of).collect(),
+            p.next_href,
+        ))
+    }
+
+    /// İlk deneme hata verir ya da boş dönerse yedek uç noktayı dener.
+    fn with_fallback(first: Res<LibPage>, fallback: impl FnOnce() -> Res<LibPage>) -> Res<LibPage> {
+        let empty = match &first {
+            Ok(LibPage::Tracks(v, None)) => v.is_empty(),
+            Ok(LibPage::Entries(v, None)) => v.is_empty(),
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        if empty {
+            fallback().or(first)
+        } else {
+            first
+        }
+    }
+
+    /// Kitaplık bölümünün ilk sayfası (giriş gerekli).
+    pub fn library(&self, lib: Library, me: u64) -> Res<LibPage> {
+        let u = |path: String| format!("{API_URL}{path}");
+        match lib {
+            Library::Feed => self.track_page(&u("/stream".into()), true),
+            Library::Likes => Self::with_fallback(
+                self.track_page(&u(format!("/users/{me}/track_likes")), true),
+                || self.track_page(&u(format!("/users/{me}/likes")), true),
+            ),
+            Library::Playlists => {
+                Self::with_fallback(self.entry_page(&u("/me/library/all".into()), true), || {
+                    self.entry_page(&u(format!("/users/{me}/playlists")), true)
+                })
+            }
+            Library::Followings => self.entry_page(&u(format!("/users/{me}/followings")), true),
+            Library::Followers => self.entry_page(&u(format!("/users/{me}/followers")), true),
+        }
+    }
+
+    pub fn library_next(&self, lib: Library, next_href: &str) -> Res<LibPage> {
+        if lib.is_tracks() {
+            self.track_page(next_href, false)
+        } else {
+            self.entry_page(next_href, false)
+        }
+    }
+
+    /// Playlist ya da kişi satırına tıklanınca parçaları.
+    pub fn open_entry(&self, kind: EntryKind) -> Res<(Vec<Track>, Option<String>)> {
+        match kind {
+            EntryKind::Playlist(id) => {
+                let v: Value = self.api(&format!("{API_URL}/playlists/{id}"), &[])?;
+                Ok((self.playlist_from(&v)?.1, None))
+            }
+            EntryKind::User(id) => match self.track_page(&format!("{API_URL}/users/{id}/tracks"), true)? {
+                LibPage::Tracks(t, next) => Ok((t, next)),
+                LibPage::Entries(..) => Ok((Vec::new(), None)),
+            },
+        }
+    }
+
+    /// next_href ile parça sayfası (kişi parçaları, akış, beğeniler).
+    pub fn tracks_next(&self, next_href: &str) -> Res<(Vec<Track>, Option<String>)> {
+        match self.track_page(next_href, false)? {
+            LibPage::Tracks(t, next) => Ok((t, next)),
+            LibPage::Entries(..) => Ok((Vec::new(), None)),
         }
     }
 

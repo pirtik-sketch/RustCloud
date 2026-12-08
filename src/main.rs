@@ -7,6 +7,7 @@ mod icons;
 mod player;
 mod probe;
 mod sc;
+mod session;
 mod util;
 
 use eframe::egui;

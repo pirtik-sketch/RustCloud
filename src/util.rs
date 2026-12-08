@@ -163,6 +163,38 @@ pub fn fmt_count(n: u64) -> String {
     }
 }
 
+/// Kullanıcının yapıştırdığı oturum anahtarını temizler.
+/// Kabul eder: `2-123456-...`, `OAuth 2-...`, `oauth_token=2-...; diğer=...`, tırnaklı hali.
+pub fn normalize_token(input: &str) -> Option<String> {
+    let mut t = input.trim();
+    if let Some(i) = t.find("oauth_token=") {
+        t = &t[i + "oauth_token=".len()..];
+    }
+    t = t.split(';').next().unwrap_or(t).trim();
+    t = t.strip_prefix("OAuth ").unwrap_or(t).trim();
+    t = t.trim_matches(|c| c == '"' || c == '\'' || c == ' ');
+    let ok = t.len() >= 10
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    ok.then(|| t.to_owned())
+}
+
+/// URL'den bir sorgu parametresini çıkarır (next_href içindeki eski client_id için).
+pub fn strip_query_param(url: &str, key: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_owned();
+    };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|kv| !kv.is_empty() && kv.split('=').next() != Some(key))
+        .collect();
+    if kept.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +297,32 @@ mod tests {
         assert_eq!(fmt_count(999), "999");
         assert_eq!(fmt_count(1_250), "1.2K");
         assert_eq!(fmt_count(3_400_000), "3.4M");
+    }
+
+    #[test]
+    fn token_forms() {
+        let t = "2-123456-987654321-AbCdEfGhIjKlMn";
+        assert_eq!(normalize_token(t).as_deref(), Some(t));
+        assert_eq!(normalize_token(&format!("  OAuth {t} ")).as_deref(), Some(t));
+        assert_eq!(
+            normalize_token(&format!("a=1; oauth_token={t}; sc_anonymous_id=x")).as_deref(),
+            Some(t)
+        );
+        assert_eq!(normalize_token(&format!("\"{t}\"")).as_deref(), Some(t));
+        assert_eq!(normalize_token("kısa"), None);
+        assert_eq!(normalize_token("bir şey yanlış <script>"), None);
+    }
+
+    #[test]
+    fn strip_param() {
+        assert_eq!(
+            strip_query_param("https://a/b?offset=x&client_id=abc&limit=50", "client_id"),
+            "https://a/b?offset=x&limit=50"
+        );
+        assert_eq!(
+            strip_query_param("https://a/b?client_id=abc", "client_id"),
+            "https://a/b"
+        );
+        assert_eq!(strip_query_param("https://a/b", "client_id"), "https://a/b");
     }
 }

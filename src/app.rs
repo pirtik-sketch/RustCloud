@@ -2,8 +2,9 @@
 
 use crate::icons::{self, Icon};
 use crate::player::{Player, Status};
-use crate::sc::{Res, Sc, Track, PAGE};
-use crate::util::{fmt_count, fmt_time};
+use crate::sc::{Entry, EntryKind, LibPage, Library, Me, Res, Sc, Track, PAGE};
+use crate::session;
+use crate::util::{fmt_count, fmt_time, normalize_token};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
     TextureId,
@@ -38,12 +39,30 @@ const WAVE_BUCKETS: usize = 600;
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 const QUICK_TAGS: [&str; 6] = ["lofi", "phonk", "deep house", "techno", "türkçe rap", "ambient"];
 
+/// Listenin devamı nereden gelir
+#[derive(Clone)]
+enum More {
+    Search { q: String, offset: u32 },
+    Href(String),
+    LibHref(Library, String),
+}
+
 enum Msg {
     Tracks {
         seq: u64,
         append: bool,
         title: Option<String>,
-        res: Res<Vec<Track>>,
+        res: Res<(Vec<Track>, Option<More>)>,
+    },
+    Entries {
+        seq: u64,
+        append: bool,
+        title: Option<String>,
+        res: Res<(Vec<Entry>, Option<More>)>,
+    },
+    Me {
+        from_disk: bool,
+        res: Res<(String, Me)>,
     },
     Audio {
         gen: u64,
@@ -96,9 +115,18 @@ pub struct App {
     results_title: String,
     search_seq: u64,
     searching: bool,
-    more_query: Option<String>,
-    next_offset: u32,
-    has_more: bool,
+    more: Option<More>,
+    /// true: liste playlist/kişi satırları gösteriyor
+    showing_entries: bool,
+    entries: Vec<Entry>,
+    /// playlist/kişiye girince geri dönülecek liste
+    back: Option<(String, Vec<Entry>, Option<More>)>,
+    nav: Option<Library>,
+
+    me: Option<Me>,
+    login_open: bool,
+    login_input: String,
+    login_busy: bool,
 
     queue: Vec<Track>,
     cur: Option<usize>,
@@ -135,9 +163,12 @@ impl App {
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0x9E37_79B9)
             | 1;
-        Self {
+        let sc = Arc::new(Sc::new());
+        let stored = session::load();
+        let login_busy = stored.is_some();
+        let mut app = Self {
             ctx,
-            sc: Arc::new(Sc::new()),
+            sc,
             player,
             pstat: Status::default(),
             tx,
@@ -147,9 +178,15 @@ impl App {
             results_title: String::new(),
             search_seq: 0,
             searching: false,
-            more_query: None,
-            next_offset: 0,
-            has_more: false,
+            more: None,
+            showing_entries: false,
+            entries: Vec::new(),
+            back: None,
+            nav: None,
+            me: None,
+            login_open: false,
+            login_input: String::new(),
+            login_busy,
             queue: Vec::new(),
             cur: None,
             gen: 0,
@@ -167,7 +204,11 @@ impl App {
             notice: None,
             rng,
             frame: 0,
+        };
+        if let Some(token) = stored {
+            app.verify_token(token, true);
         }
+        app
     }
 
     // ---------- durum ----------
@@ -220,18 +261,15 @@ impl App {
         if q.is_empty() {
             return;
         }
-        self.search_seq += 1;
-        self.searching = true;
-        self.has_more = false;
-        let (seq, sc) = (self.search_seq, self.sc.clone());
+        let seq = self.begin_list(None);
+        let sc = self.sc.clone();
         if q.contains("soundcloud.com/") {
-            self.more_query = None;
             self.spawn(move || match sc.resolve(&q) {
                 Ok((title, list)) => Msg::Tracks {
                     seq,
                     append: false,
                     title: Some(title),
-                    res: Ok(list),
+                    res: Ok((list, None)),
                 },
                 Err(e) => Msg::Tracks {
                     seq,
@@ -241,32 +279,129 @@ impl App {
                 },
             });
         } else {
-            self.more_query = Some(q.clone());
-            self.next_offset = PAGE;
             let title = format!("“{q}” için sonuçlar");
-            self.spawn(move || Msg::Tracks {
-                seq,
-                append: false,
-                title: Some(title),
-                res: sc.search(&q, 0),
-            });
+            self.spawn(move || search_msg(&sc, seq, false, Some(title), q, 0));
         }
     }
 
+    /// Yeni liste isteği: eski yanıtları geçersiz kılar, sekmeyi işaretler.
+    fn begin_list(&mut self, nav: Option<Library>) -> u64 {
+        self.search_seq += 1;
+        self.searching = true;
+        self.more = None;
+        self.back = None;
+        self.nav = nav;
+        self.search_seq
+    }
+
     fn load_more(&mut self) {
-        if self.searching || !self.has_more {
+        if self.searching {
             return;
         }
-        let Some(q) = self.more_query.clone() else { return };
-        let (seq, offset, sc) = (self.search_seq, self.next_offset, self.sc.clone());
-        self.next_offset += PAGE;
+        let Some(more) = self.more.take() else { return };
+        let (seq, sc) = (self.search_seq, self.sc.clone());
         self.searching = true;
+        match more {
+            More::Search { q, offset } => self.spawn(move || search_msg(&sc, seq, true, None, q, offset)),
+            More::Href(href) => self.spawn(move || Msg::Tracks {
+                seq,
+                append: true,
+                title: None,
+                res: sc.tracks_next(&href).map(|(t, n)| (t, n.map(More::Href))),
+            }),
+            More::LibHref(lib, href) => {
+                self.spawn(move || lib_msg(seq, true, None, lib, sc.library_next(lib, &href)))
+            }
+        }
+    }
+
+    // ---------- hesap ----------
+
+    fn verify_token(&mut self, token: String, from_disk: bool) {
+        self.login_busy = true;
+        self.sc.set_token(Some(token.clone()));
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::Me {
+            from_disk,
+            res: sc.me().map(|me| (token, me)),
+        });
+    }
+
+    fn submit_login(&mut self) {
+        match normalize_token(&self.login_input) {
+            Some(token) => self.verify_token(token, false),
+            None => self.notify(
+                "Bu bir oturum anahtarına benzemiyor (2- ile başlayan değer)",
+                true,
+            ),
+        }
+    }
+
+    fn logout(&mut self) {
+        self.sc.set_token(None);
+        session::clear();
+        self.me = None;
+        if self.nav.is_some() || self.back.is_some() {
+            self.search_seq += 1;
+            self.searching = false;
+            self.results.clear();
+            self.entries.clear();
+            self.showing_entries = false;
+            self.more = None;
+            self.back = None;
+            self.nav = None;
+        }
+        self.notify("Çıkış yapıldı", false);
+    }
+
+    fn open_library(&mut self, lib: Library) {
+        let Some(me_id) = self.me.as_ref().map(|m| m.id) else {
+            return;
+        };
+        let seq = self.begin_list(Some(lib));
+        let sc = self.sc.clone();
+        self.spawn(move || {
+            lib_msg(
+                seq,
+                false,
+                Some(lib.title().to_owned()),
+                lib,
+                sc.library(lib, me_id),
+            )
+        });
+    }
+
+    fn open_entry(&mut self, i: usize) {
+        let Some(entry) = self.entries.get(i).cloned() else {
+            return;
+        };
+        let back = (
+            self.results_title.clone(),
+            self.entries.clone(),
+            self.more.clone(),
+        );
+        let nav = self.nav;
+        let seq = self.begin_list(nav);
+        self.back = Some(back);
+        let sc = self.sc.clone();
         self.spawn(move || Msg::Tracks {
             seq,
-            append: true,
-            title: None,
-            res: sc.search(&q, offset),
+            append: false,
+            title: Some(entry.title.clone()),
+            res: sc.open_entry(entry.kind).map(|(t, n)| (t, n.map(More::Href))),
         });
+    }
+
+    fn go_back(&mut self) {
+        let Some((title, entries, more)) = self.back.take() else {
+            return;
+        };
+        self.search_seq += 1;
+        self.searching = false;
+        self.results_title = title;
+        self.entries = entries;
+        self.more = more;
+        self.showing_entries = true;
     }
 
     // ---------- çalma ----------
@@ -408,23 +543,86 @@ impl App {
                     }
                     self.searching = false;
                     match res {
-                        Ok(list) => {
-                            self.has_more = self.more_query.is_some() && !list.is_empty();
+                        Ok((list, more)) => {
+                            self.more = more;
+                            self.showing_entries = false;
                             if append {
                                 self.results.extend(list);
                             } else {
                                 self.results = list;
                                 if self.results.is_empty() {
-                                    self.notify("Sonuç bulunamadı", false);
+                                    self.notify("Burada parça yok", false);
                                 }
                             }
                             if let Some(t) = title {
                                 self.results_title = t;
                             }
                         }
+                        Err(e) => self.list_error(e),
+                    }
+                }
+                Msg::Entries {
+                    seq,
+                    append,
+                    title,
+                    res,
+                } => {
+                    if seq != self.search_seq {
+                        continue;
+                    }
+                    self.searching = false;
+                    match res {
+                        Ok((list, more)) => {
+                            self.more = more;
+                            self.showing_entries = true;
+                            if append {
+                                self.entries.extend(list);
+                            } else {
+                                self.entries = list;
+                                if self.entries.is_empty() {
+                                    self.notify("Burada bir şey yok", false);
+                                }
+                            }
+                            if let Some(t) = title {
+                                self.results_title = t;
+                            }
+                        }
+                        Err(e) => self.list_error(e),
+                    }
+                }
+                Msg::Me { from_disk, res } => {
+                    self.login_busy = false;
+                    match res {
+                        Ok((token, me)) => {
+                            if !from_disk {
+                                if let Err(e) = session::save(&token) {
+                                    self.notify(format!("Giriş yapıldı ama kaydedilemedi: {e}"), true);
+                                }
+                            }
+                            self.login_open = false;
+                            self.login_input.clear();
+                            if !from_disk {
+                                self.notify(format!("Hoş geldin, {}", me.username), false);
+                            }
+                            self.me = Some(me);
+                            if !from_disk {
+                                self.open_library(Library::Likes);
+                            }
+                        }
                         Err(e) => {
-                            self.has_more = false;
-                            self.notify(e, true);
+                            self.sc.set_token(None);
+                            let rejected = e.contains("HTTP 401") || e.contains("HTTP 403");
+                            if from_disk && rejected {
+                                session::clear();
+                                self.notify("Oturumun süresi dolmuş, tekrar giriş yap", true);
+                            } else if rejected {
+                                self.notify(
+                                    "Anahtar kabul edilmedi, doğru değeri kopyaladığından emin ol",
+                                    true,
+                                );
+                            } else {
+                                self.notify(format!("Hesap doğrulanamadı: {e}"), true);
+                            }
                         }
                     }
                 }
@@ -927,6 +1125,20 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::none().fill(BG).inner_margin(Margin::symmetric(20.0, 12.0)))
             .show(ctx, |ui| {
+                if self.back.is_some() {
+                    let label = format!("← {}", self.back.as_ref().map(|b| b.0.as_str()).unwrap_or(""));
+                    if ui
+                        .add(egui::Label::new(RichText::new(label).color(MUTED)).sense(Sense::click()))
+                        .clicked()
+                    {
+                        self.go_back();
+                    }
+                    ui.add_space(4.0);
+                }
+                if self.showing_entries {
+                    self.entry_list(ui);
+                    return;
+                }
                 if self.results.is_empty() {
                     self.empty_state(ui);
                     return;
@@ -967,11 +1179,247 @@ impl App {
             });
     }
 
+    fn entry_list(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.results_title).size(16.0).strong().color(TEXT));
+            ui.label(
+                RichText::new(format!("{} öğe", self.entries.len()))
+                    .size(12.0)
+                    .color(MUTED),
+            );
+            if self.searching {
+                ui.spinner();
+            }
+        });
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let total = self.entries.len();
+        let mut clicked = None;
+        let mut near_end = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show_rows(ui, ROW_H, total, |ui, range| {
+                near_end = range.end + 6 >= total;
+                for i in range {
+                    if self.entry_row(ui, i) {
+                        clicked = Some(i);
+                    }
+                }
+            });
+        if let Some(i) = clicked {
+            self.open_entry(i);
+        }
+        if near_end {
+            self.load_more();
+        }
+    }
+
+    fn entry_row(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
+        let (kind, title, subtitle, art_url) = {
+            let e = &self.entries[i];
+            (e.kind, e.title.clone(), e.subtitle.clone(), e.art_url.clone())
+        };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let tex = art_url.as_deref().and_then(|u| self.art_tex(u));
+        let p = ui.painter().clone();
+        if resp.hovered() {
+            p.rect_filled(rect.shrink2(vec2(0.0, 2.0)), 4.0, ROW_HOVER);
+        }
+        let cy = rect.center().y;
+        let x = rect.left() + 12.0;
+        let seed = match kind {
+            EntryKind::Playlist(id) | EntryKind::User(id) => id,
+        };
+        draw_art(
+            &p,
+            Rect::from_min_size(pos2(x, cy - ROW_ART / 2.0), vec2(ROW_ART, ROW_ART)),
+            tex,
+            seed,
+        );
+        let tx = x + ROW_ART + 14.0;
+        let w = (rect.right() - 20.0 - tx).max(40.0);
+        p.galley(pos2(tx, cy - 17.0), one_line(ui, &title, 14.0, TEXT, w), TEXT);
+        p.galley(pos2(tx, cy + 3.0), one_line(ui, &subtitle, 12.0, MUTED, w), MUTED);
+        resp.clicked()
+    }
+
+    fn sidebar(&mut self, ctx: &egui::Context) {
+        let avatar = self
+            .me
+            .as_ref()
+            .and_then(|m| m.avatar_url.clone())
+            .map(|u| u.replacen("-large.", "-t67x67.", 1));
+        let avatar_tex = avatar.as_deref().and_then(|u| self.art_tex(u));
+        egui::SidePanel::left("library")
+            .exact_width(210.0)
+            .resizable(false)
+            .frame(Frame::none().fill(PANEL).inner_margin(Margin::same(14.0)))
+            .show(ctx, |ui| {
+                let Some(me) = self.me.clone() else {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Kitaplık").size(16.0).strong().color(TEXT));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Beğenilerini, playlist'lerini ve takip ettiklerini görmek için giriş yap.",
+                        )
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                    ui.add_space(12.0);
+                    if self.login_busy {
+                        ui.spinner();
+                    } else {
+                        let btn =
+                            egui::Button::new(RichText::new("Giriş yap").color(Color32::WHITE).strong())
+                                .fill(ORANGE)
+                                .rounding(4.0)
+                                .min_size(vec2(ui.available_width(), 30.0));
+                        if ui.add(btn).clicked() {
+                            self.login_open = true;
+                        }
+                    }
+                    return;
+                };
+
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                    draw_art(ui.painter(), r, avatar_tex, me.id);
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(RichText::new(&me.username).strong().color(TEXT)).truncate());
+                        ui.label(
+                            RichText::new(format!(
+                                "{} takipçi · {} takip",
+                                fmt_count(me.followers_count.unwrap_or(0)),
+                                fmt_count(me.followings_count.unwrap_or(0))
+                            ))
+                            .size(11.0)
+                            .color(MUTED),
+                        );
+                    });
+                });
+                ui.add_space(14.0);
+                for lib in [
+                    Library::Feed,
+                    Library::Likes,
+                    Library::Playlists,
+                    Library::Followings,
+                    Library::Followers,
+                ] {
+                    let selected = self.nav == Some(lib);
+                    let text =
+                        RichText::new(lib.title())
+                            .size(14.0)
+                            .color(if selected { ORANGE } else { TEXT });
+                    let btn = egui::Button::new(text)
+                        .fill(if selected {
+                            Color32::from_gray(40)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .rounding(4.0)
+                        .min_size(vec2(ui.available_width(), 30.0));
+                    if ui.add(btn).clicked() {
+                        self.open_library(lib);
+                    }
+                }
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    if ui
+                        .add(egui::Label::new(RichText::new("Çıkış yap").color(MUTED)).sense(Sense::click()))
+                        .clicked()
+                    {
+                        self.logout();
+                    }
+                });
+            });
+    }
+
+    fn login_window(&mut self, ctx: &egui::Context) {
+        if !self.login_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("SoundCloud hesabına giriş")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(460.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Tarayıcındaki oturumu kullanarak giriş yaparsın:").color(TEXT));
+                ui.add_space(6.0);
+                for step in [
+                    "1. Tarayıcıda soundcloud.com'a giriş yap.",
+                    "2. F12'ye bas. Chrome/Edge: Application (Uygulama), Firefox: Storage (Depolama) sekmesi.",
+                    "3. Soldan Cookies → https://soundcloud.com seç.",
+                    "4. oauth_token satırındaki Value değerini kopyala (2- ile başlar).",
+                    "5. Aşağıya yapıştır.",
+                ] {
+                    ui.label(RichText::new(step).size(12.0).color(MUTED));
+                }
+                ui.add_space(8.0);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.login_input)
+                        .password(true)
+                        .hint_text("2-xxxxxx-xxxxxxxxx-xxxxxxxxxxxx")
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let go = ui.add_enabled(
+                        !self.login_busy,
+                        egui::Button::new(RichText::new("Giriş yap").color(Color32::WHITE).strong())
+                            .fill(ORANGE)
+                            .rounding(4.0),
+                    );
+                    if (go.clicked() || enter) && !self.login_busy {
+                        self.submit_login();
+                    }
+                    if self.login_busy {
+                        ui.spinner();
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "Anahtar sadece bu bilgisayarda saklanır. Hesabına tam erişim verir, kimseyle paylaşma. \
+                         Çıkış yapınca silinir.",
+                    )
+                    .size(11.0)
+                    .color(MUTED),
+                );
+            });
+        if !open {
+            self.login_open = false;
+        }
+    }
+
+    fn list_error(&mut self, e: String) {
+        if self.me.is_some() && (e.contains("HTTP 401") || e.contains("HTTP 403")) {
+            self.notify("Oturum geçersiz görünüyor; çıkış yapıp tekrar giriş yap", true);
+        } else {
+            self.notify(e, true);
+        }
+    }
+
     fn empty_state(&mut self, ui: &mut egui::Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(70.0);
             if self.searching {
                 ui.spinner();
+                return;
+            }
+            if let Some(lib) = self.nav {
+                ui.label(
+                    RichText::new(format!("{} boş", lib.title()))
+                        .size(20.0)
+                        .color(TEXT),
+                );
                 return;
             }
             ui.label(
@@ -1132,15 +1580,22 @@ impl eframe::App for App {
             self.notice = None;
         }
 
-        // panel sırası önemli: üst → alt → hero (üstün altına) → orta
+        // panel sırası önemli: üst → alt → sol kitaplık → hero (ortanın üstü) → orta
         self.header(ctx);
         self.player_bar(ctx);
+        self.sidebar(ctx);
         self.hero(ctx);
         self.list(ctx);
+        self.login_window(ctx);
         self.pump_art();
 
         // olay yokken yeniden çizim yok; çalarken 4 fps yeterli
-        if self.loading || self.searching || self.art_inflight > 0 || !self.art_queue.is_empty() {
+        if self.loading
+            || self.searching
+            || self.login_busy
+            || self.art_inflight > 0
+            || !self.art_queue.is_empty()
+        {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -1151,6 +1606,45 @@ impl eframe::App for App {
 }
 
 // ---------- serbest yardımcılar ----------
+
+fn search_msg(sc: &Sc, seq: u64, append: bool, title: Option<String>, q: String, offset: u32) -> Msg {
+    let res = sc.search(&q, offset).map(|list| {
+        let more = (!list.is_empty()).then(|| More::Search {
+            q: q.clone(),
+            offset: offset + PAGE,
+        });
+        (list, more)
+    });
+    Msg::Tracks {
+        seq,
+        append,
+        title,
+        res,
+    }
+}
+
+fn lib_msg(seq: u64, append: bool, title: Option<String>, lib: Library, res: Res<LibPage>) -> Msg {
+    match res {
+        Ok(LibPage::Tracks(t, next)) => Msg::Tracks {
+            seq,
+            append,
+            title,
+            res: Ok((t, next.map(More::Href))),
+        },
+        Ok(LibPage::Entries(e, next)) => Msg::Entries {
+            seq,
+            append,
+            title,
+            res: Ok((e, next.map(|h| More::LibHref(lib, h)))),
+        },
+        Err(e) => Msg::Tracks {
+            seq,
+            append,
+            title,
+            res: Err(e),
+        },
+    }
+}
 
 fn apply_style(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
