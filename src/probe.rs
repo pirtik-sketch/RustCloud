@@ -1,0 +1,90 @@
+//! Rust, probe.rs, `dalga --probe <arama>` — arama → indirme → rodio çözme → sarma testini stdout'a yazar
+
+use crate::player::panic_text;
+use crate::sc::Sc;
+use rodio::{Decoder, Source};
+use std::io::Cursor;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::time::Duration;
+
+/// Çıkış kodu: 0 = en az bir parça baştan sona sorunsuz, 1 = hiçbiri, 2 = arama başarısız.
+pub fn run(query: &str) -> i32 {
+    let sc = Sc::new();
+    let tracks = match sc.search(query, 0) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("ARAMA HATASI: {e}");
+            return 2;
+        }
+    };
+    let playable: Vec<_> = tracks.iter().filter(|t| t.is_playable()).collect();
+    let drm = tracks.iter().filter(|t| t.is_drm_only()).count();
+    println!(
+        "arama '{query}': {} parça, {} çalınabilir, {drm} DRM",
+        tracks.len(),
+        playable.len()
+    );
+
+    let mut ok = 0;
+    for t in playable.iter().take(3) {
+        let tc = t.pick_transcoding().expect("is_playable kontrol edildi");
+        println!(
+            "\n#{} '{}' — {} / {:?} / {} ms",
+            t.id,
+            t.title(),
+            tc.protocol(),
+            tc.preset,
+            t.duration_ms()
+        );
+        let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
+        let bytes = match sc.fetch_audio(t, &progress, &cancel) {
+            Ok(b) => b,
+            Err(e) => {
+                println!("  İNDİRME HATASI: {e}");
+                continue;
+            }
+        };
+        let head: Vec<String> = bytes.iter().take(12).map(|b| format!("{b:02x}")).collect();
+        println!(
+            "  indirildi: {} bayt, ilk baytlar {}",
+            bytes.len(),
+            head.join(" ")
+        );
+
+        match panic::catch_unwind(AssertUnwindSafe(|| decode_check(bytes, t.duration_ms()))) {
+            Ok(Ok(report)) => {
+                println!("  ÇÖZME OK: {report}");
+                ok += 1;
+            }
+            Ok(Err(e)) => println!("  ÇÖZME HATASI: {e}"),
+            Err(p) => println!("  ÇÖZÜCÜ PANIC: {}", panic_text(&p)),
+        }
+    }
+    if ok > 0 {
+        0
+    } else {
+        1
+    }
+}
+
+fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
+    let mut dec = Decoder::new(Cursor::new(bytes)).map_err(|e| format!("Decoder::new: {e}"))?;
+    let (ch, rate) = (dec.channels(), dec.sample_rate());
+    let per_sec = rate as usize * ch as usize;
+
+    // ilk 10 saniye
+    let first = dec.by_ref().take(per_sec * 10).count();
+    // ortaya sar, 2 saniye daha oku
+    let target = Duration::from_millis(dur_ms / 2);
+    let seek = dec.try_seek(target).map_err(|e| format!("{e:?}"));
+    let after_seek = dec.by_ref().take(per_sec * 2).count();
+    // kalanı sona kadar
+    let rest = dec.count();
+    let total_sec = (first + after_seek + rest) as f64 / per_sec.max(1) as f64;
+    Ok(format!(
+        "{ch} kanal, {rate} Hz, ilk10sn={first} örnek, sarma({:.0}sn)={seek:?}, sarma sonrası={after_seek}, \
+         okunan toplam ≈ {total_sec:.1} sn",
+        target.as_secs_f64()
+    ))
+}

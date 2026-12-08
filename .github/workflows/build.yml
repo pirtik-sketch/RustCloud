@@ -27,3 +27,8 @@ jobs:
         with:
           name: dalga-linux
           path: target/release/dalga
+      - name: probe (indir + çöz + sar)
+        continue-on-error: true
+        run: |
+          ./target/release/dalga --probe "lofi"
+          ./target/release/dalga --probe "deep house mix"

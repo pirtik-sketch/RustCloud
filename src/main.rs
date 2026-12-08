@@ -4,12 +4,23 @@
 mod app;
 mod icons;
 mod player;
+mod probe;
 mod sc;
 mod util;
 
 use eframe::egui;
+use std::io::Write;
 
 fn main() -> eframe::Result<()> {
+    install_crash_log();
+
+    // Teşhis: `dalga --probe <arama>` → indir, çöz, sar; sonucu stdout'a yaz (pencere açmaz)
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--probe") {
+        let query = args.get(2).map(String::as_str).unwrap_or("lofi");
+        std::process::exit(probe::run(query));
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("dalga")
@@ -19,4 +30,20 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("dalga", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+/// Her panic exe'nin yanındaki dalga-crash.log'a eklenir (pencere modunda konsol yok).
+fn install_crash_log() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("dalga-crash.log")))
+            .unwrap_or_else(|| std::env::temp_dir().join("dalga-crash.log"));
+        let thread = std::thread::current().name().unwrap_or("isimsiz").to_owned();
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "[{} thread={thread}] {info}", env!("CARGO_PKG_VERSION"));
+        }
+        default_hook(info);
+    }));
 }

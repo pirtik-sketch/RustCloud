@@ -1,7 +1,9 @@
 //! Rust, player.rs, rodio 0.20 ses thread'i — OutputStream !Send olduğu için kendi thread'inde yaşar
 
 use rodio::{Decoder, OutputStream, Sink};
+use std::any::Any;
 use std::io::Cursor;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -47,7 +49,16 @@ impl Player {
         let thread_shared = shared.clone();
         thread::Builder::new()
             .name("audio".into())
-            .spawn(move || run(rx, thread_shared, repaint))
+            .spawn(move || {
+                let crash_shared = thread_shared.clone();
+                let crash_repaint = repaint.clone();
+                if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| run(rx, thread_shared, repaint))) {
+                    if let Ok(mut sh) = crash_shared.lock() {
+                        sh.error = Some(format!("ses sistemi çöktü: {}", panic_text(&p)));
+                    }
+                    crash_repaint();
+                }
+            })
             .expect("audio thread başlatılamadı");
         Self { tx, shared }
     }
@@ -79,6 +90,16 @@ impl Player {
     }
 }
 
+pub fn panic_text(p: &Box<dyn Any + Send>) -> String {
+    if let Some(s) = p.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = p.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "bilinmeyen panic".to_owned()
+    }
+}
+
 fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
     let report = |msg: String| {
         shared.lock().unwrap().error = Some(msg);
@@ -107,7 +128,13 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                 }
                 gen = g;
                 end_reported = true;
-                match Decoder::new(Cursor::new(bytes)) {
+                // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
+                let decoded = panic::catch_unwind(AssertUnwindSafe(|| Decoder::new(Cursor::new(bytes))));
+                let decoded = match decoded {
+                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Err(p) => Err(format!("çözücü çöktü: {}", panic_text(&p))),
+                };
+                match decoded {
                     Ok(source) => match Sink::try_new(&handle) {
                         Ok(s) => {
                             s.set_volume(volume);
