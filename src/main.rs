@@ -18,6 +18,9 @@ fn main() -> eframe::Result<()> {
 
     // Teşhis: `rustcloud --probe <arama>` → indir, çöz, sar; sonucu stdout'a yaz (pencere açmaz)
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--probe-write") {
+        std::process::exit(probe::run_write());
+    }
     if args.get(1).map(String::as_str) == Some("--probe") {
         let query = args.get(2).map(String::as_str).unwrap_or("lofi");
         std::process::exit(probe::run(query));

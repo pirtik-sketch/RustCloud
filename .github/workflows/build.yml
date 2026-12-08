@@ -36,6 +36,7 @@ jobs:
         run: |
           ./target/release/rustcloud --probe "lofi"
           ./target/release/rustcloud --probe "deep house mix"
+          ./target/release/rustcloud --probe-write
 
   release:
     if: github.event_name == 'release'

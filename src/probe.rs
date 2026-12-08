@@ -88,3 +88,18 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
         target.as_secs_f64()
     ))
 }
+
+/// `RustCloud --probe-write`: girişsiz yazma isteklerine sunucunun nasıl yanıt verdiğini gösterir.
+/// 401 → kimlik doğrulama bekleniyor (yol açık); 403 + DataDome → bot koruması kapıda kesiyor.
+pub fn run_write() -> i32 {
+    let sc = Sc::new();
+    for (method, path) in [
+        ("GET", "/me"),
+        ("PUT", "/users/1/track_likes/1"),
+        ("POST", "/playlists"),
+        ("POST", "/me/followings/1"),
+    ] {
+        println!("{method} {path} → {}", sc.diag_request(method, path));
+    }
+    0
+}

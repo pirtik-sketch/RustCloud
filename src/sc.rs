@@ -25,6 +25,22 @@ fn es(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// HTTP hata yanıtını okunur mesaja çevirir; bot korumasını (DataDome) ayrıca belirtir.
+fn status_error(method: &str, url: &str, code: u16, resp: ureq::Response) -> String {
+    let short = url.split('?').next().unwrap_or(url);
+    let dd_header = resp.header("x-datadome").is_some() || resp.header("x-dd-b").is_some();
+    let body = resp.into_string().unwrap_or_default();
+    let blocked = dd_header || body.contains("captcha-delivery") || body.contains("datadome");
+    let snippet: String = body.chars().filter(|c| !c.is_control()).take(160).collect();
+    if blocked {
+        format!("HTTP {code} ({method} {short}) — SoundCloud bot koruması (DataDome) isteği engelledi")
+    } else if snippet.trim().is_empty() {
+        format!("HTTP {code} ({method} {short})")
+    } else {
+        format!("HTTP {code} ({method} {short}): {snippet}")
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct User {
     #[serde(default)]
@@ -390,10 +406,7 @@ impl Sc {
                 Err(ureq::Error::Status(code, _)) if (code == 401 || code == 403) && attempt == 0 => {
                     *self.client_id.lock().unwrap() = None;
                 }
-                Err(ureq::Error::Status(code, _)) => {
-                    let short = url.split('?').next().unwrap_or(url);
-                    return Err(format!("HTTP {code} ({short})"));
-                }
+                Err(ureq::Error::Status(code, resp)) => return Err(status_error("GET", url, code, resp)),
                 Err(e) => return Err(es(e)),
             }
         }
@@ -434,14 +447,42 @@ impl Sc {
                     // 403 bazen eski client_id'den; bir kez yenile
                     *self.client_id.lock().unwrap() = None;
                 }
-                Err(ureq::Error::Status(code, _)) => {
-                    let short = url.split('?').next().unwrap_or(url);
-                    return Err(format!("HTTP {code} ({method} {short})"));
-                }
+                Err(ureq::Error::Status(code, resp)) => return Err(status_error(method, url, code, resp)),
                 Err(e) => return Err(es(e)),
             }
         }
         Err("istek reddedildi".into())
+    }
+
+    /// Teşhis: girişsiz ham istek; durum kodu, sunucu başlıkları ve gövdenin başı.
+    pub fn diag_request(&self, method: &str, path: &str) -> String {
+        let cid = match self.client_id() {
+            Ok(c) => c,
+            Err(e) => return format!("client_id yok: {e}"),
+        };
+        let req = self
+            .agent
+            .request(method, &format!("{API_URL}{path}"))
+            .set("Accept", "application/json")
+            .set("Origin", "https://soundcloud.com")
+            .set("Referer", WEB_URL)
+            .query("client_id", &cid);
+        let resp = match req.send_string("") {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return format!("bağlantı hatası: {e}"),
+        };
+        let code = resp.status();
+        let heads: Vec<String> = ["server", "x-datadome", "x-dd-b", "content-type", "set-cookie"]
+            .iter()
+            .filter_map(|h| {
+                resp.header(h)
+                    .map(|v| format!("{h}={}", v.chars().take(60).collect::<String>()))
+            })
+            .collect();
+        let body = resp.into_string().unwrap_or_default();
+        let snippet: String = body.chars().filter(|c| !c.is_control()).take(200).collect();
+        format!("{code} [{}] {snippet}", heads.join("; "))
     }
 
     /// Beğenilen parça id'leri (kalplerin dolu/boş gösterimi için).
