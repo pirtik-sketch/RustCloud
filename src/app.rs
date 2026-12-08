@@ -303,6 +303,15 @@ impl App {
 
     fn row_clicked(&mut self, i: usize) {
         let id = self.results[i].id;
+        if !self.results[i].is_playable() {
+            let msg = if self.results[i].is_drm_only() {
+                "Bu parça DRM korumalı, çalınamıyor"
+            } else {
+                "Bu parçanın çalınabilir bir formatı yok"
+            };
+            self.notify(msg, true);
+            return;
+        }
         if self.current_id() == Some(id) && !self.loading {
             self.toggle();
         } else {
@@ -319,9 +328,9 @@ impl App {
             self.player.toggle();
         } else if let Some(c) = self.cur {
             self.start(c); // bitmiş ya da hata almış parçayı baştan
-        } else if !self.results.is_empty() {
+        } else if let Some(first) = self.results.iter().position(Track::is_playable) {
             self.queue = self.results.clone();
-            self.start(0);
+            self.start(first);
         }
     }
 
@@ -335,16 +344,19 @@ impl App {
             self.start(c);
             return;
         }
-        let i = if self.shuffle && n > 1 {
-            let mut r = c;
-            while r == c {
-                r = (self.next_rand() % n as u64) as usize;
-            }
-            r
-        } else if c + 1 < n {
-            c + 1
+        // DRM'li / çalınamayan parçalar atlanır
+        let playable: Vec<usize> = (0..n)
+            .filter(|&i| i != c && self.queue[i].is_playable())
+            .collect();
+        if playable.is_empty() {
+            return;
+        }
+        let i = if self.shuffle {
+            playable[(self.next_rand() % playable.len() as u64) as usize]
+        } else if let Some(&i) = playable.iter().find(|&&i| i > c) {
+            i
         } else if self.repeat == Repeat::All {
-            0
+            playable[0]
         } else {
             return;
         };
@@ -353,10 +365,10 @@ impl App {
 
     fn prev(&mut self) {
         let Some(c) = self.cur else { return };
-        if self.pos_ms() > 3_000 || c == 0 {
-            self.seek_frac(0.0);
-        } else {
-            self.start(c - 1);
+        let earlier = (0..c).rev().find(|&i| self.queue[i].is_playable());
+        match earlier {
+            Some(i) if self.pos_ms() <= 3_000 => self.start(i),
+            _ => self.seek_frac(0.0),
         }
     }
 
@@ -922,9 +934,13 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&self.results_title).size(16.0).strong().color(TEXT));
                     ui.label(
-                        RichText::new(format!("{} parça", self.results.len()))
-                            .size(12.0)
-                            .color(MUTED),
+                        RichText::new(format!(
+                            "{} parça · {} çalınabilir",
+                            self.results.len(),
+                            self.results.iter().filter(|t| t.is_playable()).count()
+                        ))
+                        .size(12.0)
+                        .color(MUTED),
                     );
                 });
                 ui.add_space(6.0);
@@ -986,7 +1002,7 @@ impl App {
 
     /// Tek satır; tıklandıysa true.
     fn row(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
-        let (id, title, artist, art_url, dur, plays, preview) = {
+        let (id, title, artist, art_url, dur, plays, preview, playable, drm) = {
             let t = &self.results[i];
             (
                 t.id,
@@ -996,6 +1012,8 @@ impl App {
                 t.duration_ms(),
                 t.playback_count,
                 t.is_preview(),
+                t.is_playable(),
+                t.is_drm_only(),
             )
         };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
@@ -1014,7 +1032,7 @@ impl App {
         let cy = rect.center().y;
         let mut x = rect.left() + 8.0;
         let idx_rect = Rect::from_center_size(pos2(x + 10.0, cy), vec2(12.0, 12.0));
-        if hovered || is_cur {
+        if (hovered || is_cur) && playable {
             let icon = if is_cur && self.is_playing() {
                 Icon::Pause
             } else {
@@ -1066,13 +1084,32 @@ impl App {
             one_line(ui, &artist, 12.0, MUTED, text_w),
             MUTED,
         );
-        let title_color = if is_cur { ORANGE } else { TEXT };
+        let title_color = if !playable {
+            Color32::from_gray(105)
+        } else if is_cur {
+            ORANGE
+        } else {
+            TEXT
+        };
         p.galley(
             pos2(x, cy + 1.0),
             one_line(ui, &title, 14.0, title_color, text_w),
             title_color,
         );
-        if preview {
+        if !playable {
+            let label = if drm {
+                "DRM · çalınamaz"
+            } else {
+                "format yok · çalınamaz"
+            };
+            p.text(
+                pos2(x, cy + 21.0),
+                Align2::LEFT_TOP,
+                label,
+                FontId::proportional(10.0),
+                ERROR,
+            );
+        } else if preview {
             p.text(
                 pos2(x, cy + 21.0),
                 Align2::LEFT_TOP,

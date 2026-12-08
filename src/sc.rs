@@ -154,6 +154,16 @@ impl Track {
             .map(|(_, t)| t)
     }
 
+    pub fn is_playable(&self) -> bool {
+        self.pick_transcoding().is_some()
+    }
+
+    /// Yalnızca şifreli (cbc/ctr-encrypted-hls) stream'i olan parça.
+    pub fn is_drm_only(&self) -> bool {
+        let t = self.transcodings();
+        !t.is_empty() && t.iter().all(|x| x.protocol().contains("encrypted"))
+    }
+
     fn transcoding_summary(&self) -> String {
         self.transcodings()
             .iter()
@@ -328,9 +338,13 @@ impl Sc {
 
     /// Parçanın sesini belleğe indirir (AAC fMP4 veya MP3). progress: binde.
     pub fn fetch_audio(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
-        let tc = t
-            .pick_transcoding()
-            .ok_or_else(|| format!("desteklenen format yok [{}]", t.transcoding_summary()))?;
+        let tc = t.pick_transcoding().ok_or_else(|| {
+            if t.is_drm_only() {
+                "bu parça DRM korumalı, SoundCloud sadece şifreli stream veriyor".to_string()
+            } else {
+                format!("desteklenen format yok [{}]", t.transcoding_summary())
+            }
+        })?;
 
         #[derive(Deserialize)]
         struct StreamUrl {
