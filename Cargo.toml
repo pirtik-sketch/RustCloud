@@ -36,7 +36,7 @@ opt-level = 2
 # Windows: tepsi simgesi ve pencere gizle/göster
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 
 # exe dosyasına simge gömmek için (yalnızca Windows'ta derlerken)
 [target.'cfg(windows)'.build-dependencies]

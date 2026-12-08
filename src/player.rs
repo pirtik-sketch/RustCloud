@@ -2,7 +2,7 @@
 //! Sıradaki parça önceden verilebilir (queue_next): geçiş süresi 0 ise aynı sink'e eklenip boşluksuz,
 //! değilse ikinci sink'le eşit güçte geçiş (crossfade) yapılır. Konum, hızdan bağımsız SymSource sayacından okunur.
 
-use crate::audio::{PosHandle, SymSource};
+use crate::audio::{Fx, PosHandle, SymSource};
 use crate::eq::{EqShared, EqSource};
 use crate::viz::{Tap, TapSource};
 use rodio::{OutputStream, Sink};
@@ -67,6 +67,7 @@ struct Shared {
 pub struct Player {
     tx: Sender<Cmd>,
     shared: Arc<Mutex<Shared>>,
+    fx: Arc<Fx>,
 }
 
 impl Player {
@@ -74,14 +75,16 @@ impl Player {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let thread_shared = shared.clone();
+        let fx = Fx::new();
+        let thread_fx = fx.clone();
         thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
                 let crash_shared = thread_shared.clone();
                 let crash_repaint = repaint.clone();
-                if let Err(p) =
-                    panic::catch_unwind(AssertUnwindSafe(|| run(rx, thread_shared, repaint, eq, tap)))
-                {
+                if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| {
+                    run(rx, thread_shared, repaint, eq, tap, thread_fx)
+                })) {
                     if let Ok(mut sh) = crash_shared.lock() {
                         sh.error = Some(tf!(
                             "ses sistemi çöktü: {}",
@@ -93,7 +96,7 @@ impl Player {
                 }
             })
             .expect("audio thread başlatılamadı");
-        Self { tx, shared }
+        Self { tx, shared, fx }
     }
 
     pub fn load(&self, gen: u64, bytes: Vec<u8>) {
@@ -117,8 +120,21 @@ impl Player {
     pub fn stop(&self) {
         let _ = self.tx.send(Cmd::Stop);
     }
-    pub fn set_speed(&self, v: f32) {
-        let _ = self.tx.send(Cmd::Speed(v));
+    /// `keep_pitch`: yalnızca tempo değişir (ton aynı); değilse plak gibi ton da değişir (nightcore)
+    pub fn set_speed(&self, v: f32, keep_pitch: bool) {
+        if keep_pitch {
+            self.fx.set_tempo(v);
+            let _ = self.tx.send(Cmd::Speed(1.0));
+        } else {
+            self.fx.set_tempo(1.0);
+            let _ = self.tx.send(Cmd::Speed(v));
+        }
+    }
+    pub fn set_reverb(&self, mix: f32, room: f32) {
+        self.fx.set_reverb(mix, room);
+    }
+    pub fn set_pan8d(&self, hz: f32) {
+        self.fx.set_pan8d(hz);
     }
     /// Sıradaki parça: şu an `after` nesli çalıyorsa sonunda (ya da son `fade` içinde) `gen` olarak başlar
     pub fn queue_next(&self, after: u64, gen: u64, bytes: Vec<u8>, fade: Duration) {
@@ -182,7 +198,15 @@ struct Fading {
     dur: Duration,
 }
 
-fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<EqShared>, tap: Arc<Tap>) {
+fn run(
+    rx: Receiver<Cmd>,
+    shared: Arc<Mutex<Shared>>,
+    repaint: Repaint,
+    eq: Arc<EqShared>,
+    tap: Arc<Tap>,
+    fx: Arc<Fx>,
+) {
+    crate::audio::boost_thread();
     let report = |msg: String| {
         shared.lock().unwrap().error = Some(msg);
         repaint();
@@ -203,7 +227,7 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<
 
     let decode = |bytes: Vec<u8>| -> Result<SymSource, String> {
         // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
-        match panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes))) {
+        match panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes, fx.clone()))) {
             Ok(r) => r,
             Err(p) => Err(tf!("çözücü çöktü: {}", "decoder crashed: {}", panic_text(&p))),
         }

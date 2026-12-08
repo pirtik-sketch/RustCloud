@@ -390,7 +390,9 @@ impl App {
             tap.clone(),
         );
         player.set_volume(settings.volume * settings.volume);
-        player.set_speed(settings.speed);
+        player.set_speed(settings.speed, settings.keep_pitch);
+        player.set_reverb(settings.reverb, settings.room);
+        player.set_pan8d(if settings.pan8d { settings.pan8d_rate } else { 0.0 });
         let rng = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -613,8 +615,65 @@ impl App {
 
     fn set_speed(&mut self, v: f32) {
         self.settings.speed = (v.clamp(0.5, 2.0) * 100.0).round() / 100.0;
-        self.player.set_speed(self.settings.speed);
+        self.apply_fx();
         self.save_settings();
+    }
+
+    /// Hız, yankı ve 8D ayarlarını ses motoruna uygula
+    fn apply_fx(&mut self) {
+        let s = &self.settings;
+        self.player.set_speed(s.speed, s.keep_pitch);
+        self.player.set_reverb(s.reverb, s.room);
+        self.player.set_pan8d(if s.pan8d { s.pan8d_rate } else { 0.0 });
+    }
+
+    /// Hazır efekt ayarları: 0 normal, 1 slowed + reverb, 2 nightcore, 3 8D
+    fn fx_preset(&mut self, k: u8) {
+        let s = &mut self.settings;
+        match k {
+            1 => {
+                s.speed = 0.8;
+                s.keep_pitch = false;
+                s.reverb = 0.45;
+                s.room = 0.85;
+                s.pan8d = false;
+            }
+            2 => {
+                s.speed = 1.25;
+                s.keep_pitch = false;
+                s.reverb = 0.0;
+                s.pan8d = false;
+            }
+            3 => {
+                s.pan8d = true;
+                s.reverb = s.reverb.max(0.25);
+                s.room = s.room.max(0.7);
+            }
+            _ => {
+                s.speed = 1.0;
+                s.reverb = 0.0;
+                s.pan8d = false;
+            }
+        }
+        self.apply_fx();
+        self.save_settings();
+    }
+
+    /// Şu an hangi hazır ayara denk geliyor
+    fn fx_preset_now(&self) -> Option<u8> {
+        let s = &self.settings;
+        let eq = |a: f32, b: f32| (a - b).abs() < 0.01;
+        if eq(s.speed, 1.0) && s.reverb == 0.0 && !s.pan8d {
+            Some(0)
+        } else if eq(s.speed, 0.8) && !s.keep_pitch && eq(s.reverb, 0.45) && !s.pan8d {
+            Some(1)
+        } else if eq(s.speed, 1.25) && !s.keep_pitch && s.reverb == 0.0 && !s.pan8d {
+            Some(2)
+        } else if s.pan8d && eq(s.speed, 1.0) {
+            Some(3)
+        } else {
+            None
+        }
     }
 
     fn open_settings(&mut self) {

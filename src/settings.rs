@@ -58,6 +58,14 @@ pub struct Settings {
     pub speed: f32,
     /// disk önbelleğinde tutulacak son parça sayısı (0 = kapalı)
     pub cache_tracks: u32,
+    /// hız değişince ton korunsun (yalnızca tempo)
+    pub keep_pitch: bool,
+    /// yankı miktarı ve oda boyutu, 0..1
+    pub reverb: f32,
+    pub room: f32,
+    /// 8D ses ve dönme hızı (tur/sn)
+    pub pan8d: bool,
+    pub pan8d_rate: f32,
 }
 
 impl Default for Settings {
@@ -86,6 +94,11 @@ impl Default for Settings {
             crossfade: 0,
             speed: 1.0,
             cache_tracks: 20,
+            keep_pitch: false,
+            reverb: 0.0,
+            room: 0.6,
+            pan8d: false,
+            pan8d_rate: 0.12,
         }
     }
 }
@@ -121,6 +134,16 @@ pub fn load() -> Settings {
     s.speed = s.speed.clamp(0.5, 2.0);
     s.crossfade = s.crossfade.min(12);
     s.cache_tracks = s.cache_tracks.min(200);
+    for v in [&mut s.reverb, &mut s.room] {
+        if !v.is_finite() {
+            *v = 0.0;
+        }
+        *v = v.clamp(0.0, 1.0);
+    }
+    if !s.pan8d_rate.is_finite() || s.pan8d_rate <= 0.0 {
+        s.pan8d_rate = 0.12;
+    }
+    s.pan8d_rate = s.pan8d_rate.clamp(0.02, 1.0);
     s
 }
 

@@ -349,6 +349,63 @@ impl App {
                 });
             });
 
+            // ---- Efektler
+            section(
+                ui,
+                f,
+                t!("Efektler", "Effects"),
+                &[
+                    (t!("Hazır efektler", "Effect presets"), "slowed reverb nightcore 8d"),
+                    (t!("Tonu koru", "Keep pitch"), "tempo"),
+                    (t!("Yankı", "Reverb"), "reverb"),
+                    (t!("8D ses", "8D audio"), "8d"),
+                ],
+                |ui| {
+                    row(ui, f, t!("Hazır efektler", "Effect presets"), t!("Tek tıkla: normal, slowed + reverb, nightcore, 8D.", "One click: normal, slowed + reverb, nightcore, 8D."), |ui| {
+                        let now = self.fx_preset_now();
+                        for (k, name) in [(3u8, "8D"), (2, "Nightcore"), (1, "Slowed + reverb"), (0, t!("Normal", "Normal"))] {
+                            if widgets::pill(ui, name, now == Some(k)).clicked() {
+                                self.fx_preset(k);
+                            }
+                        }
+                    });
+                    row(ui, f, t!("Tonu koru", "Keep pitch"), t!("Açıkken hız yalnızca temposu değiştirir, ses incelip kalınlaşmaz. Kapalıyken plak gibi (nightcore/slowed).", "On: speed changes only the tempo, the pitch stays. Off: like a record (nightcore/slowed)."), |ui| {
+                        if toggle(ui, &mut self.settings.keep_pitch).changed() {
+                            self.apply_fx();
+                            changed = true;
+                        }
+                    });
+                    row(ui, f, t!("Yankı", "Reverb"), t!("Büyük bir odada çalıyormuş gibi. 0 = kapalı.", "Like playing in a big room. 0 = off."), |ui| {
+                        let mut room = self.settings.room;
+                        let r = ui.add(egui::Slider::new(&mut room, 0.0..=1.0).show_value(false).text(t!("oda", "room")));
+                        let mut mix = self.settings.reverb;
+                        let m = ui.add(egui::Slider::new(&mut mix, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+                        if r.changed() || m.changed() {
+                            self.settings.reverb = mix;
+                            self.settings.room = room;
+                            self.apply_fx();
+                        }
+                        changed |= r.drag_stopped() || m.drag_stopped() || ((r.changed() || m.changed()) && !r.dragged() && !m.dragged());
+                    });
+                    row(ui, f, t!("8D ses", "8D audio"), t!("Ses kafanın etrafında döner; kulaklıkla dinle. Sağdaki ayar dönme hızı.", "The sound circles around your head; use headphones. The slider sets the speed."), |ui| {
+                        let mut rate = self.settings.pan8d_rate;
+                        let r = ui.add_enabled(
+                            self.settings.pan8d,
+                            egui::Slider::new(&mut rate, 0.03..=0.5).custom_formatter(|v, _| tf!("{:.0} sn/tur", "{:.0} s/turn", 1.0 / v)),
+                        );
+                        if r.changed() {
+                            self.settings.pan8d_rate = rate;
+                            self.apply_fx();
+                        }
+                        changed |= r.drag_stopped();
+                        if toggle(ui, &mut self.settings.pan8d).changed() {
+                            self.apply_fx();
+                            changed = true;
+                        }
+                    });
+                },
+            );
+
             // ---- Ekolayzer
             let mut eq_changed = false;
             section(ui, f, t!("Ekolayzer", "Equalizer"), &[(t!("Ekolayzer", "Equalizer"), ""), (t!("Ön kazanç", "Preamp"), ""), (t!("Hazır ayar", "Preset"), "")], |ui| {

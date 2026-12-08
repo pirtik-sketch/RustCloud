@@ -1,13 +1,19 @@
-//! Rust, audio.rs, symphonia → rodio Source köprüsü; fMP4 (fragmented) AAC + MP3, sarma = yeniden aç + paket atla
+//! Rust, audio.rs, symphonia → rodio Source köprüsü; fMP4 (fragmented) AAC + MP3, sarma = yeniden aç + paket atla.
+//!
+//! Çözme ve efektler (tempo, yankı, 8D) ayrı, yüksek öncelikli bir thread'de ~0.8 sn önden yapılır;
+//! ses kartının geri çağırması yalnızca hazır örnekleri kopyalar. Böylece işlemci başka işle meşgulken
+//! takılma/cızırtı olmaz, uzun mix'lerde sarma da ses thread'ini bekletmez.
 //!
 //! rodio 0.20'nin kendi Decoder'ı fragmented MP4'te init sırasında seek'e çalışıp
 //! `unreachable!` ile panic atıyor (decoder/symphonia.rs:45), o yüzden kullanılmıyor.
 
+use crate::dsp::{Pan8d, Reverb, Stretch};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{Decoder as SymDecoder, DecoderOptions, CODEC_TYPE_NULL};
@@ -63,7 +69,7 @@ fn open(data: &Arc<[u8]>) -> Result<Opened, String> {
     })
 }
 
-pub struct SymSource {
+struct Dec {
     data: Arc<[u8]>,
     format: Box<dyn FormatReader>,
     decoder: Box<dyn SymDecoder>,
@@ -75,40 +81,10 @@ pub struct SymSource {
     scratch: Option<SampleBuffer<f32>>,
     buf: Vec<f32>,
     pos: usize,
-    /// çıkışa verilen örnek sayısı (interleaved); hızdan bağımsız gerçek konum için
-    consumed: u64,
-    counter: Arc<AtomicU64>,
 }
 
-/// SymSource'un konumunu dışarıdan okumak için (ses thread'i hız değişse de doğru konumu verir)
-#[derive(Clone)]
-pub struct PosHandle {
-    counter: Arc<AtomicU64>,
-    pub rate: u32,
-    pub channels: u16,
-}
-
-impl PosHandle {
-    pub fn get(&self) -> Duration {
-        let frames = self.counter.load(Relaxed) / self.channels.max(1) as u64;
-        Duration::from_secs_f64(frames as f64 / self.rate.max(1) as f64)
-    }
-}
-
-impl SymSource {
-    pub fn pos_handle(&self) -> PosHandle {
-        PosHandle {
-            counter: self.counter.clone(),
-            rate: self.rate,
-            channels: self.channels,
-        }
-    }
-
-    pub fn total(&self) -> Option<Duration> {
-        self.total
-    }
-
-    pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
+impl Dec {
+    fn new(bytes: Vec<u8>) -> Result<Self, String> {
         let data: Arc<[u8]> = bytes.into();
         let o = open(&data)?;
         let rate = o.rate.unwrap_or(44_100);
@@ -132,8 +108,6 @@ impl SymSource {
             scratch: None,
             buf: Vec::new(),
             pos: 0,
-            consumed: 0,
-            counter: Arc::new(AtomicU64::new(0)),
         };
         // İlk paketi çöz: AAC'de kanal sayısı çoğu zaman ancak burada kesinleşir
         if !src.refill() {
@@ -189,8 +163,6 @@ impl SymSource {
         self.buf.clear();
         self.pos = 0;
         let target_s = target.as_secs_f64();
-        self.consumed = (target_s * self.rate as f64) as u64 * self.channels as u64;
-        self.counter.store(self.consumed, Relaxed);
         loop {
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
@@ -241,20 +213,268 @@ fn copy_out(
     (spec.channels.count().max(1) as u16, spec.rate)
 }
 
+// ---------------------------------------------------------------- efekt ayarları
+
+/// Çözücü thread'inin her pakette okuduğu efekt ayarları (kilitsiz)
+pub struct Fx {
+    tempo: AtomicU32,
+    reverb: AtomicU32,
+    room: AtomicU32,
+    pan8d: AtomicU32,
+}
+
+impl Fx {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            tempo: AtomicU32::new(1.0f32.to_bits()),
+            reverb: AtomicU32::new(0),
+            room: AtomicU32::new(0.6f32.to_bits()),
+            pan8d: AtomicU32::new(0),
+        })
+    }
+    fn get(a: &AtomicU32) -> f32 {
+        f32::from_bits(a.load(Relaxed))
+    }
+    /// Tonu koruyarak tempo (1 = kapalı)
+    pub fn set_tempo(&self, v: f32) {
+        self.tempo.store(v.clamp(0.5, 2.0).to_bits(), Relaxed);
+    }
+    /// Yankı miktarı ve oda boyutu, 0..1 (miktar 0 = kapalı)
+    pub fn set_reverb(&self, mix: f32, room: f32) {
+        self.reverb.store(mix.clamp(0.0, 1.0).to_bits(), Relaxed);
+        self.room.store(room.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+    /// 8D dönme hızı, tur/sn (0 = kapalı)
+    pub fn set_pan8d(&self, hz: f32) {
+        self.pan8d.store(hz.clamp(0.0, 2.0).to_bits(), Relaxed);
+    }
+}
+
+// ---------------------------------------------------------------- önden çözen kaynak
+
+/// Çözücü thread'inden gelen parça
+struct Chunk {
+    epoch: u64,
+    /// ilk örneğin parçadaki konumu (kare)
+    media_start: u64,
+    /// çıkış karesi başına kaç ortam karesi (tempo)
+    ratio: f32,
+    data: Vec<f32>,
+}
+
+/// Önden çözme tamponu: paket ~23 ms → 36 paket ≈ 0,8 sn
+const AHEAD_CHUNKS: usize = 36;
+
+struct Ctl {
+    seek: Mutex<Option<(u64, Duration)>>,
+}
+
+pub struct SymSource {
+    rx: Receiver<Chunk>,
+    ctl: Arc<Ctl>,
+    epoch: u64,
+    chunk: Option<Chunk>,
+    idx: usize,
+    channels: u16,
+    rate: u32,
+    total: Option<Duration>,
+    /// ortam konumu (interleaved örnek); hız/tempodan bağımsız gerçek konum
+    counter: Arc<AtomicU64>,
+    since_store: u32,
+    /// probe için: veri yoksa sessizlik yerine bekle
+    blocking: bool,
+}
+
+/// SymSource'un konumunu dışarıdan okumak için (ses thread'i hız değişse de doğru konumu verir)
+#[derive(Clone)]
+pub struct PosHandle {
+    counter: Arc<AtomicU64>,
+    pub rate: u32,
+    pub channels: u16,
+}
+
+impl PosHandle {
+    pub fn get(&self) -> Duration {
+        let frames = self.counter.load(Relaxed) / self.channels.max(1) as u64;
+        Duration::from_secs_f64(frames as f64 / self.rate.max(1) as f64)
+    }
+}
+
+impl SymSource {
+    /// Ses çalmak için: tampon boşalırsa (çok nadir) kısa sessizlik verir, ses kartını bekletmez
+    pub fn new(bytes: Vec<u8>, fx: Arc<Fx>) -> Result<Self, String> {
+        Self::build(bytes, fx, false)
+    }
+
+    /// Test/probe için: veri gelene kadar bekler
+    pub fn new_blocking(bytes: Vec<u8>, fx: Arc<Fx>) -> Result<Self, String> {
+        Self::build(bytes, fx, true)
+    }
+
+    fn build(bytes: Vec<u8>, fx: Arc<Fx>, blocking: bool) -> Result<Self, String> {
+        let dec = Dec::new(bytes)?;
+        let (channels, rate, total) = (dec.channels, dec.rate, dec.total);
+        let (tx, rx) = sync_channel::<Chunk>(AHEAD_CHUNKS);
+        let ctl = Arc::new(Ctl {
+            seek: Mutex::new(None),
+        });
+        let c2 = ctl.clone();
+        std::thread::Builder::new()
+            .name("decoder".into())
+            .spawn(move || decode_thread(dec, tx, c2, fx))
+            .map_err(|e| format!("çözücü thread'i açılamadı: {e}"))?;
+        let mut src = Self {
+            rx,
+            ctl,
+            epoch: 0,
+            chunk: None,
+            idx: 0,
+            channels,
+            rate,
+            total,
+            counter: Arc::new(AtomicU64::new(0)),
+            since_store: 0,
+            blocking,
+        };
+        // ilk parçayı burada (ses thread'i dışında) bekle: başlangıçta boşluk olmasın
+        match src.rx.recv_timeout(Duration::from_millis(1500)) {
+            Ok(c) => src.chunk = Some(c),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Err("ses verisi çözülemedi (ilk paket)".into()),
+        }
+        Ok(src)
+    }
+
+    pub fn pos_handle(&self) -> PosHandle {
+        PosHandle {
+            counter: self.counter.clone(),
+            rate: self.rate,
+            channels: self.channels,
+        }
+    }
+
+    pub fn total(&self) -> Option<Duration> {
+        self.total
+    }
+
+    fn store_pos(&mut self) {
+        if let Some(c) = &self.chunk {
+            let ch = self.channels.max(1) as u64;
+            let out_frames = (self.idx as u64) / ch;
+            let media = c.media_start + (out_frames as f32 * c.ratio) as u64;
+            self.counter.store(media * ch, Relaxed);
+        }
+    }
+}
+
+/// Windows: çözücü thread'ini öne al ki işlemci meşgulken ses aç kalmasın
+pub fn boost_thread() {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        };
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
+}
+
+fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<Ctl>, fx: Arc<Fx>) {
+    boost_thread();
+    let ch = dec.channels.max(1) as usize;
+    let mut stretch = Stretch::new(dec.channels, dec.rate);
+    let mut reverb = Reverb::new(dec.channels, dec.rate);
+    let mut pan = Pan8d::new(dec.channels, dec.rate);
+    let mut epoch = 0u64;
+    let mut media = 0u64;
+    let mut stretching = false;
+    // Dec::new ilk paketi zaten çözdü; tamponda bekliyor
+    let mut have = !dec.buf.is_empty();
+    loop {
+        if let Some((ep, to)) = ctl.seek.lock().unwrap().take() {
+            epoch = ep;
+            stretch.reset();
+            stretching = false;
+            if dec.seek_to(to).is_err() {
+                return;
+            }
+            // seek_to hedef paketi çözdü; pos hedefe hizalı
+            media = (to.as_secs_f64() * dec.rate as f64) as u64;
+            have = !dec.buf.is_empty();
+        }
+        if !have && !dec.refill() {
+            return; // parça bitti: kanal kapanır, kaynak None döner
+        }
+        have = false;
+        let raw = &dec.buf[dec.pos..];
+        let in_frames = (raw.len() / ch) as u64;
+        let tempo = Fx::get(&fx.tempo);
+        let mut data = Vec::with_capacity(raw.len());
+        let ratio = if (tempo - 1.0).abs() > 0.005 {
+            if !stretching {
+                stretch.reset();
+                stretching = true;
+            }
+            stretch.process(raw, tempo, &mut data);
+            tempo
+        } else {
+            stretching = false;
+            data.extend_from_slice(raw);
+            1.0
+        };
+        reverb.process(&mut data, Fx::get(&fx.reverb), Fx::get(&fx.room));
+        pan.process(&mut data, Fx::get(&fx.pan8d));
+        let chunk = Chunk {
+            epoch,
+            media_start: media,
+            ratio,
+            data,
+        };
+        media += in_frames;
+        if tx.send(chunk).is_err() {
+            return; // kaynak bırakıldı (parça değişti/durdu)
+        }
+    }
+}
+
 impl Iterator for SymSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.pos >= self.buf.len() && !self.refill() {
-            return None;
+        loop {
+            if let Some(c) = &self.chunk {
+                if self.idx < c.data.len() {
+                    let s = c.data[self.idx];
+                    self.idx += 1;
+                    self.since_store += 1;
+                    if self.since_store >= 512 {
+                        self.since_store = 0;
+                        self.store_pos();
+                    }
+                    return Some(s);
+                }
+            }
+            // sıradaki parça
+            let got = if self.blocking {
+                self.rx.recv().map_err(|_| TryRecvError::Disconnected)
+            } else {
+                self.rx.try_recv()
+            };
+            match got {
+                Ok(c) if c.epoch == self.epoch => {
+                    self.chunk = Some(c);
+                    self.idx = 0;
+                    self.store_pos();
+                }
+                Ok(_) => continue, // sarmadan önceki eski veri
+                Err(TryRecvError::Empty) => {
+                    // tampon boş: sessizlik ver, ses kartını bekletme (konum ilerlemez)
+                    self.chunk = None;
+                    self.idx = 0;
+                    return Some(0.0);
+                }
+                Err(TryRecvError::Disconnected) => return None,
+            }
         }
-        let s = self.buf[self.pos];
-        self.pos += 1;
-        self.consumed += 1;
-        if self.consumed % 512 == 0 {
-            self.counter.store(self.consumed, Relaxed);
-        }
-        Some(s)
     }
 }
 
@@ -272,8 +492,14 @@ impl Source for SymSource {
         self.total
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
-        self.seek_to(pos).map_err(|_| SeekError::NotSupported {
-            underlying_source: std::any::type_name::<Self>(),
-        })
+        // çözücü thread'i sarar; burada yalnızca istek bırakılır, eski veriler nesil farkıyla atılır
+        self.epoch += 1;
+        *self.ctl.seek.lock().unwrap() = Some((self.epoch, pos));
+        self.chunk = None;
+        self.idx = 0;
+        let ch = self.channels.max(1) as u64;
+        self.counter
+            .store((pos.as_secs_f64() * self.rate as f64) as u64 * ch, Relaxed);
+        Ok(())
     }
 }

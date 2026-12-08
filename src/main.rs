@@ -9,6 +9,7 @@ mod cache;
 mod continuer;
 mod desktop;
 mod discord;
+mod dsp;
 mod eq;
 mod fonts;
 mod history;

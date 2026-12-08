@@ -1,6 +1,6 @@
 //! Rust, probe.rs, `rustcloud --probe <arama>` — arama → indirme → rodio çözme → sarma testini stdout'a yazar
 
-use crate::audio::SymSource;
+use crate::audio::{Fx, SymSource};
 use crate::player::panic_text;
 use crate::sc::Sc;
 use rodio::Source;
@@ -121,7 +121,7 @@ pub fn run(query: &str) -> i32 {
 }
 
 fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
-    let mut dec = SymSource::new(bytes).map_err(|e| format!("SymSource::new: {e}"))?;
+    let mut dec = SymSource::new_blocking(bytes, Fx::new()).map_err(|e| format!("SymSource::new: {e}"))?;
     let (ch, rate) = (dec.channels(), dec.sample_rate());
     let per_sec = rate as usize * ch as usize;
 

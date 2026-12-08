@@ -345,7 +345,7 @@ impl App {
         } else {
             format!("{v}x")
         };
-        let active = (v - 1.0).abs() > 0.001;
+        let active = (v - 1.0).abs() > 0.001 || self.settings.reverb > 0.0 || self.settings.pan8d;
         let g = ui.painter().layout_no_wrap(
             text,
             theme::bold(11.0),
@@ -357,41 +357,70 @@ impl App {
                 .rect_filled(r.shrink2(vec2(0.0, 4.0)), 3.0, p.surface_hi);
         }
         ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
-        let resp = resp.on_hover_text(t!("Çalma hızı", "Playback speed"));
+        let resp = resp.on_hover_text(t!("Hız ve efektler", "Speed and effects"));
         let popup = ui.make_persistent_id("speed_popup");
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
         let mut choice = None;
+        let mut preset = None;
+        let mut keep_pitch = self.settings.keep_pitch;
+        let mut pan = self.settings.pan8d;
+        let now = self.fx_preset_now();
         egui::popup_above_or_below_widget(
             ui,
             popup,
             &resp,
             egui::AboveOrBelow::Above,
-            egui::PopupCloseBehavior::CloseOnClick,
+            egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_min_width(150.0);
+                ui.set_min_width(190.0);
+                ui.label(
+                    RichText::new(t!("Efektler", "Effects"))
+                        .size(12.0)
+                        .color(p.secondary),
+                );
+                for (k, name) in [
+                    (0u8, t!("Normal", "Normal")),
+                    (1, "Slowed + reverb"),
+                    (2, "Nightcore"),
+                    (3, "8D"),
+                ] {
+                    if ui.selectable_label(now == Some(k), name).clicked() {
+                        preset = Some(k);
+                    }
+                }
+                ui.separator();
                 ui.label(
                     RichText::new(t!("Çalma hızı", "Playback speed"))
                         .size(12.0)
                         .color(p.secondary),
                 );
-                for (s, name) in [
-                    (0.75, t!("0.75x · slowed", "0.75x · slowed")),
-                    (0.85, "0.85x"),
-                    (1.0, t!("1x · normal", "1x · normal")),
-                    (1.1, "1.1x"),
-                    (1.25, t!("1.25x · nightcore", "1.25x · nightcore")),
-                    (1.5, "1.5x"),
-                ] {
-                    if ui.selectable_label((v - s).abs() < 0.001, name).clicked() {
-                        choice = Some(s);
+                ui.horizontal_wrapped(|ui| {
+                    for sp in [0.75f32, 0.85, 1.0, 1.1, 1.25, 1.5] {
+                        if ui
+                            .selectable_label((v - sp).abs() < 0.001, format!("{sp}x"))
+                            .clicked()
+                        {
+                            choice = Some(sp);
+                        }
                     }
-                }
+                });
+                ui.checkbox(&mut keep_pitch, t!("Tonu koru", "Keep pitch"));
+                ui.checkbox(&mut pan, t!("8D ses", "8D audio"));
             },
         );
-        if let Some(s) = choice {
-            self.set_speed(s);
+        if let Some(k) = preset {
+            self.fx_preset(k);
+        }
+        if let Some(sp) = choice {
+            self.set_speed(sp);
+        }
+        if keep_pitch != self.settings.keep_pitch || pan != self.settings.pan8d {
+            self.settings.keep_pitch = keep_pitch;
+            self.settings.pan8d = pan;
+            self.apply_fx();
+            self.save_settings();
         }
     }
 
