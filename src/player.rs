@@ -1,8 +1,8 @@
 //! Rust, player.rs, rodio 0.20 ses thread'i — OutputStream !Send olduğu için kendi thread'inde yaşar
 
-use rodio::{Decoder, OutputStream, Sink};
+use crate::audio::SymSource;
+use rodio::{OutputStream, Sink};
 use std::any::Any;
-use std::io::Cursor;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -129,9 +129,9 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint) {
                 gen = g;
                 end_reported = true;
                 // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
-                let decoded = panic::catch_unwind(AssertUnwindSafe(|| Decoder::new(Cursor::new(bytes))));
+                let decoded = panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes)));
                 let decoded = match decoded {
-                    Ok(r) => r.map_err(|e| e.to_string()),
+                    Ok(r) => r,
                     Err(p) => Err(format!("çözücü çöktü: {}", panic_text(&p))),
                 };
                 match decoded {

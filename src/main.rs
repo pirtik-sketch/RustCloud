@@ -2,6 +2,7 @@
 //! Rust, main.rs, dalga — native SoundCloud istemcisi, eframe (glow) + rodio, Windows/Linux/macOS
 
 mod app;
+mod audio;
 mod icons;
 mod player;
 mod probe;
