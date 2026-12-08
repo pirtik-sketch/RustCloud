@@ -1,0 +1,27 @@
+[package]
+name = "dalga"
+version = "0.1.0"
+edition = "2021"
+description = "Hafif, native SoundCloud istemcisi (webview yok)"
+
+[dependencies]
+# glow (OpenGL) renderer — wgpu kapalı, webview/Chromium yok
+eframe = "0.29"
+# rodio 0.20: cpal + symphonia; sadece gereken codec'ler (AAC/fMP4 + MP3)
+rodio = { version = "0.20", default-features = false, features = ["symphonia-aac", "symphonia-isomp4", "symphonia-mp3"] }
+# blocking HTTP + rustls, tokio yok
+ureq = { version = "2.10", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# debug build'de bile bağımlılıklar optimize derlensin (ses/decode akıcı olsun)
+[profile.dev.package."*"]
+opt-level = 2

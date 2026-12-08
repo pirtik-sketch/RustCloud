@@ -1,0 +1,473 @@
+//! Rust, sc.rs, SoundCloud api-v2 istemcisi (web player'ın API'si) — ureq + std thread, tokio yok
+
+use crate::util::{
+    downsample_max, find_client_id, join_url, master_variant, parse_media_playlist, script_urls, stream_score,
+};
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::Value;
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
+use std::sync::Mutex;
+use std::time::Duration;
+
+pub type Res<T> = Result<T, String>;
+
+const WEB_URL: &str = "https://soundcloud.com/";
+const API_URL: &str = "https://api-v2.soundcloud.com";
+const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAX_BODY: u64 = 64 * 1024 * 1024;
+const HLS_WORKERS: usize = 4;
+pub const PAGE: u32 = 40;
+
+fn es(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct User {
+    #[serde(default)]
+    pub username: String,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Format {
+    pub protocol: Option<String>,
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Transcoding {
+    pub url: String,
+    pub preset: Option<String>,
+    pub snipped: Option<bool>,
+    pub duration: Option<u64>,
+    pub format: Option<Format>,
+}
+
+impl Transcoding {
+    pub fn protocol(&self) -> &str {
+        self.format
+            .as_ref()
+            .and_then(|f| f.protocol.as_deref())
+            .unwrap_or("")
+    }
+    fn mime(&self) -> &str {
+        self.format
+            .as_ref()
+            .and_then(|f| f.mime_type.as_deref())
+            .unwrap_or("")
+    }
+    fn score(&self) -> Option<i32> {
+        stream_score(
+            self.protocol(),
+            self.mime(),
+            self.preset.as_deref().unwrap_or(""),
+            self.snipped == Some(true),
+        )
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Media {
+    #[serde(default)]
+    pub transcodings: Vec<Transcoding>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Track {
+    pub id: u64,
+    pub title: Option<String>,
+    pub user: Option<User>,
+    pub artwork_url: Option<String>,
+    pub waveform_url: Option<String>,
+    pub duration: Option<u64>,
+    pub full_duration: Option<u64>,
+    pub playback_count: Option<u64>,
+    pub genre: Option<String>,
+    pub policy: Option<String>,
+    pub track_authorization: Option<String>,
+    pub media: Option<Media>,
+}
+
+impl Track {
+    pub fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or("")
+    }
+
+    pub fn artist(&self) -> &str {
+        self.user.as_ref().map(|u| u.username.as_str()).unwrap_or("")
+    }
+
+    /// Playlist yanıtlarında ilk birkaç parçadan sonrası sadece id ile gelir.
+    pub fn is_stub(&self) -> bool {
+        self.title.is_none()
+    }
+
+    fn transcodings(&self) -> &[Transcoding] {
+        self.media
+            .as_ref()
+            .map(|m| m.transcodings.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Go+ parçaları: sadece ~30 sn önizleme çalınabilir.
+    pub fn is_preview(&self) -> bool {
+        let t = self.transcodings();
+        self.policy.as_deref() == Some("SNIP") || (!t.is_empty() && t.iter().all(|x| x.snipped == Some(true)))
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        if self.is_preview() {
+            return self
+                .transcodings()
+                .iter()
+                .find_map(|t| t.duration)
+                .unwrap_or(30_000);
+        }
+        self.duration.or(self.full_duration).unwrap_or(0)
+    }
+
+    /// size: "t67x67", "t300x300" … (sndcdn boyut son ekleri)
+    pub fn art_url(&self, size: &str) -> Option<String> {
+        let base = self
+            .artwork_url
+            .as_deref()
+            .or_else(|| self.user.as_ref().and_then(|u| u.avatar_url.as_deref()))?;
+        Some(base.replacen("-large.", &format!("-{size}."), 1))
+    }
+
+    pub fn waveform_json_url(&self) -> Option<String> {
+        let u = self.waveform_url.as_deref()?;
+        Some(match u.strip_suffix(".png") {
+            Some(stem) => format!("{stem}.json"),
+            None => u.to_owned(),
+        })
+    }
+
+    pub fn pick_transcoding(&self) -> Option<&Transcoding> {
+        self.transcodings()
+            .iter()
+            .filter_map(|t| t.score().map(|s| (s, t)))
+            .max_by_key(|(s, _)| *s)
+            .map(|(_, t)| t)
+    }
+
+    fn transcoding_summary(&self) -> String {
+        self.transcodings()
+            .iter()
+            .map(|t| format!("{}/{}", t.protocol(), t.mime()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn tracks_from(values: Vec<Value>) -> Vec<Track> {
+    values
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct Page {
+    #[serde(default)]
+    collection: Vec<Value>,
+}
+
+pub struct Sc {
+    agent: ureq::Agent,
+    client_id: Mutex<Option<String>>,
+}
+
+impl Sc {
+    pub fn new() -> Self {
+        let agent = ureq::AgentBuilder::new()
+            .user_agent(USER_AGENT)
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(20))
+            .build();
+        Self {
+            agent,
+            client_id: Mutex::new(None),
+        }
+    }
+
+    fn client_id(&self) -> Res<String> {
+        if let Some(id) = self.client_id.lock().unwrap().clone() {
+            return Ok(id);
+        }
+        let id = self.discover_client_id()?;
+        *self.client_id.lock().unwrap() = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Web player'ın JS bundle'larından client_id okunur; kodda sabit anahtar yok.
+    fn discover_client_id(&self) -> Res<String> {
+        let html = self.get_text(WEB_URL)?;
+        let scripts = script_urls(&html);
+        if scripts.is_empty() {
+            return Err("soundcloud.com script listesi bulunamadı".into());
+        }
+        // client_id genelde son bundle'larda olur
+        for url in scripts.iter().rev() {
+            if let Ok(js) = self.get_text(url) {
+                if let Some(id) = find_client_id(&js) {
+                    return Ok(id);
+                }
+            }
+        }
+        Err("client_id bulunamadı (web player değişmiş olabilir)".into())
+    }
+
+    fn get_text(&self, url: &str) -> Res<String> {
+        self.agent.get(url).call().map_err(es)?.into_string().map_err(es)
+    }
+
+    pub fn get_bytes(&self, url: &str) -> Res<Vec<u8>> {
+        let resp = self.agent.get(url).call().map_err(es)?;
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take(MAX_BODY)
+            .read_to_end(&mut buf)
+            .map_err(es)?;
+        Ok(buf)
+    }
+
+    fn get_bytes_retry(&self, url: &str) -> Res<Vec<u8>> {
+        self.get_bytes(url).or_else(|_| self.get_bytes(url))
+    }
+
+    /// api-v2 GET; 401/403'te client_id bir kez yenilenip tekrar denenir.
+    fn api<T: DeserializeOwned>(&self, url: &str, params: &[(&str, &str)]) -> Res<T> {
+        for attempt in 0..2 {
+            let cid = self.client_id()?;
+            let mut req = self
+                .agent
+                .get(url)
+                .set("Accept", "application/json")
+                .set("Origin", "https://soundcloud.com")
+                .set("Referer", WEB_URL);
+            for (k, v) in params {
+                req = req.query(k, v);
+            }
+            req = req.query("client_id", &cid);
+            match req.call() {
+                Ok(resp) => return resp.into_json::<T>().map_err(es),
+                Err(ureq::Error::Status(code, _)) if (code == 401 || code == 403) && attempt == 0 => {
+                    *self.client_id.lock().unwrap() = None;
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    let short = url.split('?').next().unwrap_or(url);
+                    return Err(format!("HTTP {code} ({short})"));
+                }
+                Err(e) => return Err(es(e)),
+            }
+        }
+        Err("client_id yenilendi ama istek yine reddedildi".into())
+    }
+
+    pub fn search(&self, q: &str, offset: u32) -> Res<Vec<Track>> {
+        let (limit, offset) = (PAGE.to_string(), offset.to_string());
+        let page: Page = self.api(
+            &format!("{API_URL}/search/tracks"),
+            &[
+                ("q", q),
+                ("limit", &limit),
+                ("offset", &offset),
+                ("linked_partitioning", "1"),
+            ],
+        )?;
+        Ok(tracks_from(page.collection))
+    }
+
+    /// Parça, playlist/albüm veya profil linkini çözer → (başlık, parçalar).
+    pub fn resolve(&self, input: &str) -> Res<(String, Vec<Track>)> {
+        let mut url = input.trim().replace("://m.soundcloud.com", "://soundcloud.com");
+        if url.contains("on.soundcloud.com") {
+            // kısa link: yönlendirmeyi takip edip son adresi al
+            url = self.agent.get(&url).call().map_err(es)?.get_url().to_owned();
+        }
+        let v: Value = self.api(&format!("{API_URL}/resolve"), &[("url", url.as_str())])?;
+        let kind = v["kind"].as_str().unwrap_or_default().to_owned();
+        match kind.as_str() {
+            "track" => {
+                let t: Track = serde_json::from_value(v).map_err(es)?;
+                Ok((t.title().to_owned(), vec![t]))
+            }
+            "playlist" | "system-playlist" => {
+                let title = v["title"].as_str().unwrap_or("Playlist").to_owned();
+                let raw = v["tracks"].as_array().cloned().unwrap_or_default();
+                Ok((title, self.fill_stubs(tracks_from(raw))?))
+            }
+            "user" => {
+                let id = v["id"].as_u64().ok_or("kullanıcı id'si yok")?;
+                let name = v["username"].as_str().unwrap_or("Profil").to_owned();
+                let page: Page = self.api(&format!("{API_URL}/users/{id}/tracks"), &[("limit", "50")])?;
+                Ok((format!("{name} — parçalar"), tracks_from(page.collection)))
+            }
+            other => Err(format!("bu link türü desteklenmiyor: {other}")),
+        }
+    }
+
+    fn fill_stubs(&self, mut tracks: Vec<Track>) -> Res<Vec<Track>> {
+        let ids: Vec<u64> = tracks.iter().filter(|t| t.is_stub()).map(|t| t.id).collect();
+        for chunk in ids.chunks(50) {
+            let joined = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+            let full: Vec<Value> = self.api(&format!("{API_URL}/tracks"), &[("ids", &joined)])?;
+            for f in tracks_from(full) {
+                if let Some(slot) = tracks.iter_mut().find(|t| t.id == f.id) {
+                    *slot = f;
+                }
+            }
+        }
+        tracks.retain(|t| !t.is_stub()); // erişilemeyen parçalar düşer
+        Ok(tracks)
+    }
+
+    /// Parçanın sesini belleğe indirir (AAC fMP4 veya MP3). progress: binde.
+    pub fn fetch_audio(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
+        let tc = t
+            .pick_transcoding()
+            .ok_or_else(|| format!("desteklenen format yok [{}]", t.transcoding_summary()))?;
+
+        #[derive(Deserialize)]
+        struct StreamUrl {
+            url: String,
+        }
+        let mut params: Vec<(&str, &str)> = Vec::new();
+        if let Some(auth) = t.track_authorization.as_deref() {
+            params.push(("track_authorization", auth));
+        }
+        let stream: StreamUrl = self.api(&tc.url, &params)?;
+
+        let bytes = if tc.protocol() == "progressive" {
+            self.download_progressive(&stream.url, progress, cancel)?
+        } else {
+            self.download_hls(&stream.url, progress, cancel)?
+        };
+        if bytes.first() == Some(&0x47) {
+            return Err("MPEG-TS segmentleri desteklenmiyor".into());
+        }
+        Ok(bytes)
+    }
+
+    fn download_progressive(&self, url: &str, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
+        let resp = self.agent.get(url).call().map_err(es)?;
+        let total: Option<u64> = resp.header("Content-Length").and_then(|v| v.parse().ok());
+        let mut reader = resp.into_reader().take(MAX_BODY);
+        let mut buf = Vec::with_capacity(total.unwrap_or(0).min(MAX_BODY) as usize);
+        let mut chunk = [0u8; 32 * 1024];
+        loop {
+            if cancel.load(Relaxed) {
+                return Err("iptal".into());
+            }
+            let n = reader.read(&mut chunk).map_err(es)?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(total) = total {
+                progress.store((buf.len() as u64 * 1000 / total.max(1)).min(1000) as u32, Relaxed);
+            }
+        }
+        Ok(buf)
+    }
+
+    fn download_hls(&self, url: &str, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
+        let mut playlist_url = url.to_owned();
+        let mut text = self.get_text(&playlist_url)?;
+        if let Some(variant) = master_variant(&text) {
+            playlist_url = join_url(&playlist_url, &variant);
+            text = self.get_text(&playlist_url)?;
+        }
+        let pl = parse_media_playlist(&text)?;
+        let mut urls = Vec::with_capacity(pl.segments.len() + 1);
+        if let Some(init) = &pl.init {
+            urls.push(join_url(&playlist_url, init));
+        }
+        urls.extend(pl.segments.iter().map(|s| join_url(&playlist_url, s)));
+
+        let parts = self.fetch_parallel(&urls, progress, cancel)?;
+        let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            out.extend_from_slice(&part);
+        }
+        Ok(out)
+    }
+
+    /// Segmentleri sırayı koruyarak HLS_WORKERS thread ile indirir.
+    fn fetch_parallel(
+        &self,
+        urls: &[String],
+        progress: &AtomicU32,
+        cancel: &AtomicBool,
+    ) -> Res<Vec<Vec<u8>>> {
+        let n = urls.len();
+        let slots: Vec<Mutex<Option<Vec<u8>>>> = (0..n).map(|_| Mutex::new(None)).collect();
+        let next = AtomicUsize::new(0);
+        let done = AtomicUsize::new(0);
+        let first_err: Mutex<Option<String>> = Mutex::new(None);
+
+        std::thread::scope(|s| {
+            for _ in 0..HLS_WORKERS.min(n) {
+                s.spawn(|| loop {
+                    if cancel.load(Relaxed) || first_err.lock().unwrap().is_some() {
+                        return;
+                    }
+                    let i = next.fetch_add(1, Relaxed);
+                    if i >= n {
+                        return;
+                    }
+                    match self.get_bytes_retry(&urls[i]) {
+                        Ok(bytes) => {
+                            *slots[i].lock().unwrap() = Some(bytes);
+                            let d = done.fetch_add(1, Relaxed) + 1;
+                            progress.store((d * 1000 / n) as u32, Relaxed);
+                        }
+                        Err(e) => {
+                            first_err.lock().unwrap().get_or_insert(e);
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        if cancel.load(Relaxed) {
+            return Err("iptal".into());
+        }
+        if let Some(e) = first_err.into_inner().unwrap() {
+            return Err(format!("segment indirilemedi: {e}"));
+        }
+        slots
+            .into_iter()
+            .map(|m| m.into_inner().unwrap().ok_or_else(|| "eksik segment".to_string()))
+            .collect()
+    }
+
+    /// wave.sndcdn.com JSON → 0..1 arası `buckets` değer.
+    pub fn waveform(&self, url: &str, buckets: usize) -> Res<Vec<f32>> {
+        #[derive(Deserialize)]
+        struct Wave {
+            #[serde(default)]
+            height: f32,
+            samples: Vec<f32>,
+        }
+        let w: Wave = serde_json::from_str(&self.get_text(url)?).map_err(es)?;
+        let peak = if w.height > 0.0 {
+            w.height
+        } else {
+            w.samples.iter().copied().fold(1.0, f32::max)
+        };
+        let out: Vec<f32> = downsample_max(&w.samples, buckets)
+            .into_iter()
+            .map(|v| (v / peak).clamp(0.0, 1.0))
+            .collect();
+        if out.is_empty() {
+            return Err("boş dalga formu".into());
+        }
+        Ok(out)
+    }
+}
