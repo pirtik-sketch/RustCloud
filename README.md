@@ -21,6 +21,10 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Feed and search results as waveform cards (click the waveform to seek), playlist and artist pages with the gradient banner and numbered track rows, Library tabs (Overview, Likes, Playlists, Following, Followers, History)
 - Search tracks, or paste a track, playlist, profile or `on.soundcloud.com` link
 - Sign in to browse your feed, likes, playlists, followings and followers; open any artist from a track
+- Artist profiles like soundcloud.com: banner, avatar, verified badge, Spotlight, Popular tracks / Tracks / Albums / Playlists / Reposts tabs, follower counts, bio and links, plus an artist Station
+- Local playlists kept on your computer: create, rename, delete, add from any track's menu, save a SoundCloud playlist or your queue as a local copy
+- Picks up where you left off: the last queue and position come back on start
+- Search suggestions while you type (arrow keys + Enter)
 - "Next up" overlay with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
 - Like, follow and add to playlist open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
 - Visualizer: full-view spectrum + oscilloscope, optional mini visualizer in the player bar
