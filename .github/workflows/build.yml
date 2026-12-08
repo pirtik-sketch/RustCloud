@@ -2,7 +2,11 @@ name: build
 
 on:
   push:
+    branches: ["**"]
   workflow_dispatch:
+  # GitHub'da bir sürüm yayınlanınca exe'ler derlenip o sürüme eklenir
+  release:
+    types: [published]
 
 jobs:
   windows:
@@ -34,8 +38,7 @@ jobs:
           ./target/release/dalga --probe "deep house mix"
 
   release:
-    # v ile başlayan bir etiket gönderilince exe'leri Releases sayfasına koyar
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release'
     needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -53,7 +56,6 @@ jobs:
           files: |
             dalga-windows-x64.exe
             dalga-linux-x64
-          generate_release_notes: true
           body: |
             Windows: `dalga-windows-x64.exe` dosyasını indirip çalıştır (kurulum yok).
             SmartScreen uyarısı çıkarsa: Ek bilgi → Yine de çalıştır.
