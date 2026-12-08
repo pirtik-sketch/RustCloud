@@ -8,7 +8,7 @@
 
 ## Download
 
-Grab the latest build from [**Releases**](https://github.com/pirtik-sketch/Dalga/releases/latest):
+Grab the latest build from [**Releases**](https://github.com/pirtik-sketch/RustCloud/releases/latest):
 
 - **Windows:** download `RustCloud-windows-x64.exe` and run it. No installer, single file.
 - **Linux:** download `RustCloud-linux-x64`, make it executable with `chmod +x RustCloud-linux-x64`, then run it.
