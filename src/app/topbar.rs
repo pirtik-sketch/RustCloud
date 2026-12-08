@@ -37,7 +37,7 @@ impl App {
             ui.painter().rect_filled(rect, 20.0, p.surface);
             if focused {
                 ui.painter()
-                    .rect_stroke(rect, 20.0, egui::Stroke::new(2.0, p.text));
+                    .rect_stroke(rect, 20.0, egui::Stroke::new(2.0_f32, p.text));
             }
             icons::paint(
                 ui.painter(),

@@ -110,6 +110,7 @@ pub struct Track {
     pub duration: Option<u64>,
     pub full_duration: Option<u64>,
     pub playback_count: Option<u64>,
+    #[allow(dead_code)] // ileride tür filtresi için
     pub genre: Option<String>,
     pub policy: Option<String>,
     pub track_authorization: Option<String>,
@@ -500,13 +501,6 @@ impl Sc {
     pub fn related(&self, track: u64) -> Res<Vec<Track>> {
         let page: Page = self.api(&format!("{API_URL}/tracks/{track}/related"), &[("limit", "30")])?;
         Ok(tracks_from(page.collection))
-    }
-
-    pub fn tracks_page_first(&self, url: &str) -> Res<(Vec<Track>, Option<String>)> {
-        match self.track_page(url, true)? {
-            LibPage::Tracks(t, n) => Ok((t, n)),
-            LibPage::Entries(..) => Ok((Vec::new(), None)),
-        }
     }
 
     /// GitHub'daki son sürüm: (etiket, sayfa adresi)

@@ -62,8 +62,6 @@ pub fn art(ui: &Ui, rect: Rect, tex: Option<TextureId>, seed: u64, rounding: f32
 /// Özel kapaklar: beğenilenler (kalp), akış, arama
 pub fn special_art(p: &Painter, rect: Rect, icon: Icon, rounding: f32) {
     let pal = theme::p();
-    let mut mesh_rect = rect;
-    mesh_rect.min.y += 0.0;
     p.rect_filled(rect, rounding, theme::darken(pal.accent, 0.55));
     dgradient(
         p,
@@ -104,7 +102,7 @@ pub fn pill(ui: &mut Ui, text: &str, primary: bool) -> Response {
         .stroke(if primary {
             egui::Stroke::NONE
         } else {
-            egui::Stroke::new(1.0, p.faint)
+            egui::Stroke::new(1.0_f32, p.faint)
         })
         .rounding(16.0)
         .min_size(vec2(0.0, 32.0));

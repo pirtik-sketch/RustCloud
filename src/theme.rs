@@ -117,11 +117,11 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     };
     v.panel_fill = p.bg;
     v.window_fill = p.surface;
-    v.window_stroke = Stroke::new(1.0, p.outline);
+    v.window_stroke = Stroke::new(1.0_f32, p.outline);
     v.extreme_bg_color = p.surface;
     v.faint_bg_color = p.card;
     v.selection.bg_fill = p.accent;
-    v.selection.stroke = Stroke::new(1.0, p.on_accent);
+    v.selection.stroke = Stroke::new(1.0_f32, p.on_accent);
     v.hyperlink_color = p.accent;
     v.override_text_color = None;
     for w in [
@@ -133,7 +133,7 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
         w.fg_stroke.color = p.text;
     }
     v.widgets.noninteractive.fg_stroke.color = p.secondary;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.outline);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.outline);
     v.widgets.inactive.weak_bg_fill = p.surface;
     v.widgets.inactive.bg_fill = p.surface_hi;
     v.widgets.hovered.weak_bg_fill = p.surface_hi;

@@ -287,7 +287,8 @@ impl App {
                 .painter()
                 .layout_no_wrap(self.badge.clone(), theme::bold(11.0), p.secondary);
             let (br, _) = ui.allocate_exact_size(g.size() + vec2(12.0, 6.0), Sense::hover());
-            ui.painter().rect_stroke(br, 4.0, egui::Stroke::new(1.0, p.faint));
+            ui.painter()
+                .rect_stroke(br, 4.0, egui::Stroke::new(1.0_f32, p.faint));
             ui.painter().galley(br.center() - g.size() / 2.0, g, p.secondary);
         }
         // küçük görselleştirici

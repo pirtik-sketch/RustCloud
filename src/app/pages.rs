@@ -788,7 +788,7 @@ impl App {
                             ui.painter().rect_stroke(
                                 br,
                                 11.0,
-                                egui::Stroke::new(1.0, if h.hovered() { p.text } else { p.faint }),
+                                egui::Stroke::new(1.0_f32, if h.hovered() { p.text } else { p.faint }),
                             );
                             ui.painter().galley(br.center() - g.size() / 2.0, g, p.text);
                             if h.clicked() {
@@ -994,7 +994,7 @@ fn table_head(ui: &egui::Ui, r: Rect, logged_in: bool) {
             pos2(r.left() + 8.0, r.bottom() - 4.0),
             pos2(r.right() - 8.0, r.bottom() - 4.0),
         ],
-        egui::Stroke::new(1.0, p.outline),
+        egui::Stroke::new(1.0_f32, p.outline),
     );
 }
 

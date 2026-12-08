@@ -55,7 +55,7 @@ fn section(
         } else {
             p.card
         })
-        .stroke(Stroke::new(1.0, p.outline))
+        .stroke(Stroke::new(1.0_f32, p.outline))
         .rounding(10.0)
         .inner_margin(Margin {
             left: 20.0,
@@ -122,6 +122,16 @@ impl App {
                             ui.add_space(6.0);
                             ui.label(RichText::new(&me.username).font(theme::bold(16.0)).color(p.text));
                             ui.label(RichText::new(tf!("{} olarak bağlandı", "Connected as {}", me.username)).size(12.0).color(p.secondary));
+                            ui.label(
+                                RichText::new(tf!(
+                                    "{} takipçi · {} takip",
+                                    "{} followers · {} following",
+                                    crate::util::fmt_count(me.followers_count.unwrap_or(0)),
+                                    crate::util::fmt_count(me.followings_count.unwrap_or(0))
+                                ))
+                                .size(12.0)
+                                .color(p.secondary),
+                            );
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if widgets::pill(ui, t!("Oturumu kapat", "Sign out"), false).clicked() {
@@ -242,7 +252,7 @@ impl App {
                             let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                             ui.painter().circle_filled(r.center(), 11.0, *c);
                             if sel {
-                                ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(2.0, p.text));
+                                ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(2.0_f32, p.text));
                             }
                             if resp.on_hover_text(if i18n::en() { *en } else { *tr }).clicked() {
                                 self.settings.accent = theme::rgb_u32(*c);

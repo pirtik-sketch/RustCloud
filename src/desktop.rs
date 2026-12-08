@@ -125,11 +125,6 @@ impl Desktop {
         #[cfg(windows)]
         win::show(self.hwnd.load(Ordering::Relaxed), false);
     }
-
-    pub fn show_window(&self) {
-        #[cfg(windows)]
-        win::show(self.hwnd.load(Ordering::Relaxed), true);
-    }
 }
 
 fn window_handle(frame: &eframe::Frame) -> isize {

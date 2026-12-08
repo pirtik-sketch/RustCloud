@@ -1415,7 +1415,7 @@ impl App {
     fn keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         let typing = ctx.wants_keyboard_input();
-        let mut act = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        let act = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         if act(Modifiers::COMMAND, Key::M) {
             let on = !self.mini;
             self.set_mini(on);
