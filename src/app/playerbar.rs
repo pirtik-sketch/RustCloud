@@ -31,7 +31,7 @@ impl App {
                 let r = Rect::from_center_size(full.center(), vec2(w - 32.0, full.height()));
                 let controls = Rect::from_min_size(r.min, vec2(176.0, r.height()));
                 let info_w = (r.width() * 0.30).clamp(240.0, 380.0);
-                let tools_w = 150.0
+                let tools_w = 190.0
                     + if self.settings.bar_viz != BarViz::Off && self.current().is_some() {
                         70.0
                     } else {
@@ -301,6 +301,7 @@ impl App {
             self.open_visualizer();
         }
         self.sleep_button(ui);
+        self.speed_button(ui);
         self.volume_button(ui);
         if self.settings.bar_viz != BarViz::Off && self.current().is_some() {
             let (vr, resp) = ui.allocate_exact_size(vec2(64.0, 26.0), Sense::click());
@@ -331,6 +332,65 @@ impl App {
                 };
                 self.save_settings();
             }
+        }
+    }
+
+    /// Çalma hızı: "1x" yazısı; tıklayınca hazır hızlar
+    fn speed_button(&mut self, ui: &mut egui::Ui) {
+        let p = theme::p();
+        let v = self.settings.speed;
+        let text = if (v - v.round()).abs() < 0.001 {
+            format!("{v:.0}x")
+        } else {
+            format!("{v}x")
+        };
+        let active = (v - 1.0).abs() > 0.001;
+        let g = ui.painter().layout_no_wrap(
+            text,
+            theme::bold(11.0),
+            if active { p.accent } else { p.secondary },
+        );
+        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 10.0, 28.0), Sense::click());
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(r.shrink2(vec2(0.0, 4.0)), 3.0, p.surface_hi);
+        }
+        ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+        let resp = resp.on_hover_text(t!("Çalma hızı", "Playback speed"));
+        let popup = ui.make_persistent_id("speed_popup");
+        if resp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        let mut choice = None;
+        egui::popup_above_or_below_widget(
+            ui,
+            popup,
+            &resp,
+            egui::AboveOrBelow::Above,
+            egui::PopupCloseBehavior::CloseOnClick,
+            |ui| {
+                ui.set_min_width(150.0);
+                ui.label(
+                    RichText::new(t!("Çalma hızı", "Playback speed"))
+                        .size(12.0)
+                        .color(p.secondary),
+                );
+                for (s, name) in [
+                    (0.75, t!("0.75x · slowed", "0.75x · slowed")),
+                    (0.85, "0.85x"),
+                    (1.0, t!("1x · normal", "1x · normal")),
+                    (1.1, "1.1x"),
+                    (1.25, t!("1.25x · nightcore", "1.25x · nightcore")),
+                    (1.5, "1.5x"),
+                ] {
+                    if ui.selectable_label((v - s).abs() < 0.001, name).clicked() {
+                        choice = Some(s);
+                    }
+                }
+            },
+        );
+        if let Some(s) = choice {
+            self.set_speed(s);
         }
     }
 

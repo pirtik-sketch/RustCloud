@@ -6,6 +6,7 @@
 use rodio::source::SeekError;
 use rodio::Source;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
@@ -74,9 +75,39 @@ pub struct SymSource {
     scratch: Option<SampleBuffer<f32>>,
     buf: Vec<f32>,
     pos: usize,
+    /// çıkışa verilen örnek sayısı (interleaved); hızdan bağımsız gerçek konum için
+    consumed: u64,
+    counter: Arc<AtomicU64>,
+}
+
+/// SymSource'un konumunu dışarıdan okumak için (ses thread'i hız değişse de doğru konumu verir)
+#[derive(Clone)]
+pub struct PosHandle {
+    counter: Arc<AtomicU64>,
+    pub rate: u32,
+    pub channels: u16,
+}
+
+impl PosHandle {
+    pub fn get(&self) -> Duration {
+        let frames = self.counter.load(Relaxed) / self.channels.max(1) as u64;
+        Duration::from_secs_f64(frames as f64 / self.rate.max(1) as f64)
+    }
 }
 
 impl SymSource {
+    pub fn pos_handle(&self) -> PosHandle {
+        PosHandle {
+            counter: self.counter.clone(),
+            rate: self.rate,
+            channels: self.channels,
+        }
+    }
+
+    pub fn total(&self) -> Option<Duration> {
+        self.total
+    }
+
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
         let data: Arc<[u8]> = bytes.into();
         let o = open(&data)?;
@@ -101,6 +132,8 @@ impl SymSource {
             scratch: None,
             buf: Vec::new(),
             pos: 0,
+            consumed: 0,
+            counter: Arc::new(AtomicU64::new(0)),
         };
         // İlk paketi çöz: AAC'de kanal sayısı çoğu zaman ancak burada kesinleşir
         if !src.refill() {
@@ -156,6 +189,8 @@ impl SymSource {
         self.buf.clear();
         self.pos = 0;
         let target_s = target.as_secs_f64();
+        self.consumed = (target_s * self.rate as f64) as u64 * self.channels as u64;
+        self.counter.store(self.consumed, Relaxed);
         loop {
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
@@ -215,6 +250,10 @@ impl Iterator for SymSource {
         }
         let s = self.buf[self.pos];
         self.pos += 1;
+        self.consumed += 1;
+        if self.consumed % 512 == 0 {
+            self.counter.store(self.consumed, Relaxed);
+        }
         Some(s)
     }
 }

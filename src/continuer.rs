@@ -1,4 +1,7 @@
-//! Rust, continuer.rs, pencere gizliyken (tepsi) arayüz çalışmasa da sıradaki parçaya geçen arka plan iş parçacığı
+//! Rust, continuer.rs, arka plan iş parçacığı:
+//! 1) çalan parça bitmeden ~30 sn önce sıradakini indirip ses thread'ine hazırlar (boşluksuz/geçişli çalma),
+//!    ses thread'i geçince yeni parçayı benimser;
+//! 2) pencere gizliyken (tepsi) arayüz çalışmasa da parça bitince sıradakine geçer.
 
 use crate::player::Player;
 use crate::sc::{Sc, Track};
@@ -9,6 +12,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Arayüz bu kadar süre kare çizmediyse "uyuyor" sayılır.
 const UI_STALE: Duration = Duration::from_secs(2);
+/// Sıradaki parçayı bitişten bu kadar (+ geçiş süresi) önce hazırlamaya başla
+const PREFETCH_LEAD: Duration = Duration::from_secs(30);
+
+/// Hazırlanan sıradaki parça
+#[derive(Clone, Copy, PartialEq)]
+pub struct Plan {
+    /// hazırlık hangi parça çalarken yapıldı
+    pub base_gen: u64,
+    /// geçince parçanın alacağı nesil
+    pub next_gen: u64,
+    pub idx: usize,
+    pub track_id: u64,
+}
 
 pub struct Shared {
     pub queue: Arc<Vec<Track>>,
@@ -22,8 +38,13 @@ pub struct Shared {
     pub ui_alive: Instant,
     /// arayüz uyurken medya tuşundan gelen "sonraki" isteği
     pub skip_next: bool,
-    /// devam ettirici yeni bir parça başlattı; arayüz uyanınca bunu benimser
+    /// devam ettirici yeni bir parçaya geçti; arayüz uyanınca bunu benimser
     pub advanced: bool,
+    pub plan: Option<Plan>,
+    /// geçiş süresi (0 = boşluksuz)
+    pub fade: Duration,
+    /// disk önbelleğinde tutulacak parça sayısı (0 = kapalı)
+    pub cache_keep: usize,
 }
 
 pub struct Continuer {
@@ -43,6 +64,9 @@ impl Continuer {
             ui_alive: Instant::now(),
             skip_next: false,
             advanced: false,
+            plan: None,
+            fade: Duration::ZERO,
+            cache_keep: 0,
         }));
         let s = shared.clone();
         let _ = std::thread::Builder::new()
@@ -52,6 +76,22 @@ impl Continuer {
     }
 }
 
+fn next_rand(rng: &mut u64) -> u64 {
+    *rng ^= *rng << 13;
+    *rng ^= *rng >> 7;
+    *rng ^= *rng << 17;
+    *rng
+}
+
+/// Sıradaki parçanın indeksi (tek tekrar modunda aynı parça)
+fn pick(sh: &Shared, cur: usize, ended_or_auto: bool, rng: &mut u64) -> Option<usize> {
+    if ended_or_auto && sh.repeat_one {
+        return Some(cur);
+    }
+    let playable: Vec<bool> = sh.queue.iter().map(Track::is_playable).collect();
+    pick_next(&playable, cur, sh.shuffle, sh.repeat_all, next_rand(rng))
+}
+
 fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
     let mut rng = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,8 +99,84 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
         .unwrap_or(7)
         | 1;
     loop {
-        std::thread::sleep(Duration::from_millis(500));
-        // ne yapılacağına karar ver (kilit kısa tutulur)
+        std::thread::sleep(Duration::from_millis(300));
+        let st = player.status();
+
+        // --- 1) ses thread'i hazırlanan parçaya geçtiyse benimse
+        {
+            let mut sh = shared.lock().unwrap();
+            if let Some(plan) = sh.plan {
+                if st.gen == plan.next_gen && sh.gen == plan.base_gen {
+                    sh.gen = plan.next_gen;
+                    // sıra bu arada değiştiyse parçayı kimliğinden bul
+                    let idx = if sh.queue.get(plan.idx).map(|t| t.id) == Some(plan.track_id) {
+                        Some(plan.idx)
+                    } else {
+                        sh.queue.iter().position(|t| t.id == plan.track_id)
+                    };
+                    sh.cur = idx.or(sh.cur);
+                    sh.plan = None;
+                    sh.advanced = true;
+                } else if sh.gen != plan.base_gen && sh.gen != plan.next_gen {
+                    // arayüz bu arada başka bir parça başlattı
+                    sh.plan = None;
+                }
+            }
+        }
+
+        // --- 2) bitişe yaklaşıldıysa sıradakini hazırla
+        let prep = {
+            let mut sh = shared.lock().unwrap();
+            let near_end = match (st.total, sh.queue.get(sh.cur.unwrap_or(usize::MAX))) {
+                (Some(total), _) => total.saturating_sub(st.pos) <= PREFETCH_LEAD + sh.fade,
+                (None, Some(t)) => {
+                    Duration::from_millis(t.duration_ms()).saturating_sub(st.pos) <= PREFETCH_LEAD + sh.fade
+                }
+                _ => false,
+            };
+            let ready =
+                st.gen == sh.gen && st.active && sh.plan.is_none() && !sh.stop_after_track && near_end;
+            match (ready, sh.cur) {
+                (true, Some(cur)) => match pick(&sh, cur, true, &mut rng) {
+                    Some(idx) => {
+                        let plan = Plan {
+                            base_gen: sh.gen,
+                            next_gen: sh.gen + 1,
+                            idx,
+                            track_id: sh.queue[idx].id,
+                        };
+                        sh.plan = Some(plan);
+                        Some((plan, sh.queue[idx].clone(), sh.fade, sh.cache_keep))
+                    }
+                    None => None,
+                },
+                _ => None,
+            }
+        };
+        if let Some((plan, track, fade, keep)) = prep {
+            let (shared, sc, player) = (shared.clone(), sc.clone(), player.clone());
+            let _ = std::thread::Builder::new()
+                .name("prefetch".into())
+                .spawn(move || {
+                    let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
+                    match crate::cache::fetch(&sc, &track, &progress, &cancel, keep) {
+                        Ok(bytes) => {
+                            if shared.lock().unwrap().plan == Some(plan) {
+                                player.queue_next(plan.base_gen, plan.next_gen, bytes, fade);
+                            }
+                        }
+                        Err(_) => {
+                            // hazırlanamadı: plan bırakılır, parça bitince normal yoldan geçilir
+                            let mut sh = shared.lock().unwrap();
+                            if sh.plan == Some(plan) {
+                                sh.plan = None;
+                            }
+                        }
+                    }
+                });
+        }
+
+        // --- 3) arayüz uyurken parça bitti / "sonraki" istendi
         let job = {
             let mut sh = shared.lock().unwrap();
             if sh.ui_alive.elapsed() < UI_STALE {
@@ -76,26 +192,20 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
                 continue;
             }
             let Some(cur) = sh.cur else { continue };
-            let next = if ended && sh.repeat_one {
-                Some(cur)
-            } else {
-                rng ^= rng << 13;
-                rng ^= rng >> 7;
-                rng ^= rng << 17;
-                let playable: Vec<bool> = sh.queue.iter().map(Track::is_playable).collect();
-                pick_next(&playable, cur, sh.shuffle, sh.repeat_all, rng)
+            let Some(i) = pick(&sh, cur, ended, &mut rng) else {
+                continue;
             };
-            let Some(i) = next else { continue };
             let track = sh.queue[i].clone();
             sh.gen += 1;
             sh.cur = Some(i);
+            sh.plan = None;
             sh.advanced = true;
-            (sh.gen, track)
+            (sh.gen, track, sh.cache_keep)
         };
-        let (gen, track) = job;
+        let (gen, track, keep) = job;
         player.stop();
         let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
-        if let Ok(bytes) = sc.fetch_audio(&track, &progress, &cancel) {
+        if let Ok(bytes) = crate::cache::fetch(&sc, &track, &progress, &cancel, keep) {
             // bu arada arayüz uyanıp başka bir parça başlattıysa eski işi bırak
             if shared.lock().unwrap().gen == gen {
                 player.load(gen, bytes);

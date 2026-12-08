@@ -52,6 +52,12 @@ pub struct Settings {
     pub shuffle: bool,
     pub repeat: u8,
     pub resume: bool,
+    /// parçalar arası geçiş, saniye (0 = boşluksuz)
+    pub crossfade: u32,
+    /// çalma hızı (0.5–2.0)
+    pub speed: f32,
+    /// disk önbelleğinde tutulacak son parça sayısı (0 = kapalı)
+    pub cache_tracks: u32,
 }
 
 impl Default for Settings {
@@ -77,6 +83,9 @@ impl Default for Settings {
             shuffle: false,
             repeat: 0,
             resume: true,
+            crossfade: 0,
+            speed: 1.0,
+            cache_tracks: 20,
         }
     }
 }
@@ -106,6 +115,12 @@ pub fn load() -> Settings {
         s.volume = 0.8;
     }
     s.volume = s.volume.clamp(0.0, 1.0);
+    if !s.speed.is_finite() {
+        s.speed = 1.0;
+    }
+    s.speed = s.speed.clamp(0.5, 2.0);
+    s.crossfade = s.crossfade.min(12);
+    s.cache_tracks = s.cache_tracks.min(200);
     s
 }
 

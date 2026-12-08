@@ -165,6 +165,9 @@ impl App {
                 &[
                     (t!("Otomatik oynatma", "Autoplay"), ""),
                     (t!("Kaldığın yerden devam et", "Resume where you left off"), ""),
+                    (t!("Geçişli çalma", "Crossfade"), "gapless"),
+                    (t!("Çalma hızı", "Playback speed"), "nightcore slowed"),
+                    (t!("Önbellek", "Cache"), "offline"),
                     (t!("Uyku zamanlayıcısı", "Sleep timer"), ""),
                 ],
                 |ui| {
@@ -177,6 +180,35 @@ impl App {
                             if !self.settings.resume {
                                 crate::local::save_resume(&crate::local::Resume::default());
                             }
+                        }
+                    });
+                    row(ui, f, t!("Geçişli çalma", "Crossfade"), t!("Parça biterken sıradaki üst üste binerek başlasın. 0 = geçiş yok, yine de boşluksuz çalar (sıradaki önceden indirilir).", "Overlap the end of a track with the next one. 0 = no overlap, still gapless (the next track is fetched early)."), |ui| {
+                        let s = ui.add(egui::Slider::new(&mut self.settings.crossfade, 0..=12).suffix(t!(" sn", " s")));
+                        changed |= s.drag_stopped() || (s.changed() && !s.dragged());
+                    });
+                    row(ui, f, t!("Çalma hızı", "Playback speed"), t!("Hızlandırınca ses incelir (nightcore), yavaşlatınca kalınlaşır (slowed). Alt çubuktaki hız düğmesinden de değişir.", "Faster raises the pitch (nightcore), slower lowers it (slowed). Also on the player bar."), |ui| {
+                        if self.settings.speed != 1.0 && ui.button(t!("Sıfırla", "Reset")).clicked() {
+                            self.set_speed(1.0);
+                        }
+                        let mut v = self.settings.speed;
+                        let s = ui.add(egui::Slider::new(&mut v, 0.5..=2.0).step_by(0.05).suffix("x"));
+                        if s.changed() {
+                            self.set_speed(v);
+                        }
+                    });
+                    row(ui, f, t!("Önbellek", "Cache"), t!("Son çalınan parçalar diskte tutulur; tekrar çalınca indirmeden anında başlar. 0 = kapalı.", "Recently played tracks are kept on disk and start instantly next time. 0 = off."), |ui| {
+                        if widgets::pill(ui, t!("Temizle", "Clear"), false).clicked() {
+                            crate::cache::clear();
+                            self.cache_usage = None;
+                            self.notify(t!("Önbellek temizlendi", "Cache cleared"), false);
+                        }
+                        let (n, bytes) = *self.cache_usage.get_or_insert_with(crate::cache::usage);
+                        ui.label(RichText::new(tf!("{} parça · {} MB", "{} tracks · {} MB", n, bytes / (1024 * 1024))).size(12.0).color(theme::p().secondary));
+                        let s = ui.add(egui::Slider::new(&mut self.settings.cache_tracks, 0..=100).suffix(t!(" parça", " tracks")));
+                        if s.drag_stopped() || (s.changed() && !s.dragged()) {
+                            changed = true;
+                            crate::cache::prune(self.settings.cache_tracks as usize);
+                            self.cache_usage = None;
                         }
                     });
                     row(ui, f, t!("Uyku zamanlayıcısı", "Sleep timer"), t!("Belirli bir süre sonra ya da parça bitince durdur.", "Stop after a while or when the track ends."), |ui| {

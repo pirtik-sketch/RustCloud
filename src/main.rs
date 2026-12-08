@@ -5,6 +5,7 @@
 mod i18n;
 mod app;
 mod audio;
+mod cache;
 mod continuer;
 mod desktop;
 mod discord;

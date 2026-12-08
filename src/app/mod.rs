@@ -303,6 +303,10 @@ pub struct App {
     resume_pos: Option<(u64, u64)>,
     resume_saved: Instant,
     resume_dirty: bool,
+    /// hazırlanan sıradaki parça geçersiz (sıra/karıştırma değişti ya da elle parça başlatıldı)
+    plan_reset: bool,
+    plan_sig: (usize, bool, u8),
+    cache_usage: Option<(usize, u64)>,
     suggest: Vec<String>,
     suggest_q: String,
     suggest_due: Option<Instant>,
@@ -370,6 +374,7 @@ impl App {
             tap.clone(),
         );
         player.set_volume(settings.volume * settings.volume);
+        player.set_speed(settings.speed);
         let rng = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos() as u64)
@@ -422,6 +427,9 @@ impl App {
             resume_pos: None,
             resume_saved: Instant::now(),
             resume_dirty: false,
+            plan_reset: false,
+            plan_sig: (0, false, 0),
+            cache_usage: None,
             suggest: Vec::new(),
             suggest_q: String::new(),
             suggest_due: None,
@@ -587,7 +595,14 @@ impl App {
         }
     }
 
+    fn set_speed(&mut self, v: f32) {
+        self.settings.speed = (v.clamp(0.5, 2.0) * 100.0).round() / 100.0;
+        self.player.set_speed(self.settings.speed);
+        self.save_settings();
+    }
+
     fn open_settings(&mut self) {
+        self.cache_usage = None;
         if self.page.view != View::Settings {
             self.navigate(Page::simple(View::Settings));
         }
@@ -1248,6 +1263,7 @@ impl App {
         };
         self.cur = Some(i);
         self.resume_dirty = true;
+        self.plan_reset = true;
         self.gen += 1;
         let gen = self.gen;
         self.cancel.store(true, Relaxed);
@@ -1258,9 +1274,10 @@ impl App {
         self.player.stop();
         let (sc, cancel, progress) = (self.sc.clone(), self.cancel.clone(), self.load_progress.clone());
         let t = track.clone();
+        let keep = self.settings.cache_tracks as usize;
         self.spawn(move || Msg::Audio {
             gen,
-            res: sc.fetch_audio(&t, &progress, &cancel),
+            res: crate::cache::fetch(&sc, &t, &progress, &cancel, keep),
         });
         self.fetch_wave(&track);
     }
@@ -1777,11 +1794,32 @@ impl App {
             c.repeat_one = self.repeat == Repeat::One;
             c.stop_after_track = self.sleep == Sleep::EndOfTrack;
             c.skip_next = false;
+            c.fade = Duration::from_secs(self.settings.crossfade as u64);
+            c.cache_keep = self.settings.cache_tracks as usize;
+            // sıra, karıştırma ya da tekrar değiştiyse hazırlanan sıradaki geçersiz
+            let sig = (
+                Arc::as_ptr(&self.queue) as usize,
+                self.shuffle,
+                self.repeat.to_u8(),
+            );
+            let hard = std::mem::take(&mut self.plan_reset);
+            if hard || sig != self.plan_sig {
+                self.plan_sig = sig;
+                // sink'e eklenmiş (boşluksuz) hazırlık geri alınamaz; elle başlatma zaten onu durdurur
+                if c.plan.is_some() && (hard || !self.pstat.queued_locked) {
+                    c.plan = None;
+                    self.player.clear_queued();
+                }
+            }
         }
         if adopt.is_some() {
+            self.resume_dirty = true;
+            self.resume_pos = None;
             if let Some(t) = self.current().cloned() {
                 self.badge = t.transcoding_badge();
                 self.fetch_wave(&t);
+                history::push(&mut self.history, t);
+                history::save(&self.history);
             }
         }
     }

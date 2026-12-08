@@ -1,6 +1,8 @@
-//! Rust, player.rs, rodio 0.20 ses thread'i — OutputStream !Send olduğu için kendi thread'inde yaşar
+//! Rust, player.rs, rodio 0.20 ses thread'i — OutputStream !Send olduğu için kendi thread'inde yaşar.
+//! Sıradaki parça önceden verilebilir (queue_next): geçiş süresi 0 ise aynı sink'e eklenip boşluksuz,
+//! değilse ikinci sink'le eşit güçte geçiş (crossfade) yapılır. Konum, hızdan bağımsız SymSource sayacından okunur.
 
-use crate::audio::SymSource;
+use crate::audio::{PosHandle, SymSource};
 use crate::eq::{EqShared, EqSource};
 use crate::viz::{Tap, TapSource};
 use rodio::{OutputStream, Sink};
@@ -9,20 +11,33 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
 
 const TICK: Duration = Duration::from_millis(100);
+const FADE_TICK: Duration = Duration::from_millis(25);
 
 enum Cmd {
-    Load { gen: u64, bytes: Vec<u8> },
+    Load {
+        gen: u64,
+        bytes: Vec<u8>,
+    },
     Toggle,
     Play,
     Pause,
     Seek(Duration),
     Volume(f32),
+    Speed(f32),
     Stop,
+    /// `after` nesli çalarken sıradaki parçayı hazırla
+    QueueNext {
+        after: u64,
+        gen: u64,
+        bytes: Vec<u8>,
+        fade: Duration,
+    },
+    ClearQueued,
 }
 
 #[derive(Clone, Default)]
@@ -32,6 +47,12 @@ pub struct Status {
     pub pos: Duration,
     pub paused: bool,
     pub active: bool,
+    /// çalan parçanın çözücüden gelen süresi (bilinmiyorsa None)
+    pub total: Option<Duration>,
+    /// sıraya hazırlanmış parçanın nesli
+    pub queued: Option<u64>,
+    /// hazırlanan parça sink'e eklendi (boşluksuz), artık geri alınamaz
+    pub queued_locked: bool,
 }
 
 #[derive(Default)]
@@ -96,6 +117,21 @@ impl Player {
     pub fn stop(&self) {
         let _ = self.tx.send(Cmd::Stop);
     }
+    pub fn set_speed(&self, v: f32) {
+        let _ = self.tx.send(Cmd::Speed(v));
+    }
+    /// Sıradaki parça: şu an `after` nesli çalıyorsa sonunda (ya da son `fade` içinde) `gen` olarak başlar
+    pub fn queue_next(&self, after: u64, gen: u64, bytes: Vec<u8>, fade: Duration) {
+        let _ = self.tx.send(Cmd::QueueNext {
+            after,
+            gen,
+            bytes,
+            fade,
+        });
+    }
+    pub fn clear_queued(&self) {
+        let _ = self.tx.send(Cmd::ClearQueued);
+    }
 
     pub fn status(&self) -> Status {
         self.shared.lock().unwrap().status.clone()
@@ -122,6 +158,30 @@ pub fn panic_text(p: &Box<dyn Any + Send>) -> String {
     }
 }
 
+/// Çalan parça: sink + konum sayacı
+struct Playing {
+    sink: Sink,
+    pos: PosHandle,
+    total: Option<Duration>,
+}
+
+/// Hazırlanmış sıradaki parça
+struct Queued {
+    gen: u64,
+    /// crossfade modunda geçiş anına kadar burada bekler; boşluksuz modda sink'e eklenmiştir (None)
+    source: Option<SymSource>,
+    fade: Duration,
+    /// boşluksuz modda kaynak zaten aynı sink'e eklendi; konum sayacı burada bekler
+    appended: Option<(PosHandle, Option<Duration>)>,
+}
+
+/// Sesi kısılarak biten eski parça
+struct Fading {
+    sink: Sink,
+    start: Instant,
+    dur: Duration,
+}
+
 fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<EqShared>, tap: Arc<Tap>) {
     let report = |msg: String| {
         shared.lock().unwrap().error = Some(msg);
@@ -141,32 +201,45 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<
         }
     };
 
-    let mut sink: Option<Sink> = None;
+    let decode = |bytes: Vec<u8>| -> Result<SymSource, String> {
+        // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
+        match panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes))) {
+            Ok(r) => r,
+            Err(p) => Err(tf!("çözücü çöktü: {}", "decoder crashed: {}", panic_text(&p))),
+        }
+    };
+    let chain = |src: SymSource| TapSource::new(EqSource::new(src, eq.clone()), tap.clone());
+
+    let mut cur: Option<Playing> = None;
+    let mut queued: Option<Queued> = None;
+    let mut fading: Option<Fading> = None;
     let mut volume = 0.64_f32;
+    let mut speed = 1.0_f32;
     let mut gen = 0_u64;
     let mut end_reported = true;
 
     loop {
-        match rx.recv_timeout(TICK) {
+        let tick = if fading.is_some() { FADE_TICK } else { TICK };
+        match rx.recv_timeout(tick) {
             Ok(Cmd::Load { gen: g, bytes }) => {
-                if let Some(old) = sink.take() {
-                    old.stop();
+                if let Some(old) = cur.take() {
+                    old.sink.stop();
                 }
+                if let Some(f) = fading.take() {
+                    f.sink.stop();
+                }
+                queued = None;
                 gen = g;
                 end_reported = true;
                 shared.lock().unwrap().ended = None;
-                // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
-                let decoded = panic::catch_unwind(AssertUnwindSafe(|| SymSource::new(bytes)));
-                let decoded = match decoded {
-                    Ok(r) => r,
-                    Err(p) => Err(tf!("çözücü çöktü: {}", "decoder crashed: {}", panic_text(&p))),
-                };
-                match decoded {
+                match decode(bytes) {
                     Ok(source) => match Sink::try_new(&handle) {
                         Ok(s) => {
                             s.set_volume(volume);
-                            s.append(TapSource::new(EqSource::new(source, eq.clone()), tap.clone()));
-                            sink = Some(s);
+                            s.set_speed(speed);
+                            let (pos, total) = (source.pos_handle(), source.total());
+                            s.append(chain(source));
+                            cur = Some(Playing { sink: s, pos, total });
                             end_reported = false;
                         }
                         Err(e) => report(tf!(
@@ -178,58 +251,219 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<
                     Err(e) => report(tf!("ses çözülemedi: {}", "couldn't decode audio: {}", e)),
                 }
             }
+            Ok(Cmd::QueueNext {
+                after,
+                gen: g,
+                bytes,
+                fade,
+            }) => {
+                // bu arada başka parça başladıysa eski hazırlık geçersiz
+                if after == gen && cur.is_some() && queued.is_none() {
+                    match decode(bytes) {
+                        Ok(source) => {
+                            let total_known = cur.as_ref().is_some_and(|c| c.total.is_some());
+                            let q = if fade.is_zero() || !total_known {
+                                // boşluksuz: aynı sink'in sırasına ekle, rodio arka arkaya çalar
+                                let handle = (source.pos_handle(), source.total());
+                                if let Some(c) = &cur {
+                                    c.sink.append(chain(source));
+                                }
+                                Queued {
+                                    gen: g,
+                                    source: None,
+                                    fade,
+                                    appended: Some(handle),
+                                }
+                            } else {
+                                Queued {
+                                    gen: g,
+                                    source: Some(source),
+                                    fade,
+                                    appended: None,
+                                }
+                            };
+                            queued = Some(q);
+                        }
+                        Err(e) => report(tf!(
+                            "sıradaki çözülemedi: {}",
+                            "couldn't decode the next track: {}",
+                            e
+                        )),
+                    }
+                }
+            }
+            Ok(Cmd::ClearQueued) => {
+                // sink'e eklenmiş olanı geri alamayız; o durumda bırak, parça bitince yine geçilir
+                if queued.as_ref().is_some_and(|q| q.appended.is_none()) {
+                    queued = None;
+                }
+            }
             Ok(Cmd::Toggle) => {
-                if let Some(s) = &sink {
-                    if s.is_paused() {
-                        s.play();
-                    } else {
-                        s.pause();
+                if let Some(c) = &cur {
+                    let pause = !c.sink.is_paused();
+                    for s in std::iter::once(&c.sink).chain(fading.as_ref().map(|f| &f.sink)) {
+                        if pause {
+                            s.pause();
+                        } else {
+                            s.play();
+                        }
                     }
                 }
             }
             Ok(Cmd::Play) => {
-                if let Some(s) = &sink {
-                    s.play();
+                if let Some(c) = &cur {
+                    c.sink.play();
+                }
+                if let Some(f) = &fading {
+                    f.sink.play();
                 }
             }
             Ok(Cmd::Pause) => {
-                if let Some(s) = &sink {
-                    s.pause();
+                if let Some(c) = &cur {
+                    c.sink.pause();
+                }
+                if let Some(f) = &fading {
+                    f.sink.pause();
                 }
             }
             Ok(Cmd::Seek(to)) => {
-                if let Some(s) = &sink {
-                    if let Err(e) = s.try_seek(to) {
+                if let Some(f) = fading.take() {
+                    f.sink.stop();
+                }
+                if let Some(c) = &cur {
+                    c.sink.set_volume(volume);
+                    if let Err(e) = c.sink.try_seek(to) {
                         report(tf!("ileri/geri sarılamadı: {:?}", "seek failed: {:?}", e));
                     }
                 }
             }
             Ok(Cmd::Volume(v)) => {
                 volume = v;
-                if let Some(s) = &sink {
-                    s.set_volume(v);
+                if fading.is_none() {
+                    if let Some(c) = &cur {
+                        c.sink.set_volume(v);
+                    }
+                }
+            }
+            Ok(Cmd::Speed(v)) => {
+                speed = v.clamp(0.5, 2.0);
+                for s in cur.iter().map(|c| &c.sink).chain(fading.iter().map(|f| &f.sink)) {
+                    s.set_speed(speed);
                 }
             }
             Ok(Cmd::Stop) => {
-                if let Some(s) = sink.take() {
-                    s.stop();
+                if let Some(c) = cur.take() {
+                    c.sink.stop();
                 }
+                if let Some(f) = fading.take() {
+                    f.sink.stop();
+                }
+                queued = None;
                 end_reported = true;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
 
-        let mut ended_now = false;
+        // --- sıradakine geçiş ---
+        enum Switch {
+            None,
+            Gapless,
+            Fade(Option<Duration>),
+        }
+        let decision = match (&cur, &queued) {
+            (Some(c), Some(q)) if q.appended.is_some() => {
+                // boşluksuz: sink'te tek kaynak kaldıysa ilki bitti, ikincisi çalıyor
+                if c.sink.len() <= 1 {
+                    Switch::Gapless
+                } else {
+                    Switch::None
+                }
+            }
+            (Some(c), Some(q)) if !c.sink.is_paused() => {
+                let remaining = c.total.map(|t| t.saturating_sub(c.pos.get()));
+                if remaining.is_some_and(|r| r <= q.fade) || c.sink.empty() {
+                    Switch::Fade(remaining)
+                } else {
+                    Switch::None
+                }
+            }
+            _ => Switch::None,
+        };
+        let mut switched = false;
+        match decision {
+            Switch::None => {}
+            Switch::Gapless => {
+                let q = queued.take().expect("hazır parça vardı");
+                let (pos, total) = q.appended.expect("boşluksuz modda dolu");
+                let sink = take_sink(&mut cur);
+                cur = Some(Playing { sink, pos, total });
+                gen = q.gen;
+                switched = true;
+            }
+            Switch::Fade(remaining) => {
+                let mut q = queued.take().expect("hazır parça vardı");
+                if let (Some(source), Ok(s)) = (q.source.take(), Sink::try_new(&handle)) {
+                    s.set_volume(0.0);
+                    s.set_speed(speed);
+                    let (pos, total) = (source.pos_handle(), source.total());
+                    s.append(chain(source));
+                    let old = take_sink(&mut cur);
+                    if let Some(f) = fading.take() {
+                        f.sink.stop();
+                    }
+                    let fade = remaining.unwrap_or(Duration::ZERO).min(q.fade);
+                    if fade.is_zero() {
+                        old.stop();
+                        s.set_volume(volume);
+                    } else {
+                        fading = Some(Fading {
+                            sink: old,
+                            start: Instant::now(),
+                            dur: fade,
+                        });
+                    }
+                    cur = Some(Playing { sink: s, pos, total });
+                    gen = q.gen;
+                    switched = true;
+                }
+            }
+        }
+        if switched {
+            end_reported = false;
+            shared.lock().unwrap().ended = None;
+        }
+
+        // --- geçiş sesi: eşit güç eğrisi ---
+        if let Some(f) = &fading {
+            let t = (f.start.elapsed().as_secs_f32() / f.dur.as_secs_f32().max(0.001)).clamp(0.0, 1.0);
+            let a = t * std::f32::consts::FRAC_PI_2;
+            f.sink.set_volume(volume * a.cos());
+            if let Some(c) = &cur {
+                c.sink.set_volume(volume * a.sin());
+            }
+            if t >= 1.0 || f.sink.empty() {
+                f.sink.stop();
+                fading = None;
+                if let Some(c) = &cur {
+                    c.sink.set_volume(volume);
+                }
+            }
+        }
+
+        let mut ended_now = switched;
         {
             let mut sh = shared.lock().unwrap();
             sh.status.gen = gen;
-            match &sink {
-                Some(s) => {
-                    sh.status.pos = s.get_pos();
-                    sh.status.paused = s.is_paused();
-                    sh.status.active = !s.empty();
-                    if s.empty() && !end_reported {
+            sh.status.queued = queued.as_ref().map(|q| q.gen);
+            sh.status.queued_locked = queued.as_ref().is_some_and(|q| q.appended.is_some());
+            match &cur {
+                Some(c) => {
+                    sh.status.pos = c.pos.get();
+                    sh.status.total = c.total;
+                    sh.status.paused = c.sink.is_paused();
+                    sh.status.active = !c.sink.empty();
+                    if c.sink.empty() && !end_reported {
                         end_reported = true;
                         sh.ended = Some(gen);
                         ended_now = true;
@@ -237,6 +471,7 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<
                 }
                 None => {
                     sh.status.pos = Duration::ZERO;
+                    sh.status.total = None;
                     sh.status.active = false;
                     sh.status.paused = false;
                 }
@@ -246,4 +481,8 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Mutex<Shared>>, repaint: Repaint, eq: Arc<
             repaint();
         }
     }
+}
+
+fn take_sink(cur: &mut Option<Playing>) -> Sink {
+    cur.take().expect("çalan parça vardı").sink
 }
