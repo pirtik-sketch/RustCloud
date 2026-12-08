@@ -8,7 +8,7 @@ use rodio::Source;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Duration;
-use symphonia::core::audio::SampleBuffer;
+use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
 use symphonia::core::codecs::{Decoder as SymDecoder, DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
@@ -131,7 +131,12 @@ impl SymSource {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    if self.copy_out(decoded) {
+                    let (ch, rate) = copy_out(&mut self.scratch, &mut self.buf, decoded);
+                    // Kaynak parametreleri parça boyunca sabit kabul edilir
+                    self.channels = ch;
+                    self.rate = rate;
+                    self.pos = 0;
+                    if !self.buf.is_empty() {
                         return true;
                     }
                 }
@@ -139,26 +144,6 @@ impl SymSource {
                 Err(_) => return false,
             }
         }
-    }
-
-    fn copy_out(&mut self, decoded: symphonia::core::audio::AudioBufferRef<'_>) -> bool {
-        let spec = *decoded.spec();
-        let cap = decoded.capacity() as u64;
-        let need_new = self.scratch.as_ref().map_or(true, |s| {
-            s.capacity() < decoded.capacity() * spec.channels.count()
-        });
-        if need_new {
-            self.scratch = Some(SampleBuffer::<f32>::new(cap, spec));
-        }
-        let sb = self.scratch.as_mut().expect("az önce oluşturuldu");
-        sb.copy_interleaved_ref(decoded);
-        // Kaynak parametreleri parça boyunca sabit kabul edilir
-        self.channels = spec.channels.count().max(1) as u16;
-        self.rate = spec.rate;
-        self.buf.clear();
-        self.buf.extend_from_slice(sb.samples());
-        self.pos = 0;
-        !self.buf.is_empty()
     }
 
     /// Yeniden aç, hedefe kadar paketleri çözmeden atla, hedef paketin içinde hizala.
@@ -186,7 +171,10 @@ impl SymSource {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    if self.copy_out(decoded) {
+                    let (ch, rate) = copy_out(&mut self.scratch, &mut self.buf, decoded);
+                    self.channels = ch;
+                    self.rate = rate;
+                    if !self.buf.is_empty() {
                         let skip_frames = ((target_s - start).max(0.0) * self.rate as f64) as usize;
                         self.pos = (skip_frames * self.channels as usize).min(self.buf.len());
                         // pos kanal sınırına hizalı kalır (skip_frames * channels)
@@ -198,6 +186,24 @@ impl SymSource {
             }
         }
     }
+}
+
+/// Çözülmüş paketi interleaved f32 olarak `buf`'a yazar → (kanal, Hz).
+fn copy_out(
+    scratch: &mut Option<SampleBuffer<f32>>,
+    buf: &mut Vec<f32>,
+    decoded: AudioBufferRef<'_>,
+) -> (u16, u32) {
+    let spec = *decoded.spec();
+    let needed = decoded.capacity() * spec.channels.count();
+    if scratch.as_ref().map_or(true, |sb| sb.capacity() < needed) {
+        *scratch = Some(SampleBuffer::<f32>::new(decoded.capacity() as u64, spec));
+    }
+    let sb = scratch.as_mut().expect("az önce oluşturuldu");
+    sb.copy_interleaved_ref(decoded);
+    buf.clear();
+    buf.extend_from_slice(sb.samples());
+    (spec.channels.count().max(1) as u16, spec.rate)
 }
 
 impl Iterator for SymSource {
