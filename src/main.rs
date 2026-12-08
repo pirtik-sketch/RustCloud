@@ -27,11 +27,29 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("dalga")
             .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([760.0, 480.0]),
+            .with_min_inner_size([760.0, 480.0])
+            .with_icon(window_icon()),
         vsync: true,
         ..Default::default()
     };
     eframe::run_native("dalga", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+/// Pencere/görev çubuğu simgesi (exe'nin kendi simgesi build.rs ile gömülür).
+fn window_icon() -> egui::IconData {
+    let png = include_bytes!("../assets/icon-256.png");
+    match image::load_from_memory(png) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            egui::IconData {
+                rgba: rgba.into_raw(),
+                width,
+                height,
+            }
+        }
+        Err(_) => egui::IconData::default(),
+    }
 }
 
 /// Her panic exe'nin yanındaki dalga-crash.log'a eklenir (pencere modunda konsol yok).

@@ -26,3 +26,7 @@ strip = true
 # debug build'de bile bağımlılıklar optimize derlensin (ses/decode akıcı olsun)
 [profile.dev.package."*"]
 opt-level = 2
+
+# exe dosyasına simge gömmek için (yalnızca Windows'ta derlerken)
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
