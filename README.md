@@ -11,7 +11,7 @@
 Grab the latest build from [**Releases**](https://github.com/pirtik-sketch/RustCloud/releases/latest):
 
 - **Windows:** download `RustCloud-windows-x64.exe` and run it. No installer, single file.
-- **Linux:** download `RustCloud-linux-x64`, make it executable with `chmod +x RustCloud-linux-x64`, then run it.
+- **Linux:** download `RustCloud-linux-x64`, make it executable with `chmod +x RustCloud-linux-x64`, then run it. Built on Ubuntu 22.04, so it needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+).
 
 Windows SmartScreen may show a warning because the executable is unsigned. Click **More info → Run anyway**.
 
@@ -31,16 +31,21 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 - Laid out like soundcloud.com: top bar with Home / Feed / Library and search, waveform cards, gradient banners, a right-hand column with likes, following and history
 - The playing track's blurred cover drifts behind the window, the timeline is the track's waveform, corners are rounded. Prefer the old flat look? Pick **Classic SoundCloud** in Settings
-- Six themes (Cloud, Classic, AMOLED, Midnight, Forest, Cherry) in dark or light, accent colours or an accent taken from the cover, adjustable interface size
+- **26 themes**, each in dark and light: 15 of our own (Cloud, Sunset, Aurora, Neon city, Ocean, Sakura, AMOLED…) and 11 well-known palettes (Catppuccin, Tokyo Night, Dracula, Nord, Rosé Pine, Gruvbox, Everforest, Kanagawa, One Dark, Solarized, Ayu). The gallery previews them live
+- **Make your own theme:** pick six colours, take them from the cover that's playing or let it surprise you, and send it to a friend as a short code
+- Accent colours or an accent taken from the cover, adjustable interface size
 - **Now playing** screen (`Ctrl+P`, `F11` for full screen) with big artwork, lyrics, queue, related tracks and comments
 - **Lyrics** (`Ctrl+T`), synced line by line from [LRCLIB](https://lrclib.net): click a line to jump there, nudge the timing, search by hand when the match is wrong. Slowed and sped-up versions are retimed
+- **Karaoke:** full-screen lyrics that fill in as they are sung, with the vocals turned down and a countdown in the gaps
 - **Command palette** (`Ctrl+K`): pages, playlists, settings and actions from one box
-- Mini player, full-view visualizer, Turkish and English interface
+- Mini player, and a **corner pill** (`Ctrl+Shift+M`): a tiny strip with the cover, the controls and the lyric line being sung
+- Full-view visualizer, Turkish and English interface
 
 ### Sound
 
-- **Equalizer from the bottom-right corner of the player** (`Ctrl+E`): drag the 10 bands on the curve, presets, your own saved presets, optional clipping guard
+- **Equalizer from the bottom-right corner of the player** (`Ctrl+E`): drag the 10 bands on the curve, presets, your own saved presets, optional clipping guard, and a separate setting for each output device if you like (headphones, speakers)
 - Speed and effects in the same panel: nightcore, slowed + reverb, 8D, transpose without changing the tempo, vocal reduction, reverb
+- **Auto DJ:** finds the beat of both tracks, brings the next one in on the bar at the same tempo and swaps the bass halfway. Tracks that are too far apart, or have no clear beat, get a soft fade instead
 - Gapless playback, crossfade up to 12 s, A-B repeat, skipping of silent endings
 - Volume levelling so quiet and loud tracks play at the same loudness (-14 LUFS)
 - Pick the output device, or follow the system default when you plug in headphones
@@ -52,14 +57,22 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Radio from any track, artist stations, autoplay that keeps going with similar tracks, and a smart shuffle that mixes similar tracks into your queue
 - "Don't suggest this" for tracks and artists, and an option to hide explicit tracks
 - Search with suggestions, or paste a track, playlist, profile or `on.soundcloud.com` link
-- Track pages with timed comments, artist pages with Popular / Tracks / Albums / Playlists / Reposts
+- Track pages with timed comments, artist pages with Popular / Tracks / Albums / Playlists / Reposts / **Likes**
+
+### Sets and long mixes
+
+- **Set mode:** the tracklist is read from the description or a comment and becomes chapters on the waveform. See what is playing, skip between songs (`Shift+←` / `Shift+→`), add one of them to your playlist or turn the whole set into one
+- Sets, mixes and podcasts over 10 minutes pick up where you left off
+- Timed comments float by above the player when their moment comes (can be turned off)
 
 ### Desktop
 
 - Back and forward with the **side buttons of your mouse** or `Alt+←` / `Alt+→`; every page reopens where you left it
 - **Listen together** with friends on the same network or VPN: share a code, everyone hears the same moment (each person streams from SoundCloud)
 - Media keys and the system media overlay (Windows SMTC, Linux MPRIS); on Windows also global shortcuts that work inside games, tray playback and start with your computer
+- On Windows: previous / play / next / like buttons on the taskbar preview, and notifications when the track changes or an artist you follow puts out something new (notifications work on Linux too)
 - Last.fm and ListenBrainz scrobbling, Discord "Listening to" status, listening stats kept on your computer
+- **Year in review:** minutes, top artists and tracks, your busiest day; save it as a story-sized picture in your theme's colours or turn it into a playlist. Counts only what you played in RustCloud
 - HTTP or SOCKS5 proxy, sleep timer, in-app updates
 - Picks up where you left off: the last queue and position come back on start
 - Low resource usage: artwork is fetched small, caches are capped, and the moving background pauses while the window is in the back (or turn it off in Settings)
@@ -74,7 +87,8 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 | `Ctrl+E` | Equalizer | `Ctrl+↑` / `Ctrl+↓` | Volume |
 | `Ctrl+T` | Lyrics | `Ctrl+S` / `Ctrl+R` | Shuffle / repeat |
 | `Ctrl+P` | Now playing | `Ctrl+B` | A-B repeat |
-| `Ctrl+Q` | Up next | `Ctrl+M` | Mini player |
+| `Ctrl+Q` | Up next | `Ctrl+M` / `Ctrl+Shift+M` | Mini player / corner pill |
+| `Shift+←` / `Shift+→` | Previous / next song in a set, or 30 s | `F11` | Full screen |
 | `Alt+←` / `Alt+→` or mouse side buttons | Back / forward | `Ctrl++` / `Ctrl+-` | Interface size |
 
 ## Connecting your SoundCloud account (optional)
@@ -95,6 +109,7 @@ Likes and follows made in the app stay on your computer. SoundCloud's bot protec
 - SoundCloud serves some tracks only as DRM-encrypted streams. These show up dimmed and marked "DRM · çalınamaz" (not playable).
 - Tracks are downloaded into memory before playback, so multi-hour mixes can use hundreds of MB of RAM.
 - Lyrics come from a community database, so many tracks have none, and live or remixed versions may need a manual search.
+- Auto DJ works best with music that has a steady beat; live drummers and syncopated intros can fool it.
 - Listening together needs both computers on the same network or VPN; there is no public server.
 - The app uses SoundCloud's unofficial web API; if SoundCloud changes it, some features may break.
 - Chinese/Japanese/Korean titles need a CJK font installed on your system (Windows has one by default).
@@ -113,6 +128,8 @@ Diagnostics: `./RustCloud-linux-x64 --probe "query"` runs search, download, deco
 ## Credits
 
 Lyrics by [LRCLIB](https://lrclib.net). Several ideas for the 0.9 interface came from [aeri](https://github.com/grapedjuice/aeri), a native YouTube Music client; no code was taken from it.
+
+The well-known palettes belong to their authors: [Catppuccin](https://github.com/catppuccin/catppuccin), [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme), [Dracula](https://draculatheme.com), [Nord](https://www.nordtheme.com), [Rosé Pine](https://rosepinetheme.com), [Gruvbox](https://github.com/morhetz/gruvbox), [Everforest](https://github.com/sainnhe/everforest), [Kanagawa](https://github.com/rebelot/kanagawa.nvim), [One Dark](https://github.com/atom/one-dark-ui), [Solarized](https://ethanschoonover.com/solarized), [Ayu](https://github.com/ayu-theme/ayu-colors).
 
 ## License
 

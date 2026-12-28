@@ -20,12 +20,17 @@ jobs:
           name: rustcloud-windows
           path: target/release/rustcloud.exe
 
+  # Eski bir tabanda derlenir ki dosya eski dağıtımlarda da açılsın (glibc 2.35: Ubuntu 22.04+, Debian 12+)
   linux:
     runs-on: ubuntu-latest
+    container: ubuntu:22.04
     steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git \
+            pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev
       - run: cargo build --release
       - uses: actions/upload-artifact@v4
         with:
