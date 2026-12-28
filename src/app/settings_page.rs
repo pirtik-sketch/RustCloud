@@ -721,6 +721,24 @@ impl App {
                 }
             },
         ));
+        v.push(row(
+            t!("Köşe hapı (Ctrl+Shift+M)", "Corner pill (Ctrl+Shift+M)"),
+            t!(
+                "Ekranın köşesinde duran küçücük oynatıcı; çalan söz satırını da gösterir. Sürükleyip başka köşeye bırakabilirsin.",
+                "A tiny player in the corner of the screen that also shows the current lyric. Drag it to another corner."
+            ),
+            |a, ui| {
+                if toggle(ui, &mut a.settings.pill_lyrics)
+                    .on_hover_text(t!("Söz satırını göster", "Show the lyric line"))
+                    .changed()
+                {
+                    a.save_settings();
+                }
+                if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
+                    a.set_pill(true);
+                }
+            },
+        ));
         v
     }
 
@@ -1040,7 +1058,7 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                const ROWS: [(&str, &str, &str); 23] = [
+                const ROWS: [(&str, &str, &str); 24] = [
                     (
                         "Ctrl + K",
                         "Komut paleti: her şeyi ara",
@@ -1070,6 +1088,7 @@ impl App {
                     ("Ctrl + B", "A-B tekrar: A, B, kapat", "A-B repeat: A, B, off"),
                     ("Ctrl + Q", "Sıradaki", "Up next"),
                     ("Ctrl + M", "Mini oynatıcı", "Mini player"),
+                    ("Ctrl + Shift + M", "Köşe hapı", "Corner pill"),
                     ("Ctrl + L / F", "Aramaya git", "Focus search"),
                     ("Ctrl + ,", "Ayarlar", "Settings"),
                     (

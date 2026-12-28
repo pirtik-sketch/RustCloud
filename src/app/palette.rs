@@ -55,6 +55,7 @@ enum Cmd {
     Chapter(bool),
     Flow,
     Karaoke,
+    Pill,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -248,6 +249,12 @@ impl App {
                 Cmd::Sleep(0),
             );
         }
+        add(
+            Icon::Pill,
+            t!("Köşe hapı", "Corner pill"),
+            "mini kucuk uste pill",
+            Cmd::Pill,
+        );
         add(Icon::Mic, "Karaoke", "sarki soyle sing vokal", Cmd::Karaoke);
         if self.has_chapters() {
             add(
@@ -612,6 +619,7 @@ impl App {
                 self.chapter_step(forward);
             }
             Cmd::Karaoke => self.open_karaoke(),
+            Cmd::Pill => self.set_pill(true),
             Cmd::Flow => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

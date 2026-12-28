@@ -19,6 +19,7 @@ mod now;
 mod pages;
 mod palette;
 mod personal;
+mod pill;
 mod playerbar;
 mod profile;
 mod queue_panel;
@@ -540,6 +541,9 @@ pub struct App {
     sleep: Sleep,
     mini: bool,
     full_size: egui::Vec2,
+    full_was: pill::Full,
+    /// köşe hapı açık (mini de doğrudur)
+    pill: Option<pill::Pill>,
     queue_open: bool,
     shortcuts_open: bool,
     start_hidden: bool,
@@ -737,6 +741,8 @@ impl App {
             sleep: Sleep::Off,
             mini: false,
             full_size: egui::vec2(1280.0, 800.0),
+            full_was: pill::Full::default(),
+            pill: None,
             queue_open: false,
             shortcuts_open: false,
             start_hidden,
@@ -2876,27 +2882,57 @@ impl App {
         }
     }
 
+    /// Küçük pencere (mini oynatıcı) ile tam pencere arası geçiş; köşe hapı da buradan geçer (pill.rs)
     fn set_mini(&mut self, on: bool) {
-        if on == self.mini {
+        let pill = self.pill.take().is_some();
+        if on == self.mini && !pill {
             return;
         }
         self.close_karaoke();
+        self.set_fullscreen(false);
         let ctx = self.ctx.clone();
-        if on {
-            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+        let send = |c: egui::ViewportCommand| ctx.send_viewport_cmd(c);
+        if on && !self.mini {
+            let (inner, outer, max) = ctx.input(|i| {
+                let v = i.viewport();
+                (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false))
+            });
+            if let Some(r) = inner.filter(|_| !max) {
                 self.full_size = r.size();
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(320.0, 110.0)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(420.0, 110.0)));
+            self.full_was = pill::Full {
+                at: outer.map(|r| r.min),
+                maximized: max,
+            };
+            if max {
+                send(egui::ViewportCommand::Maximized(false));
+            }
+        }
+        if pill {
+            self.desktop.round_corners(false);
+            send(egui::ViewportCommand::Decorations(true));
+            send(egui::ViewportCommand::Resizable(true));
+        }
+        if on {
+            send(egui::ViewportCommand::MinInnerSize(egui::vec2(320.0, 110.0)));
+            send(egui::ViewportCommand::InnerSize(egui::vec2(420.0, 110.0)));
             if self.settings.mini_on_top {
-                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+                send(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             }
         } else {
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(900.0, 560.0)));
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(self.full_size));
+            send(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            send(egui::ViewportCommand::MinInnerSize(egui::vec2(900.0, 560.0)));
+            send(egui::ViewportCommand::InnerSize(self.full_size));
+            if let Some(at) = self.full_was.at.filter(|_| pill && !self.full_was.maximized) {
+                send(egui::ViewportCommand::OuterPosition(at));
+            }
+            if self.full_was.maximized {
+                send(egui::ViewportCommand::Maximized(true));
+            }
         }
         self.mini = on;
+        // başlık çubuğunun rengi çerçeve yeniden gelince kaybolmasın
+        self.desktop.paint_title_bar(&theme::p());
     }
 
     fn sync_discord(&mut self) {
@@ -2957,6 +2993,10 @@ impl App {
         if self.karaoke.is_some() && !typing && act(Modifiers::NONE, Key::Escape) {
             self.close_karaoke();
             return;
+        }
+        if act(CMD | Modifiers::SHIFT, Key::M) {
+            let on = self.pill.is_none();
+            self.set_pill(on);
         }
         if act(CMD, Key::M) {
             let on = !self.mini;
@@ -3122,7 +3162,7 @@ impl App {
 
     fn viz_visible(&self) -> bool {
         self.page.view == View::Visualizer
-            || self.mini
+            || (self.mini && self.pill.is_none())
             || self.now.open
             || self.karaoke.is_some()
             || self.sound == Some(eqpanel::SoundTab::Eq)
@@ -3211,8 +3251,10 @@ impl eframe::App for App {
             self.update_viz();
         }
 
-        self.paint_backdrop(ctx, self.now.open && !self.mini);
-        if self.mini {
+        self.paint_backdrop(ctx, (self.now.open && !self.mini) || self.pill.is_some());
+        if self.pill.is_some() {
+            self.pill_view(ctx);
+        } else if self.mini {
             self.mini_view(ctx);
         } else if self.karaoke.is_some() {
             self.karaoke_view(ctx);

@@ -214,6 +214,16 @@ impl Desktop {
         }
     }
 
+    /// Pencerenin bulunduğu ekranın görev çubuğu dışındaki alanı: [sol, üst, sağ, alt] piksel (yalnızca Windows)
+    pub fn work_area(&self) -> Option<[i32; 4]> {
+        crate::winext::work_area(self.hwnd.load(Ordering::Relaxed))
+    }
+
+    /// Windows 11: çerçevesiz pencerenin köşelerini yuvarla
+    pub fn round_corners(&self, on: bool) {
+        crate::winext::round_corners(self.hwnd.load(Ordering::Relaxed), on);
+    }
+
     pub fn hide_window(&self) {
         #[cfg(windows)]
         win::show(self.hwnd.load(Ordering::Relaxed), false);

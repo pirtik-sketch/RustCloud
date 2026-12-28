@@ -36,6 +36,9 @@ mod imp {
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows_sys::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
     };
@@ -135,6 +138,42 @@ mod imp {
         }
     }
 
+    /// Windows 11 çerçevesiz pencereleri kendiliğinden yuvarlamaz; istenince yuvarlar (eskilerde etkisiz)
+    pub fn round_corners(hwnd: isize, on: bool) {
+        const CORNER_PREFERENCE: u32 = 33;
+        const DEFAULT: u32 = 0;
+        const ROUND: u32 = 2;
+        if hwnd == 0 {
+            return;
+        }
+        let v = if on { ROUND } else { DEFAULT };
+        unsafe {
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                CORNER_PREFERENCE as _,
+                (&v as *const u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            );
+        }
+    }
+
+    /// Pencerenin en çok üstünde durduğu ekranın görev çubuğu dışında kalan alanı, piksel
+    pub fn work_area(hwnd: isize) -> Option<[i32; 4]> {
+        if hwnd == 0 {
+            return None;
+        }
+        unsafe {
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            let m = MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST);
+            if GetMonitorInfoW(m, &mut info) == 0 {
+                return None;
+            }
+            let r = info.rcWork;
+            Some([r.left, r.top, r.right, r.bottom])
+        }
+    }
+
     /// Ekran kapanmasını ve uykuyu engelle/serbest bırak (hep aynı thread'den çağrılmalı)
     pub fn keep_awake(on: bool) {
         unsafe {
@@ -160,6 +199,12 @@ mod imp {
     }
 
     pub fn paint_title_bar(_hwnd: isize, _dark: bool, _bg: [u8; 3], _text: [u8; 3]) {}
+
+    pub fn round_corners(_hwnd: isize, _on: bool) {}
+
+    pub fn work_area(_hwnd: isize) -> Option<[i32; 4]> {
+        None
+    }
 
     pub fn keep_awake(_on: bool) {}
 }

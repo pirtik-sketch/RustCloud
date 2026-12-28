@@ -644,6 +644,11 @@ impl App {
                         Icon::Mini,
                         t!("Mini oynatıcı (Ctrl+M)", "Mini player (Ctrl+M)"),
                     ),
+                    (
+                        9,
+                        Icon::Pill,
+                        t!("Köşe hapı (Ctrl+Shift+M)", "Corner pill (Ctrl+Shift+M)"),
+                    ),
                     (2, Icon::Viz, t!("Görselleştirici", "Visualizer")),
                     (
                         3,
@@ -717,6 +722,7 @@ impl App {
             }
             6 => self.jam.open = true,
             8 => self.open_karaoke(),
+            9 => self.set_pill(true),
             7 => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

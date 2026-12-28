@@ -138,6 +138,9 @@ pub struct Settings {
     pub keep_places: bool,
     /// alt çubuğun üstünden akan zamanlı yorumlar
     pub flow_comments: bool,
+    /// köşe hapının duruş noktası (pill.rs) ve sözleri
+    pub pill_at: u8,
+    pub pill_lyrics: bool,
     /// karaokede vokalin ne kadarı kısılsın, 0..1
     pub karaoke_cut: f32,
     /// söz yazısı boyutu, punto
@@ -212,6 +215,8 @@ impl Default for Settings {
             hide_explicit: false,
             keep_places: true,
             flow_comments: true,
+            pill_at: 5,
+            pill_lyrics: true,
             karaoke_cut: 1.0,
             lyrics_size: 26.0,
             listenbrainz_token: String::new(),
@@ -287,6 +292,7 @@ impl Settings {
             self.pan8d_rate = 0.12;
         }
         fix(&mut self.pan8d_rate, 0.02, 1.0, 0.12);
+        self.pill_at = self.pill_at.min(5);
         self.crossfade = self.crossfade.min(12);
         self.cache_tracks = self.cache_tracks.min(200);
     }

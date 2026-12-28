@@ -51,7 +51,8 @@ impl App {
     pub(super) fn sync_backdrop(&mut self) {
         let on = (self.settings.ambient && self.settings.look != themes::CLASSIC)
             || self.settings.accent_art
-            || self.now.open;
+            || self.now.open
+            || self.pill.is_some();
         let want = if on {
             self.current().and_then(|t| t.art_url("t300x300"))
         } else {

@@ -42,7 +42,7 @@ impl App {
                     widgets::art(ui, r, tex, info.as_ref().map_or(0, |i| i.0), 6.0, false);
                     ui.add_space(6.0);
                     ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 160.0).max(60.0));
+                        ui.set_max_width((ui.available_width() - 192.0).max(60.0));
                         ui.add_space(10.0);
                         let (title, artist) = info
                             .as_ref()
@@ -68,6 +68,12 @@ impl App {
                             .clicked()
                         {
                             self.set_mini(false);
+                        }
+                        if icons::button(ui, Icon::Pill, 28.0, false)
+                            .on_hover_text(t!("Köşe hapı (Ctrl+Shift+M)", "Corner pill (Ctrl+Shift+M)"))
+                            .clicked()
+                        {
+                            self.set_pill(true);
                         }
                         if icons::button(ui, Icon::Next, 30.0, false).clicked() {
                             self.next(false);
