@@ -3402,7 +3402,7 @@ impl eframe::App for App {
             listed: cur.as_ref().is_some_and(|t| self.in_lists.contains(&t.id)),
         });
 
-        if viz || self.backdrop.fading() {
+        if viz || self.backdrop.fading() || self.snowing() {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if drift {
             ctx.request_repaint_after(Duration::from_millis(50));

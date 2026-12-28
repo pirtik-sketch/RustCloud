@@ -254,6 +254,9 @@ impl App {
                 widgets::shadow(pt, mini, rad, 14.0, 70);
             }
             preview(pt, mini, &pal, rad);
+            if look == crate::snow::LOOK {
+                crate::snow::preview(pt, mini.shrink(2.0), dark);
+            }
             let ring = if sel {
                 Stroke::new(2.0_f32, p.accent)
             } else if resp.hovered() {

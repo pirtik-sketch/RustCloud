@@ -33,6 +33,7 @@ mod raster;
 mod sc;
 mod session;
 mod settings;
+mod snow;
 mod stats;
 mod taskbar;
 mod theme;

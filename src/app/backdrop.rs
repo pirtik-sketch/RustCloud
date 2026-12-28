@@ -3,6 +3,7 @@
 
 use super::{App, Msg};
 use crate::ambient;
+use crate::snow;
 use crate::theme;
 use crate::themes;
 use eframe::egui::{self, Color32};
@@ -21,6 +22,9 @@ pub(super) struct Backdrop {
     phase: f32,
     pulse: f32,
     last: Option<Instant>,
+    /// "Kar" temasında kaç saniyedir yağıyor
+    snow: f32,
+    snow_last: Option<Instant>,
 }
 
 impl Backdrop {
@@ -108,6 +112,30 @@ impl App {
 
     /// Panellerden önce, en alttaki katmana çizilir. `strong`: Şimdi Çalan ekranı (daha canlı)
     pub(super) fn paint_backdrop(&mut self, ctx: &egui::Context, strong: bool) {
+        self.paint_sky(ctx, strong);
+        if self.settings.look != snow::LOOK {
+            return;
+        }
+        let now = Instant::now();
+        let dt = self.backdrop.snow_last.replace(now).map_or(0.0, |l| {
+            // pencere arkadayken durdu: dönünce taneler sıçramasın
+            now.duration_since(l).as_secs_f32().min(0.1)
+        });
+        if self.snowing() {
+            self.backdrop.snow += dt;
+        }
+        let r = ctx.screen_rect();
+        let floor = r.bottom() - super::playerbar::bar_h();
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        snow::paint(&painter, r, floor, self.backdrop.snow, theme::p().dark);
+    }
+
+    /// Kar şu an yağıyor mu; pencere arkadayken ve arka plan hareketi kapalıyken havada asılı durur
+    pub(super) fn snowing(&self) -> bool {
+        self.settings.look == snow::LOOK && self.settings.ambient_motion && self.was_focused
+    }
+
+    fn paint_sky(&mut self, ctx: &egui::Context, strong: bool) {
         let p = theme::p();
         let r = ctx.screen_rect();
         let painter = ctx.layer_painter(egui::LayerId::background());
@@ -154,7 +182,12 @@ impl App {
                 b.phase,
                 theme::glow_strength(p.dark) * 1.6,
             );
-            0.55
+            // kar manzarasında kapak yalnızca hafif bir renk verir
+            if self.settings.look == snow::LOOK {
+                0.3
+            } else {
+                0.55
+            }
         };
         let t = b.fade();
         if let Some(prev) = &b.prev {

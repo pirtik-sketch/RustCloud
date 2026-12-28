@@ -31,7 +31,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 - Laid out like soundcloud.com: top bar with Home / Feed / Library and search, waveform cards, gradient banners, a right-hand column with likes, following and history
 - The playing track's blurred cover drifts behind the window, the timeline is the track's waveform, corners are rounded. Prefer the old flat look? Pick **Classic SoundCloud** in Settings
-- **26 themes**, each in dark and light: 15 of our own (Cloud, Sunset, Aurora, Neon city, Ocean, Sakura, AMOLED…) and 11 well-known palettes (Catppuccin, Tokyo Night, Dracula, Nord, Rosé Pine, Gruvbox, Everforest, Kanagawa, One Dark, Solarized, Ayu). The gallery previews them live
+- **27 themes**, each in dark and light: 16 of our own (Cloud, Snow with falling flakes and pine hills, Sunset, Aurora, Neon city, Ocean, Sakura, AMOLED…) and 11 well-known palettes (Catppuccin, Tokyo Night, Dracula, Nord, Rosé Pine, Gruvbox, Everforest, Kanagawa, One Dark, Solarized, Ayu). The gallery previews them live
 - **Make your own theme:** pick six colours, take them from the cover that's playing or let it surprise you, and send it to a friend as a short code
 - Accent colours or an accent taken from the cover, adjustable interface size
 - **Now playing** screen (`Ctrl+P`, `F11` for full screen) with big artwork, lyrics, queue, related tracks and comments

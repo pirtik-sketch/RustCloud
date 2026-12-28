@@ -258,8 +258,8 @@ impl App {
             v.push(switch(
                 t!("Arka plan müzikle oynasın", "Background moves with the music"),
                 t!(
-                    "Kapatırsan durağan kalır, işlemciyi daha az yorar.",
-                    "Turn off for a still background and less CPU use."
+                    "Kapatırsan durağan kalır, işlemciyi daha az yorar. Kar temasında yağışı da durdurur.",
+                    "Turn off for a still background and less CPU use. Also stops the falling snow in the Snow theme."
                 ),
                 |s| &mut s.ambient_motion,
             ));
