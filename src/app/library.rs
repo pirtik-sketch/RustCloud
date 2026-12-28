@@ -384,8 +384,10 @@ impl App {
         let target = self.quick_target() == Some(id);
         let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
         let resp = ui.interact(r, ui.id().with(("local_card", id)), Sense::click());
+        // `resp.hovered()` oynat düğmesinin üstünde false olur: düğme kaybolur, kart yine görünür, düğme döner…
+        let hov = ui.rect_contains_pointer(r) && self.drag.is_none();
         let rad = super::widgets::art_radius(art, 2.0);
-        if resp.hovered() && !p.classic {
+        if hov && !p.classic {
             super::widgets::shadow(ui.painter(), art, rad, 22.0, 110);
         }
         self.list_cover(ui, art, id, &covers);
@@ -404,7 +406,7 @@ impl App {
             crate::icons::paint(ui.painter(), icon, badge.shrink(5.5), p.accent);
             bx += 26.0;
         }
-        if resp.hovered() {
+        if hov {
             ui.painter()
                 .rect_filled(art, rad, egui::Color32::from_black_alpha(70));
             let c = pos2(art.right() - 26.0, art.bottom() - 26.0);
