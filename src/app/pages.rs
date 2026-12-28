@@ -1031,11 +1031,14 @@ impl App {
         let Some(n) = &self.notice else { return };
         let mut run = None;
         let mut close = false;
+        // sağ altta panel açıksa onun üstüne binmesin
+        let (side, dx) = if self.sound.is_some() || self.queue_open {
+            (Align2::LEFT_BOTTOM, 20.0)
+        } else {
+            (Align2::RIGHT_BOTTOM, -20.0)
+        };
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(
-                Align2::RIGHT_BOTTOM,
-                vec2(-20.0, -super::playerbar::bar_h() - 16.0),
-            )
+            .anchor(side, vec2(dx, -super::playerbar::bar_h() - 16.0))
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
