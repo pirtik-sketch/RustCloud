@@ -236,21 +236,38 @@ pub fn shuffle<T>(v: &mut [T], rng: &mut u64) {
     }
 }
 
-/// Unix saniyesi → "2026-12-28" (UTC)
-pub fn date_of(unix: i64) -> String {
+/// Gün numarası (1970'ten beri) → (yıl, ay, gün)
+pub fn civil(days: i64) -> (i64, u32, u32) {
     // Howard Hinnant: civil_from_days
-    let z = unix.div_euclid(86_400) + 719_468;
+    let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let (d, m) = (
-        doy - (153 * mp + 2) / 5 + 1,
-        if mp < 10 { mp + 3 } else { mp - 9 },
-    );
-    let y = yoe + era * 400 + i64::from(m <= 2);
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m as u32, d as u32)
+}
+
+/// Unix saniyesi → "2026-12-28" (UTC)
+pub fn date_of(unix: i64) -> String {
+    let (y, m, d) = civil(unix.div_euclid(86_400));
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Binlik ayraçlı sayı: 18.420 (İngilizcede 18,420)
+pub fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let sep = if crate::i18n::en() { ',' } else { '.' };
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Hann pencereli FFT büyüklükleri (ilk n/2 kova). `input.len()` 2'nin kuvveti olmalı.

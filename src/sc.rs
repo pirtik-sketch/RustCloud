@@ -1104,6 +1104,12 @@ impl Sc {
         Ok(tracks)
     }
 
+    /// Birçok parça, verilen sırada; artık ulaşılamayanlar atlanır
+    pub fn tracks_by_ids(&self, ids: &[u64]) -> Res<Vec<Track>> {
+        let stub = |id: &u64| serde_json::from_value(serde_json::json!({ "id": id })).ok();
+        self.fill_stubs(ids.iter().filter_map(stub).collect())
+    }
+
     pub fn track_by_id(&self, id: u64) -> Res<Track> {
         self.api(&format!("{API_URL}/tracks/{id}"), &[])
     }

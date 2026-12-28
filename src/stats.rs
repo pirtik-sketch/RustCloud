@@ -1,6 +1,7 @@
 //! Rust, stats.rs, dinleme istatistikleri — her dinleme plays.jsonl dosyasına bir satır olarak eklenir
 //! (yalnızca bu bilgisayarda). Özet: toplam süre, en çok dinlenen sanatçı/parçalar, saatlere ve günlere dağılım.
 
+use crate::util::civil;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
@@ -136,6 +137,100 @@ pub fn summarize(plays: &[Play], since: i64, now: i64, tz: i64, days: usize) -> 
     }
 }
 
+/// Bir takvim yılının özeti ("2026 özetin"); yalnızca RustCloud'un kaydettiği dinlemelerden
+pub struct Recap {
+    pub year: i64,
+    pub sum: Summary,
+    /// aylara göre dakika
+    pub months: [u64; 12],
+    /// en çok dinlenen gün: (ay, gün, dakika)
+    pub best_day: (u32, u32, u64),
+    /// üst üste dinlenen en uzun gün serisi
+    pub streak: u32,
+    pub active_days: u32,
+    /// yılın ilk kaydı: (ay, gün, parça, sanatçı)
+    pub first: (u32, u32, String, String),
+}
+
+/// Günün hangi vaktinde dinliyor
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Clock {
+    Night,
+    Morning,
+    Day,
+    Evening,
+}
+
+impl Recap {
+    pub fn minutes(&self) -> u64 {
+        self.sum.total_ms / 60_000
+    }
+
+    pub fn clock(&self) -> Clock {
+        let of = |r: std::ops::Range<usize>| self.sum.hours[r].iter().sum::<u64>();
+        // aralıklar eşit uzunlukta değil: saat başına ortalama
+        [
+            (Clock::Night, of(0..5) / 5),
+            (Clock::Morning, of(5..12) / 7),
+            (Clock::Day, of(12..18) / 6),
+            (Clock::Evening, of(18..24) / 6),
+        ]
+        .into_iter()
+        .max_by_key(|x| x.1)
+        .map_or(Clock::Day, |x| x.0)
+    }
+}
+
+fn day_of(ts: i64, tz: i64) -> i64 {
+    (ts + tz).div_euclid(86_400)
+}
+
+/// Kaydı olan yıllar, yenisi başta
+pub fn years(plays: &[Play], tz: i64) -> Vec<i64> {
+    let mut v: Vec<i64> = plays.iter().map(|p| civil(day_of(p.ts, tz)).0).collect();
+    v.sort_unstable_by(|a, b| b.cmp(a));
+    v.dedup();
+    v
+}
+
+pub fn recap(plays: &[Play], year: i64, tz: i64) -> Option<Recap> {
+    let mut of_year: Vec<Play> = plays
+        .iter()
+        .filter(|p| civil(day_of(p.ts, tz)).0 == year)
+        .cloned()
+        .collect();
+    of_year.sort_by_key(|p| p.ts);
+    let (first, last) = (of_year.first()?, of_year.last()?);
+    let mut months = [0u64; 12];
+    let mut days: std::collections::BTreeMap<i64, u64> = Default::default();
+    for p in &of_year {
+        let day = day_of(p.ts, tz);
+        months[civil(day).1 as usize - 1] += p.ms;
+        *days.entry(day).or_default() += p.ms;
+    }
+    let (mut streak, mut run, mut before) = (0u32, 0u32, None);
+    for day in days.keys() {
+        run = if before == Some(day - 1) { run + 1 } else { 1 };
+        streak = streak.max(run);
+        before = Some(*day);
+    }
+    let best = days
+        .iter()
+        .max_by_key(|(_, ms)| **ms)
+        .map_or((0, 0), |(d, ms)| (*d, *ms));
+    let (_, bm, bd) = civil(best.0);
+    let (_, fm, fd) = civil(day_of(first.ts, tz));
+    Some(Recap {
+        year,
+        sum: summarize(&of_year, first.ts, last.ts, tz, 1),
+        months: months.map(|ms| ms / 60_000),
+        best_day: (bm, bd, best.1 / 60_000),
+        streak,
+        active_days: days.len() as u32,
+        first: (fm, fd, first.title.clone(), first.artist.clone()),
+    })
+}
+
 /// Yerel saat dilimi farkı (sn, yaz saati dahil)
 pub fn local_offset() -> i64 {
     static ONCE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
@@ -206,5 +301,43 @@ mod tests {
         assert_eq!(s.days.len(), 7);
         assert_eq!(s.days.iter().sum::<u64>(), 6);
         assert_eq!(s.hours.iter().sum::<u64>(), 360_000);
+    }
+
+    #[test]
+    fn calendar() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(-1), (1969, 12, 31));
+        for iso in ["2026-12-31", "2024-02-29", "2027-01-01", "2000-03-01"] {
+            let ts = crate::util::iso_to_unix(&format!("{iso}T00:00:00Z")).unwrap();
+            let (y, m, d) = civil(ts / 86_400);
+            assert_eq!(format!("{y:04}-{m:02}-{d:02}"), iso);
+        }
+    }
+
+    #[test]
+    fn year_recap() {
+        let at = |iso: &str| crate::util::iso_to_unix(iso).unwrap();
+        let tz = 3 * 3600;
+        let plays = vec![
+            play(at("2026-12-08T10:00:00Z"), 1, "A", 600_000),
+            play(at("2026-12-09T10:00:00Z"), 2, "B", 1_200_000),
+            play(at("2026-12-10T10:00:00Z"), 1, "A", 600_000),
+            play(at("2026-12-20T21:30:00Z"), 1, "A", 3_600_000), // yerel saatle 21 Aralık 00:30
+            // UTC'de 2025, yerel saatle 1 Ocak 2026
+            play(at("2025-12-31T22:00:00Z"), 3, "C", 60_000),
+            // yerel saatle 2027
+            play(at("2026-12-31T21:30:00Z"), 9, "Z", 60_000),
+        ];
+        assert_eq!(years(&plays, tz), [2027, 2026]);
+        let r = recap(&plays, 2026, tz).unwrap();
+        assert_eq!(r.sum.plays, 5);
+        assert_eq!(r.minutes(), 101);
+        assert_eq!((r.months[0], r.months[11]), (1, 100));
+        assert_eq!(r.best_day, (12, 21, 60));
+        assert_eq!((r.streak, r.active_days), (3, 5));
+        assert_eq!((r.first.0, r.first.1, r.first.3.as_str()), (1, 1, "C"));
+        assert_eq!(r.sum.artists[0].name, "A");
+        assert_eq!(r.clock(), Clock::Night);
+        assert!(recap(&plays, 2024, tz).is_none());
     }
 }

@@ -3,6 +3,7 @@
 //! tuşla ekleme, now + lyricsview: şimdi çalan ve sözler, eqpanel, palette, importer, together: birlikte dinleme…).
 
 mod backdrop;
+mod card;
 mod eqpanel;
 mod feed;
 mod header;
@@ -24,6 +25,7 @@ mod playerbar;
 mod profile;
 mod queue_panel;
 mod quickadd;
+mod recap;
 mod setmode;
 mod settings_page;
 mod shuffle;
@@ -139,6 +141,17 @@ enum Msg {
         list: Option<crate::chapters::Tracklist>,
         by: Option<String>,
         comments: Res<Vec<Comment>>,
+    },
+    /// yıl özetinin paylaşım resmi
+    RecapCard {
+        year: i64,
+        img: Option<Box<egui::ColorImage>>,
+    },
+    /// yıl özetindeki parçalar: listeye çevir ya da çal
+    RecapTracks {
+        year: i64,
+        save: bool,
+        res: Res<Vec<Track>>,
     },
     /// setteki bir şarkının SoundCloud karşılığı
     ChapterFound {
@@ -326,6 +339,8 @@ enum View {
     Profile,
     Track,
     Stats,
+    /// yılın özeti
+    Recap,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -597,6 +612,7 @@ pub struct App {
 
     notice: Option<Notice>,
     karaoke: Option<karaoke::Karaoke>,
+    recap: recap::RecapView,
     /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
     out_device: Option<Arc<str>>,
     /// cihaz bilinmeden önce ekolayzer elle değiştirildi
@@ -782,6 +798,7 @@ impl App {
             art_inflight: 0,
             notice: None,
             karaoke: None,
+            recap: recap::RecapView::default(),
             out_device: None,
             eq_touched: false,
             set: setmode::SetInfo::default(),
@@ -804,6 +821,7 @@ impl App {
             app.verify_token(token, true);
         }
         app.sync_news();
+        app.check_recap();
         app.refresh_home();
         match app.settings.start_page {
             StartPage::Home => {}
@@ -2529,6 +2547,8 @@ impl App {
                     comments,
                 } => self.track_info(id, list, by, comments),
                 Msg::ChapterFound { id, i, title, track } => self.chapter_found(id, i, title, track),
+                Msg::RecapCard { year, img } => self.recap_card(year, img),
+                Msg::RecapTracks { year, save, res } => self.recap_ready(year, save, res),
                 Msg::Smart { seed, res } => {
                     if let Ok(list) = res {
                         self.mix_in(seed, list);

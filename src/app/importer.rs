@@ -455,7 +455,7 @@ impl App {
         );
     }
 
-    fn write_export(&mut self, file: &str, body: String) {
+    pub(super) fn write_export(&mut self, file: &str, body: impl AsRef<[u8]>) {
         let Some(dir) = local::export_dir() else {
             self.notify(t!("Klasör bulunamadı", "Couldn't find a folder"), true);
             return;

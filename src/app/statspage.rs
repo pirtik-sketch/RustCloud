@@ -1,6 +1,7 @@
 //! Rust, app/statspage.rs, "İstatistiklerin" — dinleme süresi, en çok dinlenen sanatçılar/parçalar,
 //! son 30 gün ve saatlere göre dağılım. Veriler yalnızca bu bilgisayarda (plays.jsonl).
 
+use super::card::hours_text;
 use super::pages::Act;
 use super::widgets::{self, one_line};
 use super::App;
@@ -8,20 +9,12 @@ use crate::sc::{Entry, EntryKind};
 use crate::theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense};
 
-fn hours_text(ms: u64) -> String {
-    let mins = ms / 60_000;
-    if mins >= 60 {
-        tf!("{} sa {} dk", "{} h {} min", mins / 60, mins % 60)
-    } else {
-        tf!("{} dk", "{} min", mins)
-    }
-}
-
 impl App {
     pub(super) fn stats_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = theme::p();
         let s = self.stats_summary();
         let sa = self.page_scroll("stats");
+        let mut recap = false;
         let out = sa.show(ui, |ui| {
             ui.add_space(24.0);
             ui.horizontal(|ui| {
@@ -51,6 +44,9 @@ impl App {
                         } else {
                             self.stats_clear_armed = true;
                         }
+                    }
+                    if widgets::accent_button(ui, t!("Yılın özeti", "Year in review")).clicked() {
+                        recap = true;
                     }
                     for (k, name) in [
                         (3u8, t!("Tüm zamanlar", "All time")),
@@ -133,6 +129,9 @@ impl App {
             ui.add_space(40.0);
         });
         self.page.scroll = out.state.offset.y;
+        if recap {
+            self.open_recap(None);
+        }
     }
 
     fn stats_main(&mut self, ui: &mut egui::Ui, s: &crate::stats::Summary, acts: &mut Vec<Act>) {

@@ -138,6 +138,8 @@ pub struct Settings {
     pub keep_places: bool,
     /// alt çubuğun üstünden akan zamanlı yorumlar
     pub flow_comments: bool,
+    /// özeti açılan son yıl (ana sayfadaki hatırlatma için)
+    pub recap_seen: i64,
     /// parça değişince bildirim (pencere arkadayken) ve takip edilenlerin yeni parçaları
     pub notify_track: bool,
     pub notify_news: bool,
@@ -218,6 +220,7 @@ impl Default for Settings {
             hide_explicit: false,
             keep_places: true,
             flow_comments: true,
+            recap_seen: 0,
             notify_track: true,
             notify_news: true,
             pill_at: 5,

@@ -27,6 +27,7 @@ mod net;
 mod notify;
 mod player;
 mod probe;
+mod raster;
 mod sc;
 mod session;
 mod settings;

@@ -56,6 +56,7 @@ enum Cmd {
     Flow,
     Karaoke,
     Pill,
+    Recap,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -304,6 +305,12 @@ impl App {
             Cmd::Jam,
         );
         add(Icon::Viz, t!("İstatistiklerin", "Your stats"), "", Cmd::Stats);
+        add(
+            Icon::Sparkle,
+            t!("Yılın özeti", "Year in review"),
+            "2026 recap wrapped",
+            Cmd::Recap,
+        );
         add(
             Icon::Refresh,
             t!("Önerileri yenile", "Refresh suggestions"),
@@ -620,6 +627,7 @@ impl App {
             }
             Cmd::Karaoke => self.open_karaoke(),
             Cmd::Pill => self.set_pill(true),
+            Cmd::Recap => self.open_recap(None),
             Cmd::Flow => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

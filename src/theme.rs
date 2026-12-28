@@ -168,7 +168,7 @@ pub fn glow_strength(dark: bool) -> f32 {
 }
 
 /// Dolu bir düğmenin üstündeki yazı: renk açıksa koyu, koyuysa beyaz
-fn ink_on(c: Color32) -> Color32 {
+pub fn ink_on(c: Color32) -> Color32 {
     if contrast(c, Color32::WHITE) >= 2.6 {
         Color32::WHITE
     } else {
@@ -261,6 +261,11 @@ pub fn set(ctx: &egui::Context, to: Palette) {
         egui::ThemePreference::Light
     });
     apply_visuals(ctx, &p());
+}
+
+/// Renkler şu an değişiyor mu
+pub fn changing() -> bool {
+    CHANGE.lock().unwrap().is_some()
 }
 
 /// Tema geçişini ilerlet (her karede); sürüyorsa `true`
