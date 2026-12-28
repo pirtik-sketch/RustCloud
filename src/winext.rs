@@ -138,25 +138,6 @@ mod imp {
         }
     }
 
-    /// Windows 11 çerçevesiz pencereleri kendiliğinden yuvarlamaz; istenince yuvarlar (eskilerde etkisiz)
-    pub fn round_corners(hwnd: isize, on: bool) {
-        const CORNER_PREFERENCE: u32 = 33;
-        const DEFAULT: u32 = 0;
-        const ROUND: u32 = 2;
-        if hwnd == 0 {
-            return;
-        }
-        let v = if on { ROUND } else { DEFAULT };
-        unsafe {
-            DwmSetWindowAttribute(
-                hwnd as HWND,
-                CORNER_PREFERENCE as _,
-                (&v as *const u32).cast(),
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
-    }
-
     /// Pencerenin en çok üstünde durduğu ekranın görev çubuğu dışında kalan alanı, piksel
     pub fn work_area(hwnd: isize) -> Option<[i32; 4]> {
         if hwnd == 0 {
@@ -199,8 +180,6 @@ mod imp {
     }
 
     pub fn paint_title_bar(_hwnd: isize, _dark: bool, _bg: [u8; 3], _text: [u8; 3]) {}
-
-    pub fn round_corners(_hwnd: isize, _on: bool) {}
 
     pub fn work_area(_hwnd: isize) -> Option<[i32; 4]> {
         None

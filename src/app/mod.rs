@@ -2975,9 +2975,12 @@ impl App {
             }
         }
         if pill {
-            self.desktop.round_corners(false);
-            send(egui::ViewportCommand::Decorations(true));
-            send(egui::ViewportCommand::Resizable(true));
+            send(egui::ViewportCommand::EnableButtons {
+                close: true,
+                minimized: true,
+                maximize: true,
+            });
+            send(egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY)); // sınır kalksın
         }
         if on {
             send(egui::ViewportCommand::MinInnerSize(egui::vec2(320.0, 110.0)));

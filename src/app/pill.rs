@@ -1,5 +1,6 @@
-//! Rust, app/pill.rs, köşe hapı — ekranın kenarında duran çerçevesiz, hep üstte küçük oynatıcı: kapak, ad, çalan söz
-//! satırı. Üstüne gelince düğmeler çıkar; tutup sürükleyince bırakıldığı yere en yakın köşeye yerleşir.
+//! Rust, app/pill.rs, köşe hapı — ekranın kenarında duran, hep üstte küçük oynatıcı: kapak, ad, çalan söz satırı.
+//! Windows'un kendi başlık çubuğu yerinde kalır: çerçeveyi çalışırken sökünce eski ekran sürücüleri resmi kaydırıyor.
+//! Üstüne gelince düğmeler çıkar; tutup sürükleyince bırakıldığı yere en yakın köşeye yerleşir.
 
 use super::lyricsview::LyrState;
 use super::widgets::{self, one_line};
@@ -8,7 +9,7 @@ use crate::icons::{self, Icon};
 use crate::lyrics;
 use crate::theme;
 use eframe::egui::{
-    self, pos2, vec2, Color32, Frame, Pos2, Rect, Rounding, Sense, Stroke, Vec2, ViewportCommand, WindowLevel,
+    self, pos2, vec2, Color32, Frame, Pos2, Rect, Rounding, Sense, Vec2, ViewportCommand, WindowLevel,
 };
 use std::time::{Duration, Instant};
 
@@ -66,20 +67,30 @@ impl App {
             self.set_mini(false);
             return;
         }
+        // başlık çubuğu ve kenarlıkların payı: küçülünce de aynı kalır
+        let frame = self.ctx.input(|i| {
+            let v = i.viewport();
+            let (outer, inner) = (v.outer_rect?, v.inner_rect?);
+            Some((outer.size() - inner.size()).max(Vec2::ZERO))
+        });
         self.set_mini(true); // tam pencerenin boyunu ve yerini o saklar
         let ctx = self.ctx.clone();
         for c in [
-            ViewportCommand::Decorations(false),
-            ViewportCommand::Resizable(false),
+            // boy, pencere biçimi değiştirilmeden sabitlenir
+            ViewportCommand::EnableButtons {
+                close: true,
+                minimized: true,
+                maximize: false,
+            },
             ViewportCommand::MinInnerSize(SIZE),
+            ViewportCommand::MaxInnerSize(SIZE),
             ViewportCommand::InnerSize(SIZE),
             ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
         ] {
             ctx.send_viewport_cmd(c);
         }
-        self.desktop.round_corners(true);
         if let Some(area) = self.screen_area() {
-            let at = spot(area, SIZE, self.settings.pill_at);
+            let at = spot(area, SIZE + frame.unwrap_or_default(), self.settings.pill_at);
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
         }
         self.pill = Some(Pill {
@@ -102,9 +113,10 @@ impl App {
 
     /// Sürüklenip bırakıldıysa en yakın duruş noktasına oturt
     fn settle_pill(&mut self) {
-        let Some(at) = self.ctx.input(|i| i.viewport().outer_rect).map(|r| r.min) else {
+        let Some(outer) = self.ctx.input(|i| i.viewport().outer_rect) else {
             return;
         };
+        let (at, size) = (outer.min, outer.size());
         let down = self.ctx.input(|i| i.pointer.any_down());
         let Some(pill) = &mut self.pill else { return };
         if pill.seen.map_or(true, |s| s.distance(at) > 1.0) {
@@ -119,8 +131,8 @@ impl App {
         }
         pill.moved = None;
         let Some(area) = self.screen_area() else { return };
-        let k = nearest(area, SIZE, at);
-        let to = spot(area, SIZE, k);
+        let k = nearest(area, size, at);
+        let to = spot(area, size, k);
         if to.distance(at) > 2.0 {
             self.ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to));
         }
@@ -229,8 +241,6 @@ impl App {
                     0.0,
                     p.accent,
                 );
-                ui.painter()
-                    .rect_stroke(full.shrink(0.5), 0.0, Stroke::new(1.0_f32, p.outline));
             });
         if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(66));
