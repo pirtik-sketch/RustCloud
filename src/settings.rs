@@ -138,6 +138,9 @@ pub struct Settings {
     pub keep_places: bool,
     /// alt çubuğun üstünden akan zamanlı yorumlar
     pub flow_comments: bool,
+    /// parça değişince bildirim (pencere arkadayken) ve takip edilenlerin yeni parçaları
+    pub notify_track: bool,
+    pub notify_news: bool,
     /// köşe hapının duruş noktası (pill.rs) ve sözleri
     pub pill_at: u8,
     pub pill_lyrics: bool,
@@ -215,6 +218,8 @@ impl Default for Settings {
             hide_explicit: false,
             keep_places: true,
             flow_comments: true,
+            notify_track: true,
+            notify_news: true,
             pill_at: 5,
             pill_lyrics: true,
             karaoke_cut: 1.0,

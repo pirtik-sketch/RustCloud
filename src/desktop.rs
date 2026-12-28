@@ -2,9 +2,11 @@
 //! Windows tepsi simgesi, pencereyi gizle/göster (Win32), bilgisayarla başlatma
 
 use crate::continuer::Shared as ContShared;
+use crate::notify::Click;
 use crate::player::Player;
 use crate::sc::Track;
 use crate::settings::Autostart;
+use crate::taskbar::{self, Button, Taskbar};
 use crate::winext::HotKey;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -23,6 +25,10 @@ pub enum Remote {
     /// kısayolla listeye ekle / beğen (basıldığı anda çalan parça)
     Add(Box<Track>),
     Like(Box<Track>),
+    /// görev çubuğundaki kalp: beğen ya da beğeniyi kaldır
+    ToggleLike(Box<Track>),
+    /// yeni parça bildirimine tıklandı: Akış'ı aç
+    Feed,
     /// ses düzeyi kısayolla değişti (yeni değer `shared_volume`da)
     Volume,
 }
@@ -34,6 +40,7 @@ pub struct Desktop {
     controls: Option<souvlaki::MediaControls>,
     #[cfg(windows)]
     _tray: Option<tray_icon::TrayIcon>,
+    taskbar: Option<Taskbar>,
     last_meta: Option<u64>,
     last_playing: Option<bool>,
     /// medya penceresine en son bildirilen konum
@@ -53,6 +60,7 @@ impl Desktop {
             controls: None,
             #[cfg(windows)]
             _tray: None,
+            taskbar: None,
             last_meta: None,
             last_playing: None,
             last_pos: (Instant::now(), 0),
@@ -112,6 +120,66 @@ impl Desktop {
         }
     }
 
+    /// Bildirime tıklanınca: pencereyi öne getir (tepside gizliyse de)
+    pub fn click_handler(&self, ctx: eframe::egui::Context) -> impl Fn(Click) + Send + Sync + 'static {
+        let (hwnd, tx) = (self.hwnd.clone(), Mutex::new(self.tx.clone()));
+        move |c| {
+            #[cfg(windows)]
+            win::show(hwnd.load(Ordering::Relaxed), true);
+            #[cfg(not(windows))]
+            let _ = &hwnd;
+            let what = match c {
+                Click::Window => Remote::Show,
+                Click::Feed => Remote::Feed,
+            };
+            if let Ok(tx) = tx.lock() {
+                let _ = tx.send(what);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Görev çubuğu önizlemesindeki düğmeler (Windows)
+    fn taskbar_buttons(
+        &self,
+        ctx: &eframe::egui::Context,
+        player: Player,
+        cont: Arc<Mutex<ContShared>>,
+    ) -> Option<Taskbar> {
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        Taskbar::new(self.hwnd.load(Ordering::Relaxed), move |b| {
+            let playing = || {
+                let c = cont.lock().ok()?;
+                c.queue.get(c.cur?).cloned().map(Box::new)
+            };
+            let msg = match b {
+                Button::Toggle => {
+                    player.toggle();
+                    None
+                }
+                Button::Next => {
+                    if let Ok(mut c) = cont.lock() {
+                        c.skip_next = true;
+                    }
+                    Some(Remote::Next)
+                }
+                Button::Prev => Some(Remote::Prev),
+                Button::Like => playing().map(Remote::ToggleLike),
+                Button::Add => playing().map(Remote::Add),
+            };
+            if let Some(m) = msg {
+                let _ = tx.send(m);
+            }
+            ctx.request_repaint();
+        })
+    }
+
+    pub fn update_taskbar(&mut self, s: taskbar::State) {
+        if let Some(t) = &mut self.taskbar {
+            t.update(s);
+        }
+    }
+
     /// Windows 11: başlık çubuğu uygulamanın üst çubuğuyla aynı renk olsun
     pub fn paint_title_bar(&self, p: &crate::theme::Palette) {
         let rgb = |c: eframe::egui::Color32| [c.r(), c.g(), c.b()];
@@ -140,6 +208,7 @@ impl Desktop {
         self.initialized = true;
         self.hwnd.store(window_handle(frame), Ordering::Relaxed);
         self.paint_title_bar(&crate::theme::p());
+        self.taskbar = self.taskbar_buttons(ctx, player.clone(), cont.clone());
         if media_keys {
             self.controls = media_controls(
                 self.hwnd.load(Ordering::Relaxed),

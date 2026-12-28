@@ -36,6 +36,18 @@ opt-level = 2
 # Windows: tepsi simgesi, pencere gizle/göster, her yerden kısayollar, başlık çubuğu rengi, ekranı açık tutma
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"
+# görev çubuğu düğmeleri (ITaskbarList3) ve bildirimler (WinRT); cpal'ın zaten kullandığı sürüm
+windows = { version = "0.54", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

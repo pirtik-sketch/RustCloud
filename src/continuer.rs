@@ -1,8 +1,10 @@
 //! Rust, continuer.rs, arka plan iş parçacığı:
 //! 1) çalan parça bitmeden ~30 sn önce sıradakini indirip ses thread'ine hazırlar (boşluksuz/geçişli çalma),
 //!    ses thread'i geçince yeni parçayı benimser;
-//! 2) pencere gizliyken (tepsi) arayüz çalışmasa da parça bitince sıradakine geçer.
+//! 2) pencere gizliyken (tepsi) arayüz çalışmasa da parça bitince sıradakine geçer;
+//! 3) kullanıcı başka pencereye bakarken parça değişince bildirim ister.
 
+use crate::notify::Notifier;
 use crate::player::Player;
 use crate::sc::{Sc, Track};
 use crate::util::pick_next;
@@ -46,6 +48,10 @@ pub struct Shared {
     pub cache_keep: usize,
     /// indirirken ses seviyesi de ölçülsün
     pub normalize: bool,
+    /// parça değişince bildirim gösterilsin
+    pub notify: bool,
+    /// kullanıcı şu an uygulamaya bakıyor
+    pub focused: bool,
 }
 
 pub struct Continuer {
@@ -53,7 +59,7 @@ pub struct Continuer {
 }
 
 impl Continuer {
-    pub fn new(sc: Arc<Sc>, player: Player) -> Self {
+    pub fn new(sc: Arc<Sc>, player: Player, notifier: Notifier) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             queue: Arc::new(Vec::new()),
             cur: None,
@@ -68,11 +74,13 @@ impl Continuer {
             fade: Duration::ZERO,
             cache_keep: 0,
             normalize: false,
+            notify: false,
+            focused: true,
         }));
         let s = shared.clone();
         let _ = std::thread::Builder::new()
             .name("continuer".into())
-            .spawn(move || run(s, sc, player));
+            .spawn(move || run(s, sc, player, notifier));
         Self { shared }
     }
 }
@@ -87,7 +95,9 @@ fn pick(sh: &Shared, cur: usize, ended_or_auto: bool) -> Option<usize> {
     pick_next(&playable, cur, sh.repeat_all)
 }
 
-fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
+fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifier) {
+    // bildirimi gösterilmiş (ya da gerek görülmemiş) son parça
+    let mut told = 0u64;
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let st = player.status();
@@ -110,6 +120,18 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
                 } else if sh.gen != plan.base_gen && sh.gen != plan.next_gen {
                     // arayüz bu arada başka bir parça başlattı
                     sh.plan = None;
+                }
+            }
+        }
+
+        // --- kullanıcı bakmıyorken yeni parça başladıysa haber ver
+        {
+            let sh = shared.lock().unwrap();
+            if st.active && !st.paused && st.gen == sh.gen && st.gen != told {
+                told = st.gen;
+                let away = !sh.focused || sh.ui_alive.elapsed() >= UI_STALE;
+                if let Some(t) = sh.cur.and_then(|c| sh.queue.get(c)).filter(|_| away && sh.notify) {
+                    notifier.track(t);
                 }
             }
         }

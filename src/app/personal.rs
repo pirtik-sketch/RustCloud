@@ -174,6 +174,7 @@ impl App {
                 acts,
             );
         }
+        self.sync_news();
         self.refresh_follows_page();
     }
 

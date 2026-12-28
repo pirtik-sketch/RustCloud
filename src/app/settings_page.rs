@@ -675,6 +675,30 @@ impl App {
             ),
             |s| &mut s.media_keys,
         ));
+        v.push(switch(
+            t!("Parça değişince bildirim", "Notify on track change"),
+            t!(
+                "Yalnızca başka pencereye bakarken ya da tepsideyken; ses çıkarmaz.",
+                "Only while you're in another window or it's in the tray; makes no sound."
+            ),
+            |s| &mut s.notify_track,
+        ));
+        v.push(row(
+            t!(
+                "Takip ettiklerinden yeni parça bildirimi",
+                "Notify on new tracks from artists you follow"
+            ),
+            t!(
+                "RustCloud açıkken arada bir bakar; tıklayınca Akış açılır.",
+                "Checks now and then while RustCloud is running; click to open your Feed."
+            ),
+            |a, ui| {
+                if toggle(ui, &mut a.settings.notify_news).changed() {
+                    a.sync_news();
+                    a.save_settings();
+                }
+            },
+        ));
         if winext::SUPPORTED {
             v.push(switch(
                 t!("Her yerden kısayollar", "Shortcuts everywhere"),

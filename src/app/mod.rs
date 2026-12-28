@@ -41,6 +41,7 @@ use crate::fonts::Fonts;
 use crate::history;
 use crate::i18n;
 use crate::local::{self, Artist, LocalList};
+use crate::notify::Notifier;
 use crate::player::{Clip, Player, Status};
 use crate::sc::{
     Comment, Entry, EntryKind, LibPage, Library, Me, Profile, ProfileTab, Res, Sc, Shelf, Track, PAGE,
@@ -440,6 +441,7 @@ pub struct App {
     eq: Arc<EqShared>,
     tap: Arc<Tap>,
     cont: Continuer,
+    notifier: Notifier,
     desktop: Desktop,
 
     // gezinme
@@ -647,7 +649,9 @@ impl App {
             .unwrap_or(0x9E37_79B9)
             | 1;
         let sc = Arc::new(Sc::new());
-        let cont = Continuer::new(sc.clone(), player.clone());
+        let desktop = Desktop::new();
+        let notifier = Notifier::new(sc.clone(), desktop.click_handler(ctx.clone()));
+        let cont = Continuer::new(sc.clone(), player.clone(), notifier.clone());
         let stored = session::load();
         let start_hidden = std::env::args().any(|a| a == "--tray");
         let mut app = Self {
@@ -660,7 +664,8 @@ impl App {
             eq,
             tap,
             cont,
-            desktop: Desktop::new(),
+            notifier,
+            desktop,
             page: Page::simple(View::Home),
             back_stack: Vec::new(),
             fwd_stack: Vec::new(),
@@ -798,6 +803,7 @@ impl App {
         if let Some(token) = stored {
             app.verify_token(token, true);
         }
+        app.sync_news();
         app.refresh_home();
         match app.settings.start_page {
             StartPage::Home => {}
@@ -1075,6 +1081,12 @@ impl App {
     }
 
     /// Uygulamada takip edilen sanatçılar (en yeni takip önce, makul bir sınırla)
+    /// Yeni parça denetimine takip edilenleri bildir
+    fn sync_news(&self) {
+        self.notifier
+            .set_news(self.settings.notify_news, self.followed_ids());
+    }
+
     fn followed_ids(&self) -> Vec<u64> {
         self.follows.iter().map(|a| a.id).take(60).collect()
     }
@@ -2496,6 +2508,9 @@ impl App {
                     self.home_busy = self.home_busy.saturating_sub(1);
                     if let Ok(list) = res {
                         self.follow_news = self.wanted(list);
+                        if self.was_focused {
+                            self.notifier.mark_seen(&self.follow_news);
+                        }
                     }
                 }
                 Msg::Backdrop { url, img } => self.backdrop_ready(url, img),
@@ -2744,6 +2759,9 @@ impl App {
             c.fade = Duration::from_secs(self.settings.crossfade as u64);
             c.cache_keep = self.settings.cache_tracks as usize;
             c.normalize = self.settings.normalize;
+            c.notify = self.settings.notify_track;
+            // mini oynatıcı ve hap zaten hep görünür: bildirime gerek yok
+            c.focused = self.was_focused || self.mini;
             // sıra ya da tekrar değiştiyse hazırlanan sıradaki geçersiz; konukken sıradakini ev sahibi belirler
             if self.jam.is_guest() {
                 c.stop_after_track = true;
@@ -3108,6 +3126,11 @@ impl App {
                 Remote::Next => self.next(false),
                 Remote::Prev => self.prev(),
                 Remote::Show => {}
+                Remote::Feed => {
+                    self.close_now();
+                    self.open_feed();
+                }
+                Remote::ToggleLike(t) => self.toggle_like(&t),
                 Remote::Add(t) => self.quick_add(*t),
                 Remote::Like(t) => {
                     if !self.is_liked(t.id) {
@@ -3321,6 +3344,12 @@ impl eframe::App for App {
         let (cur, playing, pos) = (self.current().cloned(), self.is_playing(), self.pos_ms());
         self.desktop
             .update_media(cur.as_ref(), playing, pos, self.settings.speed);
+        self.desktop.update_taskbar(crate::taskbar::State {
+            any: cur.is_some(),
+            playing,
+            liked: cur.as_ref().is_some_and(|t| self.is_liked(t.id)),
+            listed: cur.as_ref().is_some_and(|t| self.in_lists.contains(&t.id)),
+        });
 
         if viz || self.backdrop.fading() {
             ctx.request_repaint_after(Duration::from_millis(33));
