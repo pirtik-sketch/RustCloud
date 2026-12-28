@@ -83,6 +83,9 @@ impl App {
             ui.painter().galley(b.center() - g.size() / 2.0, g, p.accent);
             if resp.clicked() {
                 self.seek_ms(((m.out_at - LISTEN).max(0.0) * 1000.0) as u64);
+                if self.pstat.paused {
+                    self.toggle();
+                }
             }
             right = b.left() - 10.0;
         }

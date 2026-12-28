@@ -223,7 +223,8 @@ impl Mix {
 /// Son çözümlenen uçlar: sıra değişince çalan parçanın sonu yeniden çözülmesin
 static KNOWN: Mutex<Vec<(u64, bool, Edge)>> = Mutex::new(Vec::new());
 
-fn edge_of(clip: &Clip, tail: Option<f64>) -> Option<Edge> {
+/// `tail`: parçanın süresi verilirse sonu, verilmezse başı çözümlenir
+pub fn edge_of(clip: &Clip, tail: Option<f64>) -> Option<Edge> {
     let key = (clip.id, tail.is_some());
     let known = |v: &Vec<(u64, bool, Edge)>| v.iter().find(|x| (x.0, x.1) == key).map(|x| x.2);
     if let Some(e) = known(&KNOWN.lock().unwrap()) {

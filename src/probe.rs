@@ -1,7 +1,9 @@
-//! Rust, probe.rs, `rustcloud --probe <arama>` — arama → indirme → rodio çözme → sarma testini stdout'a yazar
+//! Rust, probe.rs, `rustcloud --probe <arama>` — arama → indirme → rodio çözme → sarma testini stdout'a yazar;
+//! indirilen parçaların ritmini ve otomatik DJ'nin aralarına kuracağı geçişi de gösterir
 
 use crate::audio::{Fx, SymSource};
-use crate::player::panic_text;
+use crate::dj;
+use crate::player::{panic_text, Clip};
 use crate::sc::Sc;
 use rodio::Source;
 use std::panic::{self, AssertUnwindSafe};
@@ -79,6 +81,7 @@ pub fn run(query: &str) -> i32 {
     }
 
     let mut ok = 0;
+    let mut clips: Vec<Clip> = Vec::new();
     for t in playable.iter().take(3) {
         let tc = t.pick_transcoding().expect("is_playable kontrol edildi");
         println!(
@@ -104,6 +107,8 @@ pub fn run(query: &str) -> i32 {
             head.join(" ")
         );
 
+        clips.push(Clip::new(t.id, bytes.clone(), t.duration_ms()));
+
         match panic::catch_unwind(AssertUnwindSafe(|| decode_check(bytes, t.duration_ms()))) {
             Ok(Ok(report)) => {
                 println!("  ÇÖZME OK: {report}");
@@ -113,11 +118,82 @@ pub fn run(query: &str) -> i32 {
             Err(p) => println!("  ÇÖZÜCÜ PANIC: {}", panic_text(&p)),
         }
     }
+    if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| dj_check(&clips))) {
+        println!("DJ PANIC: {}", panic_text(&p));
+    }
     if ok > 0 {
         0
     } else {
         1
     }
+}
+
+/// İndirilen parçaların uçları ve aralarındaki geçiş planı (yalnızca hesap; yeni istek yapmaz)
+fn dj_check(clips: &[Clip]) {
+    println!("\notomatik DJ:");
+    let mut before: Option<(dj::Edge, f64)> = None;
+    for c in clips {
+        let total = c.dur.map_or(0.0, |d| d.as_secs_f64());
+        let t0 = std::time::Instant::now();
+        let (head, tail) = (dj::edge_of(c, None), dj::edge_of(c, Some(total)));
+        let took = t0.elapsed().as_secs_f64();
+        let show = |e: &Option<dj::Edge>| match e.and_then(|e| e.grid) {
+            Some(g) => format!("{:.2} bpm (güven {:.2})", g.bpm(), g.sure),
+            None => "ritim yok".into(),
+        };
+        println!(
+            "  #{}: baş {}, son {} · müzik {:.2}–{:.1} / {total:.1} sn · {took:.1} sn'de · konum farkı {}",
+            c.id,
+            show(&head),
+            show(&tail),
+            head.map_or(0.0, |e| e.from),
+            tail.map_or(0.0, |e| e.to),
+            position_check(c, total).map_or("ölçülemedi".into(), |d| format!("{d:.2} ms"))
+        );
+        if let (Some((out, total)), Some(inn)) = (&before, &head) {
+            match dj::plan(out, inn, *total, 5.0) {
+                Some(m) => println!(
+                    "    geçiş: {:.2} sn'de, {:.1} sn sürer, yeni parça {:.2} sn'den ve {:.4} hızda, vuruşlu: {}",
+                    m.out_at,
+                    m.len,
+                    m.in_at,
+                    m.tempo,
+                    m.beat.is_some()
+                ),
+                None => println!("    geçiş planı çıkmadı"),
+            }
+        }
+        before = tail.map(|e| (e, total));
+    }
+}
+
+/// Çözümlemenin saniyesi ile çaların saniyesi aynı ana mı denk geliyor: aynı yerin iki çözümü karşılaştırılır (ms)
+fn position_check(c: &Clip, total: f64) -> Option<f64> {
+    let at = (total * 0.6).floor();
+    let (mono, rate, start) = crate::audio::decode_part(&c.data, at - 1.0, 3.0)?;
+    let mut src = SymSource::new_blocking(c.data.to_vec(), Fx::new()).ok()?;
+    src.try_seek(Duration::from_secs_f64(at)).ok()?;
+    let ch = src.channels() as usize;
+    let n = rate as usize / 4;
+    let raw: Vec<f32> = src.take(n * ch).collect();
+    let played: Vec<f32> = raw
+        .chunks_exact(ch)
+        .map(|f| f.iter().sum::<f32>() / ch as f32)
+        .collect();
+    // sarmadan sonraki ilk paket önceki paketin kalıntısını taşır: onu atla
+    let skip = 2048;
+    let base = ((at - start) * rate as f64).round() as i64;
+    let span = rate as i64 / 20;
+    let best = (-span..=span).max_by(|a, b| {
+        let score = |d: i64| -> f64 {
+            (skip..played.len())
+                .step_by(3)
+                .filter_map(|i| Some(*mono.get((base + d + i as i64) as usize)? as f64 * played[i] as f64))
+                .sum()
+        };
+        score(*a).total_cmp(&score(*b))
+    })?;
+    Some(best as f64 * 1000.0 / rate as f64)
 }
 
 fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
