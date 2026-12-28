@@ -211,21 +211,46 @@ pub fn version_newer(latest: &str, current: &str) -> bool {
     }
 }
 
-/// Sıradaki parçanın indeksi. `playable[i]` çalınabilirlik, `rand` karıştırma için rastgele sayı.
-/// Tekrar-tek modu çağıran tarafından ele alınır.
-pub fn pick_next(playable: &[bool], cur: usize, shuffle: bool, repeat_all: bool, rand: u64) -> Option<usize> {
-    let options: Vec<usize> = (0..playable.len()).filter(|&i| i != cur && playable[i]).collect();
-    if options.is_empty() {
-        return None;
+/// Sıradaki çalınabilir parçanın indeksi. Tekrar-tek modu çağıran tarafından ele alınır.
+pub fn pick_next(playable: &[bool], cur: usize, repeat_all: bool) -> Option<usize> {
+    let after = (cur + 1..playable.len()).find(|&i| playable[i]);
+    after.or_else(|| {
+        repeat_all
+            .then(|| (0..cur.min(playable.len())).find(|&i| playable[i]))
+            .flatten()
+    })
+}
+
+/// xorshift64: küçük, bağımlılıksız rastgele sayı
+pub fn next_rand(rng: &mut u64) -> u64 {
+    *rng ^= *rng << 13;
+    *rng ^= *rng >> 7;
+    *rng ^= *rng << 17;
+    *rng
+}
+
+/// Fisher–Yates karıştırma
+pub fn shuffle<T>(v: &mut [T], rng: &mut u64) {
+    for i in (1..v.len()).rev() {
+        v.swap(i, (next_rand(rng) % (i as u64 + 1)) as usize);
     }
-    if shuffle {
-        return Some(options[(rand % options.len() as u64) as usize]);
-    }
-    options
-        .iter()
-        .copied()
-        .find(|&i| i > cur)
-        .or(if repeat_all { Some(options[0]) } else { None })
+}
+
+/// Unix saniyesi → "2026-12-28" (UTC)
+pub fn date_of(unix: i64) -> String {
+    // Howard Hinnant: civil_from_days
+    let z = unix.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (
+        doy - (153 * mp + 2) / 5 + 1,
+        if mp < 10 { mp + 3 } else { mp - 9 },
+    );
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// Hann pencereli FFT büyüklükleri (ilk n/2 kova). `input.len()` 2'nin kuvveti olmalı.
@@ -585,12 +610,33 @@ mod tests {
     #[test]
     fn next_pick() {
         let p = [true, false, true, true];
-        assert_eq!(pick_next(&p, 0, false, false, 0), Some(2));
-        assert_eq!(pick_next(&p, 3, false, false, 0), None);
-        assert_eq!(pick_next(&p, 3, false, true, 0), Some(0));
-        let s = pick_next(&p, 0, true, false, 7).unwrap();
-        assert!(s != 0 && p[s]);
-        assert_eq!(pick_next(&[true], 0, true, true, 1), None);
+        assert_eq!(pick_next(&p, 0, false), Some(2));
+        assert_eq!(pick_next(&p, 3, false), None);
+        assert_eq!(pick_next(&p, 3, true), Some(0));
+        assert_eq!(pick_next(&[true], 0, true), None);
+        assert_eq!(pick_next(&[], 0, true), None);
+    }
+
+    #[test]
+    fn shuffle_keeps_items_and_moves_them() {
+        let mut v: Vec<u32> = (0..50).collect();
+        let mut rng = 12345;
+        shuffle(&mut v, &mut rng);
+        assert_ne!(v, (0..50).collect::<Vec<_>>());
+        v.sort();
+        assert_eq!(v, (0..50).collect::<Vec<_>>());
+        shuffle::<u8>(&mut [], &mut rng);
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(date_of(0), "1970-01-01");
+        assert_eq!(date_of(951_868_800), "2000-03-01");
+        assert_eq!(
+            date_of(iso_to_unix("2026-12-28T04:43:00Z").unwrap()),
+            "2026-12-28"
+        );
+        assert_eq!(date_of(-1), "1969-12-31");
     }
 
     #[test]

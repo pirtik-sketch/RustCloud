@@ -2,9 +2,11 @@
 //! dalga formlu "ses kartı", sağ sütun, bildirim balonu, görselleştirici
 
 use super::header::CONTENT_MAX;
+use super::quickadd::{drag_sense, DragSrc};
 use super::widgets::{self, one_line};
 use super::{App, LibTab, View};
 use crate::icons::{self, Icon};
+use crate::local::Artist;
 use crate::sc::{Entry, EntryKind, Track};
 use crate::theme;
 use crate::util::{ago_parts, fmt_count, fmt_time, iso_to_unix};
@@ -22,13 +24,33 @@ pub(super) enum Act {
     AddQueue(Track),
     Lib(LibTab),
     Search(String),
-    Login,
-    AddLocal(u64, Track),
+    /// kalp: uygulama içi beğeni
+    Like(Track),
+    /// uygulama içi takip
+    Follow(Artist),
+    /// "+": hızlı listeye ekle
+    Quick(Track),
+    /// listeleri işaretlemeli seçici
+    Pick(Track),
+    /// çevrimdışı sakla / sil
+    Pin(Vec<Track>),
+    Unpin(u64),
+    /// önerme (anahtar, görünen ad)
+    Block(u64, String),
+    /// bu parçadan radyo
+    Radio(Track),
+    Import,
+    RefreshHome,
+    Feed,
     NewLocal(Vec<Track>),
     RemoveLocal(u64, u64),
     OpenLocal(u64),
     RenameLocal(u64),
     DeleteLocal(u64),
+    ListOffline(u64),
+    /// "+" düğmesinin ekleyeceği liste
+    QuickTarget(u64),
+    ExportLocal(u64),
     ProfTab(crate::sc::ProfileTab),
     Station,
     Url(String),
@@ -40,7 +62,7 @@ impl App {
     pub(super) fn central(&mut self, ctx: &egui::Context) {
         let p = theme::p();
         egui::CentralPanel::default()
-            .frame(Frame::none().fill(p.bg))
+            .frame(Frame::none().fill(p.page))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
                 let w = full.width().min(CONTENT_MAX);
@@ -48,7 +70,11 @@ impl App {
                     pos2(full.center().x - w / 2.0, full.top()),
                     pos2(full.center().x + w / 2.0, full.bottom()),
                 );
-                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(col.shrink2(vec2(16.0, 0.0))));
+                // sağ boşluğun bir kısmı kaydırma çubuğunun: içerik üst çubukla aynı hizada biter
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(
+                    pos2(col.left() + 16.0, col.top()),
+                    pos2(col.right() - 16.0 + theme::SCROLL_GUTTER, col.bottom()),
+                )));
                 let mut acts = Vec::new();
                 match self.page.view {
                     View::Home => self.home(&mut inner, &mut acts),
@@ -82,13 +108,22 @@ impl App {
                     self.query = q;
                     self.submit_search();
                 }
-                Act::Login => self.login_open = true,
-                Act::ProfTab(tab) => self.load_profile_tab(tab),
+                a @ (Act::Like(_)
+                | Act::Follow(_)
+                | Act::Quick(_)
+                | Act::Pick(_)
+                | Act::Pin(_)
+                | Act::Unpin(_)
+                | Act::Block(..)) => self.personal_act(a),
+                Act::Radio(t) => self.start_radio(t),
+                Act::Import => self.open_importer(String::new()),
+                Act::RefreshHome => self.refresh_home(),
+                Act::Feed => self.open_feed(),
+                Act::ProfTab(tab) => self.switch_profile_tab(tab),
                 Act::Station => self.start_station(),
                 Act::Url(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Act::OpenTrack(t) => self.open_track(t),
                 Act::PlayId(id) => self.play_by_id(id),
-                Act::AddLocal(id, t) => self.add_to_local(id, t),
                 Act::NewLocal(tracks) => {
                     self.local_dialog = Some(super::LocalDialog::New {
                         name: String::new(),
@@ -97,23 +132,25 @@ impl App {
                 }
                 Act::RemoveLocal(id, tid) => self.remove_from_local(id, tid),
                 Act::OpenLocal(id) => self.open_local(id),
-                Act::RenameLocal(id) => {
-                    if let Some(l) = self.locals.iter().find(|l| l.id == id) {
-                        self.local_dialog = Some(super::LocalDialog::Rename {
-                            id,
-                            name: l.name.clone(),
-                        });
-                    }
+                Act::RenameLocal(id) => self.rename_dialog(id),
+                Act::DeleteLocal(id) => self.delete_local(id),
+                Act::ListOffline(id) => self.toggle_list_offline(id),
+                Act::QuickTarget(id) => {
+                    self.settings.quick_list = Some(id);
+                    self.save_settings();
                 }
-                Act::DeleteLocal(id) => {
-                    if let Some(l) = self.locals.iter().find(|l| l.id == id) {
-                        self.local_dialog = Some(super::LocalDialog::Delete {
-                            id,
-                            name: l.name.clone(),
-                        });
-                    }
-                }
+                Act::ExportLocal(id) => self.export_local(id),
             }
+        }
+    }
+
+    /// Sayfanın kaydırma alanı: yeni sayfa baştan, geri gelinen sayfa kaldığı yerden başlar.
+    /// Çizdikten sonra yeni yer `self.page.scroll`a yazılmalı.
+    pub(super) fn page_scroll(&mut self, salt: impl std::hash::Hash) -> egui::ScrollArea {
+        let sa = egui::ScrollArea::vertical().id_salt(salt).auto_shrink(false);
+        match self.scroll_to.take() {
+            Some(y) => sa.vertical_scroll_offset(y),
+            None => sa,
         }
     }
 
@@ -157,7 +194,7 @@ impl App {
         }
         let out = sa.show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 22.0;
+                ui.spacing_mut().item_spacing.x = theme::r(22.0, 18.0);
                 for i in 0..n {
                     let (r, _) = ui.allocate_exact_size(card, Sense::hover());
                     if ui.is_rect_visible(r) {
@@ -183,8 +220,15 @@ impl App {
             let resp = ui
                 .interact(r, sid.with(("arrow", dir as i32)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter()
-                .circle_filled(c, 17.0, if resp.hovered() { p.surface_hi } else { p.surface });
+            ui.painter().circle_filled(
+                c,
+                17.0,
+                if resp.hovered() {
+                    theme::mix(p.popup, p.text, 0.18)
+                } else {
+                    p.popup
+                },
+            );
             ui.painter()
                 .circle_stroke(c, 17.0, egui::Stroke::new(1.0_f32, p.outline));
             icons::paint(
@@ -201,7 +245,7 @@ impl App {
         ui.add_space(26.0);
     }
 
-    /// Kare parça kartı: kapak + üstüne gelince oynat düğmesi, başlık, sanatçı
+    /// Kare parça kartı: kapak + üstüne gelince oynat ve "+", başlık, sanatçı
     pub(super) fn track_card(
         &mut self,
         ui: &mut egui::Ui,
@@ -213,16 +257,20 @@ impl App {
         let p = theme::p();
         let t = &list[i];
         let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
-        let resp = ui.interact(art, ui.id().with(("card", t.id, i)), Sense::click());
+        let rad = widgets::art_radius(art, 2.0);
+        let resp = ui.interact(art, ui.id().with(("card", t.id, i)), drag_sense(ui));
+        self.drag_source(&resp, t, DragSrc::Other);
+        // üstündeki küçük düğmelere geçince kapak "bırakılmış" sayılmasın
+        let hov = ui.rect_contains_pointer(art) && self.drag.is_none();
+        if hov && !p.classic {
+            widgets::shadow(ui.painter(), art, rad, 22.0, 110);
+        }
         let tex = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
         widgets::art(ui, art, tex, t.id, 2.0, false);
         let is_cur = self.current_id() == Some(t.id);
-        if resp.hovered() || is_cur {
-            ui.painter().rect_filled(
-                art,
-                2.0,
-                Color32::from_black_alpha(if resp.hovered() { 90 } else { 40 }),
-            );
+        if hov || is_cur {
+            ui.painter()
+                .rect_filled(art, rad, Color32::from_black_alpha(if hov { 90 } else { 40 }));
             let c = art.center();
             ui.painter().circle_filled(c, 26.0, p.accent);
             let icon = if is_cur && self.is_playing() {
@@ -235,17 +283,40 @@ impl App {
                 ui.painter(),
                 icon,
                 Rect::from_center_size(c + vec2(nudge, 0.0), vec2(18.0, 20.0)),
-                Color32::WHITE,
+                p.on_accent,
             );
         }
         let tt = t.clone();
-        let ln = self.local_names();
-        resp.context_menu(|ui| {
-            ui.set_min_width(220.0);
-            track_menu_items(ui, &tt, &ln, None, acts);
-        });
+        resp.context_menu(|ui| self.track_menu(ui, &tt, None, acts));
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             acts.push(Act::PlayList(list.to_vec(), i));
+        }
+        // köşede "+" ve kalp
+        if hov || self.in_lists.contains(&t.id) {
+            let br = Rect::from_center_size(art.right_bottom() - vec2(22.0, 22.0), vec2(30.0, 30.0));
+            self.add_button(ui, br, t, ui.id().with(("card_add", t.id, i)), true);
+        }
+        let liked = self.is_liked(t.id);
+        if hov || liked {
+            let hr = Rect::from_center_size(art.left_bottom() + vec2(22.0, -22.0), vec2(30.0, 30.0));
+            let h = ui
+                .interact(hr, ui.id().with(("card_like", t.id, i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter()
+                .circle_filled(hr.center(), 15.0, Color32::from_black_alpha(190));
+            icons::paint(
+                ui.painter(),
+                if liked { Icon::Heart } else { Icon::HeartLine },
+                Rect::from_center_size(hr.center(), vec2(14.0, 14.0)),
+                if liked || h.hovered() {
+                    p.accent
+                } else {
+                    Color32::WHITE
+                },
+            );
+            if h.on_hover_text(like_tip(liked)).clicked() {
+                acts.push(Act::Like(t.clone()));
+            }
         }
         let tc = if is_cur {
             p.accent
@@ -254,8 +325,12 @@ impl App {
         } else {
             p.faint
         };
-        let tg = one_line(ui, t.title(), theme::bold(14.0), tc, r.width());
-        let title_rect = Rect::from_min_size(pos2(r.left(), art.bottom() + 8.0), tg.size());
+        let mut tx = r.left();
+        if t.is_explicit() {
+            tx += widgets::explicit_badge(ui.painter(), pos2(tx, art.bottom() + 17.0));
+        }
+        let tg = one_line(ui, t.title(), theme::bold(14.0), tc, r.right() - tx);
+        let title_rect = Rect::from_min_size(pos2(tx, art.bottom() + 8.0), tg.size());
         ui.painter().galley(title_rect.min, tg, tc);
         if ui
             .interact(title_rect, ui.id().with(("card_title", t.id, i)), Sense::click())
@@ -284,9 +359,14 @@ impl App {
             .as_deref()
             .map(|u| u.replacen("-t67x67.", "-t300x300.", 1))
             .and_then(|u| self.art_tex(&u));
+        if resp.hovered() && !p.classic {
+            let rad = if round { art.width() / 2.0 } else { 10.0 };
+            widgets::shadow(ui.painter(), art, rad, 22.0, 110);
+        }
         widgets::art(ui, art, tex, super::entry_id(e), 2.0, round);
         if resp.hovered() && !round {
-            ui.painter().rect_filled(art, 2.0, Color32::from_black_alpha(70));
+            ui.painter()
+                .rect_filled(art, widgets::art_radius(art, 2.0), Color32::from_black_alpha(70));
         }
         let tg = one_line(ui, &e.title, theme::bold(14.0), p.text, r.width());
         let tx = if round {
@@ -347,11 +427,7 @@ impl App {
         let (bar, gap) = (2.0, 1.0);
         let n = ((r.width() + gap) / (bar + gap)).floor().max(1.0) as usize;
         let base = r.top() + r.height() * 0.7;
-        let idle = if p.dark {
-            Color32::from_gray(110)
-        } else {
-            Color32::from_gray(150)
-        };
+        let idle = wave_idle();
         for i in 0..n {
             let x = r.left() + i as f32 * (bar + gap);
             let f = (i as f32 + 0.5) / n as f32;
@@ -474,6 +550,12 @@ impl App {
         let art = Rect::from_min_size(pos2(r.left(), top), vec2(160.0, 160.0));
         let tex = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
         widgets::art(ui, art, tex, t.id, 0.0, false);
+        let aresp = ui.interact(art, ui.id().with(("sc_art", t.id, i)), drag_sense(ui));
+        self.drag_source(&aresp, &t, DragSrc::Other);
+        aresp.context_menu(|ui| self.track_menu(ui, &t, None, acts));
+        if aresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            acts.push(Act::PlayList(list.to_vec(), i));
+        }
         let x = art.right() + 16.0;
         let is_cur = self.current_id() == Some(t.id);
         let pc = pos2(x + 20.0, top + 20.0);
@@ -496,7 +578,7 @@ impl App {
                 pc + vec2(if icon == Icon::Play { 2.0 } else { 0.0 }, 0.0),
                 vec2(13.0, 15.0),
             ),
-            Color32::WHITE,
+            p.on_accent,
         );
         if presp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             acts.push(Act::PlayList(list.to_vec(), i));
@@ -562,8 +644,12 @@ impl App {
         } else if t.is_preview() {
             title = format!("{title}  ·  {}", t!("önizleme", "preview"));
         }
-        let tg = one_line(ui, &title, theme::bold(15.0), tc, tw);
-        let title_rect = Rect::from_min_size(pos2(x + 52.0, top + 20.0), tg.size());
+        let mut tx = x + 52.0;
+        if t.is_explicit() {
+            tx += widgets::explicit_badge(ui.painter(), pos2(tx, top + 30.0));
+        }
+        let tg = one_line(ui, &title, theme::bold(15.0), tc, tw - (tx - x - 52.0));
+        let title_rect = Rect::from_min_size(pos2(tx, top + 20.0), tg.size());
         ui.painter().galley(title_rect.min, tg, tc);
         if ui
             .interact(title_rect, ui.id().with(("sc_title", t.id, i)), Sense::click())
@@ -583,85 +669,65 @@ impl App {
         }
         let by = top + 136.0;
         let mut bx = x;
-        let liked = self.liked.contains(&t.id);
+        let liked = self.is_liked(t.id);
         let likes = t.likes_count.map(fmt_count).unwrap_or_default();
-        if small_btn(
-            ui,
-            &mut bx,
-            by,
-            Icon::Heart,
-            &likes,
-            liked,
-            ui.id().with(("b_like", t.id, i)),
-        )
-        .on_hover_text(t!("SoundCloud'da beğen", "Like on SoundCloud"))
-        .clicked()
+        let bid = |k: &str| ui.id().with((k, t.id, i));
+        let (b_like, b_add, b_rep, b_share, b_queue, b_more) = (
+            bid("b_like"),
+            bid("b_add"),
+            bid("b_rep"),
+            bid("b_share"),
+            bid("b_queue"),
+            bid("b_more"),
+        );
+        let heart = if liked { Icon::Heart } else { Icon::HeartLine };
+        if small_btn(ui, &mut bx, by, heart, &likes, liked, b_like)
+            .on_hover_text(like_tip(liked))
+            .clicked()
         {
-            acts.push(Act::Open(t.permalink_url.clone(), t!("Beğenmek", "like it")));
+            acts.push(Act::Like(t.clone()));
+        }
+        let has = self.in_lists.contains(&t.id);
+        let (icon, label) = if has {
+            (Icon::Check, t!("Listende", "Added"))
+        } else {
+            (Icon::Plus, t!("Listeme ekle", "Add to list"))
+        };
+        let add = small_btn(ui, &mut bx, by, icon, label, has, b_add).on_hover_text(self.quick_tip(t.id));
+        if add.clicked() {
+            acts.push(Act::Quick(t.clone()));
+        } else if add.secondary_clicked() {
+            acts.push(Act::Pick(t.clone()));
+        }
+        if small_btn(ui, &mut bx, by, Icon::Queue, "", false, b_queue)
+            .on_hover_text(t!("Sıraya ekle", "Add to queue"))
+            .clicked()
+        {
+            acts.push(Act::AddQueue(t.clone()));
         }
         let reposts = t.reposts_count.map(fmt_count).unwrap_or_default();
-        if small_btn(
-            ui,
-            &mut bx,
-            by,
-            Icon::Repost,
-            &reposts,
-            false,
-            ui.id().with(("b_rep", t.id, i)),
-        )
-        .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
-        .clicked()
+        if small_btn(ui, &mut bx, by, Icon::Repost, &reposts, false, b_rep)
+            .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
+            .clicked()
         {
             acts.push(Act::Open(
                 t.permalink_url.clone(),
                 t!("Yeniden paylaşmak", "repost it"),
             ));
         }
-        if small_btn(
-            ui,
-            &mut bx,
-            by,
-            Icon::Share,
-            "",
-            false,
-            ui.id().with(("b_share", t.id, i)),
-        )
-        .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
-        .clicked()
+        if small_btn(ui, &mut bx, by, Icon::Share, "", false, b_share)
+            .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
+            .clicked()
         {
             acts.push(Act::Copy(t.permalink_url.clone().unwrap_or_default()));
         }
-        if small_btn(
-            ui,
-            &mut bx,
-            by,
-            Icon::Queue,
-            "",
-            false,
-            ui.id().with(("b_queue", t.id, i)),
-        )
-        .on_hover_text(t!("Sıraya ekle", "Add to queue"))
-        .clicked()
-        {
-            acts.push(Act::AddQueue(t.clone()));
-        }
-        let more = small_btn(
-            ui,
-            &mut bx,
-            by,
-            Icon::More,
-            "",
-            false,
-            ui.id().with(("b_more", t.id, i)),
-        );
+        let more = small_btn(ui, &mut bx, by, Icon::More, "", false, b_more);
         let popup = ui.id().with(("more_pop", t.id, i));
         if more.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
-        let ln = self.local_names();
         egui::popup_below_widget(ui, popup, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-            ui.set_min_width(220.0);
-            track_menu_items(ui, &t, &ln, None, acts);
+            self.track_menu(ui, &t, None, acts)
         });
         let mut sx = r.right();
         for (icon, v) in [(Icon::Comment, t.comment_count), (Icon::Play, t.playback_count)] {
@@ -683,98 +749,162 @@ impl App {
         }
     }
 
-    /// Ana sayfa ve akıştaki sağ sütun
+    /// Uygulamadaki ve (varsa) hesaptaki beğenilerin başı, tekrarsız
+    pub(super) fn likes_head(&self, n: usize) -> Vec<Track> {
+        self.likes
+            .iter()
+            .chain(
+                self.likes_preview
+                    .iter()
+                    .filter(|t| !self.like_ids.contains(&t.id)),
+            )
+            .take(n)
+            .cloned()
+            .collect()
+    }
+
+    /// Ana sayfa ve akıştaki sağ sütun: beğeniler, takip edilenler, geçmiş. Hesap gerekmez.
     pub(super) fn right_column(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = theme::p();
-        if self.me.is_none() {
-            Frame::none()
-                .fill(p.card)
-                .rounding(4.0)
-                .inner_margin(Margin::same(16.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new(t!("Kitaplığını getir", "Bring your library"))
-                            .font(theme::bold(16.0))
-                            .color(p.text),
+        let all = t!("Tümünü gör", "View all");
+        let likes = self.likes_head(3);
+        if !likes.is_empty() {
+            let n = self.likes.len()
+                + self
+                    .liked
+                    .iter()
+                    .filter(|id| !self.like_ids.contains(id))
+                    .count()
+                    .max(
+                        self.likes_preview
+                            .iter()
+                            .filter(|t| !self.like_ids.contains(&t.id))
+                            .count(),
                     );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(t!(
-                            "Beğenilerini, akışını ve playlist'lerini görmek için giriş yap.",
-                            "Sign in to see your likes, feed and playlists."
-                        ))
-                        .size(13.0)
-                        .color(p.secondary),
-                    );
-                    ui.add_space(10.0);
-                    if widgets::pill(ui, t!("Giriş yap", "Sign in"), true).clicked() {
-                        acts.push(Act::Login);
-                    }
-                });
-            ui.add_space(20.0);
-        } else {
-            let n = self.liked.len().max(self.likes_preview.len());
-            if side_head(
-                ui,
-                &tf!("{} BEĞENİ", "{} LIKES", fmt_count(n as u64)),
-                Some(t!("Tümünü gör", "View all")),
-            ) {
+            if side_head(ui, &tf!("{} BEĞENİ", "{} LIKES", fmt_count(n as u64)), Some(all)) {
                 acts.push(Act::Lib(LibTab::Likes));
             }
-            let likes: Vec<Track> = self.likes_preview.iter().take(3).cloned().collect();
             for i in 0..likes.len() {
                 self.side_track(ui, &likes, i, acts);
             }
             ui.add_space(18.0);
-            if !self.lib_artists.is_empty() {
-                if side_head(
-                    ui,
-                    t!("TAKİP ETTİKLERİN", "FOLLOWING"),
-                    Some(t!("Tümünü gör", "View all")),
-                ) {
-                    acts.push(Act::Lib(LibTab::Following));
-                }
-                let artists: Vec<Entry> = self.lib_artists.iter().take(3).cloned().collect();
-                for e in &artists {
-                    self.side_entry(ui, e, acts);
-                }
-                ui.add_space(18.0);
+        }
+        let artists: Vec<Entry> = self
+            .follows
+            .iter()
+            .map(super::personal::artist_entry)
+            .chain(
+                self.lib_artists
+                    .iter()
+                    .filter(|e| !self.follow_ids.contains(&super::entry_id(e)))
+                    .cloned(),
+            )
+            .take(3)
+            .collect();
+        if !artists.is_empty() {
+            if side_head(ui, t!("TAKİP ETTİKLERİN", "FOLLOWING"), Some(all)) {
+                acts.push(Act::Lib(LibTab::Following));
             }
+            for e in &artists {
+                self.side_entry(ui, e, acts);
+            }
+            ui.add_space(18.0);
         }
         if !self.history.is_empty() {
-            if side_head(
-                ui,
-                t!("DİNLEME GEÇMİŞİ", "LISTENING HISTORY"),
-                Some(t!("Tümünü gör", "View all")),
-            ) {
+            if side_head(ui, t!("DİNLEME GEÇMİŞİ", "LISTENING HISTORY"), Some(all)) {
                 acts.push(Act::Lib(LibTab::History));
             }
-            let hist: Vec<Track> = self.history.iter().take(3).cloned().collect();
+            let hist: Vec<Track> = self.history.iter().take(4).cloned().collect();
             for i in 0..hist.len() {
                 self.side_track(ui, &hist, i, acts);
             }
+            ui.add_space(18.0);
+        }
+        // henüz hiçbir şey yokken: hesapsız neler yapılabildiği
+        if likes.is_empty() && artists.is_empty() {
+            Frame::none()
+                .fill(p.card)
+                .rounding(theme::r(4.0, 12.0))
+                .inner_margin(Margin::same(16.0))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(t!("Hesap açman gerekmiyor", "No account needed"))
+                            .font(theme::bold(15.0))
+                            .color(p.text),
+                    );
+                    ui.add_space(6.0);
+                    for (icon, text) in [
+                        (
+                            Icon::Plus,
+                            t!(
+                                "“+” parçayı tek tıkla listene ekler",
+                                "“+” adds a track to your list in one click"
+                            ),
+                        ),
+                        (
+                            Icon::Heart,
+                            t!(
+                                "Kalp, beğenilerini bu bilgisayarda tutar",
+                                "The heart keeps your likes on this computer"
+                            ),
+                        ),
+                        (
+                            Icon::Person,
+                            t!(
+                                "Takip ettiklerinin yeni parçaları Akış'a düşer",
+                                "New tracks by artists you follow land in your Feed"
+                            ),
+                        ),
+                    ] {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+                        icons::paint(
+                            ui.painter(),
+                            icon,
+                            Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(12.0, 12.0)),
+                            p.accent,
+                        );
+                        let g = ui.painter().layout(
+                            text.to_owned(),
+                            theme::regular(12.5),
+                            p.secondary,
+                            r.width() - 30.0,
+                        );
+                        ui.painter().galley(
+                            pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0),
+                            g,
+                            p.secondary,
+                        );
+                    }
+                });
         }
     }
 
     pub(super) fn side_track(&mut self, ui: &mut egui::Ui, list: &[Track], i: usize, acts: &mut Vec<Act>) {
         let p = theme::p();
         let t = &list[i];
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), drag_sense(ui));
+        self.drag_source(&resp, t, DragSrc::Other);
+        let hov = ui.rect_contains_pointer(r) && self.drag.is_none();
+        if hov && !p.classic {
+            ui.painter()
+                .rect_filled(r.expand2(vec2(8.0, 0.0)).translate(vec2(0.0, -2.0)), 10.0, p.card);
+        }
         let art = Rect::from_min_size(pos2(r.left(), r.top() + 4.0), vec2(50.0, 50.0));
         let tex = t.art_url("t67x67").and_then(|u| self.art_tex(&u));
         widgets::art(ui, art, tex, t.id, 0.0, false);
-        if resp.hovered() {
+        if hov {
             ui.painter().circle_filled(art.center(), 14.0, p.accent);
             icons::paint(
                 ui.painter(),
                 Icon::Play,
                 Rect::from_center_size(art.center() + vec2(1.5, 0.0), vec2(9.0, 11.0)),
-                Color32::WHITE,
+                p.on_accent,
             );
         }
         let x = art.right() + 12.0;
-        let w = r.right() - x;
+        let has = self.in_lists.contains(&t.id);
+        let w = r.right() - x - if hov || has { 32.0 } else { 0.0 };
         ui.painter().galley(
             pos2(x, r.top() + 4.0),
             one_line(ui, t.artist(), theme::regular(12.0), p.secondary, w),
@@ -811,18 +941,17 @@ impl App {
                 .galley(pos2(sx + 14.0, r.top() + 46.0 - g.size().y / 2.0), g, p.secondary);
             sx += gw + 28.0;
         }
-        let tt = t.clone();
-        let ln = self.local_names();
-        resp.context_menu(|ui| {
-            ui.set_min_width(220.0);
-            track_menu_items(ui, &tt, &ln, None, acts);
-        });
+        resp.context_menu(|ui| self.track_menu(ui, t, None, acts));
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             acts.push(Act::PlayList(list.to_vec(), i));
         }
+        if hov || has {
+            let br = Rect::from_center_size(pos2(r.right() - 13.0, r.top() + 29.0), vec2(26.0, 26.0));
+            self.add_button(ui, br, t, resp_id(ui, "side_add", t.id, i), false);
+        }
     }
 
-    fn side_entry(&mut self, ui: &mut egui::Ui, e: &Entry, acts: &mut Vec<Act>) {
+    pub(super) fn side_entry(&mut self, ui: &mut egui::Ui, e: &Entry, acts: &mut Vec<Act>) {
         let p = theme::p();
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
         let av = Rect::from_min_size(pos2(r.left(), r.top() + 6.0), vec2(48.0, 48.0));
@@ -830,8 +959,9 @@ impl App {
         widgets::art(ui, av, tex, super::entry_id(e), 0.0, true);
         let x = av.right() + 12.0;
         let w = r.right() - x - 100.0;
+        let ty = if e.subtitle.is_empty() { 21.0 } else { 12.0 };
         ui.painter().galley(
-            pos2(x, r.top() + 12.0),
+            pos2(x, r.top() + ty),
             one_line(ui, &e.title, theme::bold(14.0), p.text, w),
             p.text,
         );
@@ -841,7 +971,8 @@ impl App {
             p.secondary,
         );
         if let EntryKind::User(uid) = e.kind {
-            if self.follow_button(ui, pos2(r.right(), r.center().y), uid, e.url.clone(), acts) {
+            let a = artist_of(e, uid);
+            if self.follow_button(ui, pos2(r.right(), r.center().y), a, acts) {
                 return;
             }
         }
@@ -851,16 +982,17 @@ impl App {
     }
 
     /// SoundCloud tarzı "Takip et / Takiptesin" düğmesi; sağ kenarı `right_mid`. Tıklandıysa true.
+    /// Takip uygulamada tutulur, hesap gerekmez.
     pub(super) fn follow_button(
         &mut self,
         ui: &mut egui::Ui,
         right_mid: egui::Pos2,
-        uid: u64,
-        url: Option<String>,
+        a: Artist,
         acts: &mut Vec<Act>,
     ) -> bool {
         let p = theme::p();
-        let follows = self.following.contains(&uid);
+        let uid = a.id;
+        let follows = self.is_following(uid);
         let label = if follows {
             t!("Takiptesin", "Following")
         } else {
@@ -877,68 +1009,76 @@ impl App {
         let b = ui
             .interact(br, ui.id().with(("follow_btn", uid)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let rad = theme::r(3.0, br.height() / 2.0);
         if follows {
             ui.painter()
-                .rect_stroke(br, 3.0, egui::Stroke::new(1.0_f32, p.accent));
+                .rect_stroke(br, rad, egui::Stroke::new(1.0_f32, p.accent));
         } else {
             ui.painter()
-                .rect_filled(br, 3.0, if b.hovered() { p.secondary } else { p.text });
+                .rect_filled(br, rad, if b.hovered() { p.secondary } else { p.text });
         }
         ui.painter().galley(br.center() - g.size() / 2.0, g, fg);
-        let b = b.on_hover_text(t!(
-            "Profili SoundCloud'da açar",
-            "Opens the profile on SoundCloud"
-        ));
         if b.clicked() {
-            acts.push(Act::Open(url, t!("Takip etmek", "follow")));
+            acts.push(Act::Follow(a));
             return true;
         }
         false
     }
 
-    /// Sağ altta kısa süreli bildirim
+    /// Sağ altta kısa süreli bildirim; "Geri al" gibi düğmeleri olabilir
     pub(super) fn toast(&mut self, ctx: &egui::Context) {
         let p = theme::p();
-        let Some((msg, is_err, _)) = self.notice.clone() else {
-            return;
-        };
+        let Some(n) = &self.notice else { return };
+        let mut run = None;
+        let mut close = false;
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -76.0))
+            .anchor(
+                Align2::RIGHT_BOTTOM,
+                vec2(-20.0, -super::playerbar::bar_h() - 16.0),
+            )
             .order(egui::Order::Foreground)
             .interactable(true)
             .show(ctx, |ui| {
-                Frame::none()
+                widgets::popup_frame()
                     .fill(if p.dark {
-                        p.surface
+                        p.popup
                     } else {
-                        Color32::from_rgb(51, 51, 51)
+                        Color32::from_rgb(44, 44, 48)
                     })
-                    .rounding(4.0)
-                    .inner_margin(Margin::symmetric(16.0, 10.0))
-                    .shadow(egui::epaint::Shadow {
-                        offset: vec2(0.0, 4.0),
-                        blur: 12.0,
-                        spread: 0.0,
-                        color: Color32::from_black_alpha(80),
-                    })
+                    .inner_margin(Margin::symmetric(16.0, 11.0))
                     .show(ui, |ui| {
-                        ui.set_max_width(420.0);
-                        let c = if is_err {
-                            Color32::from_rgb(255, 140, 120)
-                        } else {
-                            Color32::WHITE
-                        };
-                        if ui
-                            .add(
-                                egui::Label::new(RichText::new(msg).size(13.0).color(c))
-                                    .sense(Sense::click()),
-                            )
-                            .clicked()
-                        {
-                            self.notice = None;
-                        }
+                        ui.set_max_width(440.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 14.0;
+                            let c = if n.is_err {
+                                Color32::from_rgb(255, 140, 120)
+                            } else {
+                                Color32::WHITE
+                            };
+                            let l = egui::Label::new(RichText::new(&n.msg).size(13.0).color(c))
+                                .sense(Sense::click());
+                            close = ui.add(l).clicked();
+                            for (label, act) in &n.actions {
+                                let b = egui::Label::new(
+                                    RichText::new(*label).font(theme::bold(13.0)).color(p.accent),
+                                )
+                                .sense(Sense::click());
+                                if ui
+                                    .add(b)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    run = Some(act.clone());
+                                }
+                            }
+                        });
                     });
             });
+        if let Some(a) = run {
+            self.run_notice_act(a);
+        } else if close {
+            self.notice = None;
+        }
     }
 
     // ---------- görselleştirici ----------
@@ -948,12 +1088,14 @@ impl App {
         let r = ui.available_rect_before_wrap();
         ui.allocate_rect(r, Sense::hover());
         let bg = Rect::from_min_max(pos2(r.left() - 16.0, r.top()), pos2(r.right() + 16.0, r.bottom()));
-        widgets::vgradient(
-            ui.painter(),
-            bg,
-            theme::darken(p.accent, if p.dark { 0.25 } else { 0.9 }),
-            p.bg,
-        );
+        if p.classic || !self.backdrop.visible() {
+            widgets::vgradient(
+                ui.painter(),
+                bg,
+                theme::darken(p.accent, if p.dark { 0.25 } else { 0.9 }),
+                p.bg,
+            );
+        }
         let title = self
             .current()
             .map(|t| (t.title().to_owned(), t.artist().to_owned()));
@@ -1031,12 +1173,47 @@ pub(super) fn black_box(
 ) -> Rect {
     let g = ui.painter().layout_no_wrap(text, font, color);
     let br = Rect::from_min_size(pos, g.size() + vec2(14.0, 8.0));
-    ui.painter().rect_filled(br, 0.0, Color32::from_black_alpha(225));
+    ui.painter()
+        .rect_filled(br, theme::r(0.0, 6.0), Color32::from_black_alpha(225));
     ui.painter().galley(br.min + vec2(7.0, 4.0), g, color);
     br
 }
 
-/// Akış kartındaki küçük kutu düğme (ikon + sayı)
+/// Kalp düğmesinin ipucu
+pub(super) fn like_tip(liked: bool) -> &'static str {
+    if liked {
+        t!("Beğendin · kaldırmak için tıkla", "Liked · click to remove")
+    } else {
+        t!("Beğen (hesap gerekmez)", "Like (no account needed)")
+    }
+}
+
+/// Dalga formunun çalınmamış kısmı
+pub(super) fn wave_idle() -> Color32 {
+    let p = theme::p();
+    match (p.dark, p.classic) {
+        (true, true) => Color32::from_gray(110),
+        (true, false) => Color32::from_white_alpha(92),
+        (false, true) => Color32::from_gray(150),
+        (false, false) => Color32::from_black_alpha(84),
+    }
+}
+
+/// Listedeki kişi satırından takip kaydı
+pub(super) fn artist_of(e: &Entry, uid: u64) -> Artist {
+    Artist {
+        id: uid,
+        name: e.title.clone(),
+        avatar: e.art_url.clone(),
+        url: e.url.clone(),
+    }
+}
+
+fn resp_id(ui: &egui::Ui, kind: &'static str, id: u64, i: usize) -> egui::Id {
+    ui.id().with((kind, id, i))
+}
+
+/// Kartların altındaki küçük düğme (ikon + yazı)
 pub(super) fn small_btn(
     ui: &mut egui::Ui,
     x: &mut f32,
@@ -1050,17 +1227,22 @@ pub(super) fn small_btn(
     let g = ui
         .painter()
         .layout_no_wrap(label.to_owned(), theme::bold(12.0), p.text);
-    let w = 28.0 + if label.is_empty() { 0.0 } else { g.size().x + 6.0 };
+    let w = 28.0 + if label.is_empty() { 0.0 } else { g.size().x + 8.0 };
     let r = Rect::from_min_size(pos2(*x, y), vec2(w, 26.0));
     *x += w + 8.0;
     let resp = ui
         .interact(r, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect_stroke(
-        r,
-        3.0,
-        egui::Stroke::new(1.0_f32, if resp.hovered() { p.secondary } else { p.outline }),
-    );
+    if p.classic {
+        ui.painter().rect_stroke(
+            r,
+            3.0,
+            egui::Stroke::new(1.0_f32, if resp.hovered() { p.secondary } else { p.outline }),
+        );
+    } else {
+        ui.painter()
+            .rect_filled(r, 13.0, if resp.hovered() { p.surface_hi } else { p.surface });
+    }
     let c = if active { p.accent } else { p.text };
     icons::paint(
         ui.painter(),
@@ -1069,8 +1251,8 @@ pub(super) fn small_btn(
         c,
     );
     if !label.is_empty() {
-        ui.painter()
-            .galley(pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0), g, c);
+        let at = pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0);
+        ui.painter().galley_with_override_text_color(at, g, c);
     }
     resp
 }
@@ -1098,100 +1280,150 @@ fn side_head(ui: &mut egui::Ui, title: &str, link: Option<&str>) -> bool {
     clicked
 }
 
-/// Parça için menü öğeleri (sağ tık ve "…" menüsü)
-/// `locals`: yerel listeler (kimlik, ad); `in_local`: satır bir yerel listedeyse o listenin kimliği
-pub(super) fn track_menu_items(
-    ui: &mut egui::Ui,
-    t: &Track,
-    locals: &[(u64, String)],
-    in_local: Option<u64>,
-    acts: &mut Vec<Act>,
-) {
-    if ui.button(t!("Sıradaki olarak çal", "Play next")).clicked() {
-        acts.push(Act::PlayNext(t.clone()));
-        ui.close_menu();
-    }
-    if ui.button(t!("Sıraya ekle", "Add to queue")).clicked() {
-        acts.push(Act::AddQueue(t.clone()));
-        ui.close_menu();
-    }
-    ui.menu_button(t!("Yerel listeye ekle", "Add to local playlist"), |ui| {
-        ui.set_min_width(200.0);
-        if ui.button(t!("+ Yeni liste…", "+ New playlist…")).clicked() {
-            acts.push(Act::NewLocal(vec![t.clone()]));
-            ui.close_menu();
+impl App {
+    /// Parça menüsü (sağ tık ve "…"). `in_local`: satır bir yerel listedeyse o listenin kimliği
+    pub(super) fn track_menu(
+        &self,
+        ui: &mut egui::Ui,
+        t: &Track,
+        in_local: Option<u64>,
+        acts: &mut Vec<Act>,
+    ) {
+        ui.set_min_width(230.0);
+        let mut item = |ui: &mut egui::Ui, text: &str, act: Act| {
+            if ui.button(text).clicked() {
+                acts.push(act);
+                ui.close_menu();
+            }
+        };
+        item(
+            ui,
+            t!("Sıradaki olarak çal", "Play next"),
+            Act::PlayNext(t.clone()),
+        );
+        item(ui, t!("Sıraya ekle", "Add to queue"), Act::AddQueue(t.clone()));
+        item(
+            ui,
+            t!("Bu parçadan radyo başlat", "Start radio from this track"),
+            Act::Radio(t.clone()),
+        );
+        ui.separator();
+        let liked = self.is_liked(t.id);
+        item(
+            ui,
+            if liked {
+                t!("Beğeniyi kaldır", "Remove like")
+            } else {
+                t!("Beğen", "Like")
+            },
+            Act::Like(t.clone()),
+        );
+        if !self.in_lists.contains(&t.id) {
+            let name = self
+                .quick_target()
+                .and_then(|q| self.locals.iter().find(|l| l.id == q))
+                .map_or(t!("Favorilerim", "My favourites"), |l| l.name.as_str());
+            item(
+                ui,
+                &tf!("“{}” listesine ekle", "Add to “{}”", name),
+                Act::Quick(t.clone()),
+            );
         }
-        if !locals.is_empty() {
-            ui.separator();
+        item(
+            ui,
+            t!(
+                "Listelerim… (Ctrl+D: hızlı ekle)",
+                "My playlists… (Ctrl+D: quick add)"
+            ),
+            Act::Pick(t.clone()),
+        );
+        if let Some(lid) = in_local {
+            item(
+                ui,
+                t!("Bu listeden çıkar", "Remove from this playlist"),
+                Act::RemoveLocal(lid, t.id),
+            );
         }
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for (id, name) in locals {
-                if Some(*id) != in_local && ui.button(name).clicked() {
-                    acts.push(Act::AddLocal(*id, t.clone()));
+        if self.is_offline(t.id) {
+            item(
+                ui,
+                t!("Çevrimdışı kopyayı sil", "Remove offline copy"),
+                Act::Unpin(t.id),
+            );
+        } else if t.is_playable() && !t.is_preview() {
+            item(
+                ui,
+                t!("Çevrimdışı sakla", "Save for offline"),
+                Act::Pin(vec![t.clone()]),
+            );
+        }
+        ui.separator();
+        item(
+            ui,
+            t!("Parça sayfası ve yorumlar", "Track page and comments"),
+            Act::OpenTrack(t.clone()),
+        );
+        item(ui, t!("Sanatçıya git", "Go to artist"), Act::Artist(t.clone()));
+        if let Some(a) = Artist::of(t) {
+            item(
+                ui,
+                if self.is_following(a.id) {
+                    t!("Sanatçıyı takipten çık", "Unfollow artist")
+                } else {
+                    t!("Sanatçıyı takip et", "Follow artist")
+                },
+                Act::Follow(a),
+            );
+        }
+        ui.menu_button(t!("Bunu önerme", "Don't recommend"), |ui| {
+            let mut pick = |ui: &mut egui::Ui, text: &str, key: u64, name: &str| {
+                if ui.button(text).clicked() {
+                    acts.push(Act::Block(key, name.to_owned()));
                     ui.close_menu();
                 }
+            };
+            pick(ui, t!("Bu parçayı", "This track"), t.id, t.title());
+            if let Some(a) = t.artist_id() {
+                pick(
+                    ui,
+                    t!("Bu sanatçıyı", "This artist"),
+                    super::personal::artist_key(a),
+                    t.artist(),
+                );
             }
         });
-    });
-    if let Some(lid) = in_local {
-        if ui
-            .button(t!("Bu listeden çıkar", "Remove from this playlist"))
-            .clicked()
-        {
-            acts.push(Act::RemoveLocal(lid, t.id));
+        ui.menu_button(t!("Kopyala", "Copy"), |ui| {
+            let mut copy = |ui: &mut egui::Ui, text: &str, v: String| {
+                if ui.button(text).clicked() {
+                    acts.push(Act::Copy(v));
+                    ui.close_menu();
+                }
+            };
+            copy(
+                ui,
+                t!("Şarkı bağlantısı", "Song link"),
+                t.permalink_url.clone().unwrap_or_default(),
+            );
+            copy(
+                ui,
+                t!("Sanatçı — Şarkı", "Artist — Song"),
+                format!("{} — {}", t.artist(), t.title()),
+            );
+            copy(ui, t!("Şarkı adı", "Song title"), t.title().to_owned());
+        });
+        ui.separator();
+        let web = if t.is_downloadable() {
+            t!(
+                "SoundCloud'da aç (sanatçı indirmeye açmış)",
+                "Open on SoundCloud (free download)"
+            )
+        } else {
+            t!("SoundCloud'da aç", "Open on SoundCloud")
+        };
+        if ui.button(web).clicked() {
+            acts.push(Act::Open(t.permalink_url.clone(), t!("Parça", "view it")));
             ui.close_menu();
         }
-    }
-    ui.separator();
-    if ui
-        .button(t!("Parça sayfası ve yorumlar", "Track page and comments"))
-        .clicked()
-    {
-        acts.push(Act::OpenTrack(t.clone()));
-        ui.close_menu();
-    }
-    if ui.button(t!("Sanatçıya git", "Go to artist")).clicked() {
-        acts.push(Act::Artist(t.clone()));
-        ui.close_menu();
-    }
-    ui.menu_button(t!("Kopyala", "Copy"), |ui| {
-        if ui.button(t!("Şarkı bağlantısı", "Song link")).clicked() {
-            acts.push(Act::Copy(t.permalink_url.clone().unwrap_or_default()));
-            ui.close_menu();
-        }
-        if ui.button(t!("Şarkı adı", "Song title")).clicked() {
-            acts.push(Act::Copy(t.title().to_owned()));
-            ui.close_menu();
-        }
-        if ui.button(t!("Sanatçı", "Artist")).clicked() {
-            acts.push(Act::Copy(t.artist().to_owned()));
-            ui.close_menu();
-        }
-        if ui.button(t!("Sanatçı — Şarkı", "Artist — Song")).clicked() {
-            acts.push(Act::Copy(format!("{} — {}", t.artist(), t.title())));
-            ui.close_menu();
-        }
-    });
-    ui.separator();
-    if ui
-        .button(t!(
-            "Beğen / playlist'e ekle (SoundCloud'da)",
-            "Like / add to playlist (on SoundCloud)"
-        ))
-        .clicked()
-    {
-        acts.push(Act::Open(t.permalink_url.clone(), t!("Beğenmek", "like it")));
-        ui.close_menu();
-    }
-    if ui
-        .button(t!(
-            "Sanatçıyı takip et (SoundCloud'da)",
-            "Follow artist (on SoundCloud)"
-        ))
-        .clicked()
-    {
-        acts.push(Act::Open(t.artist_url(), t!("Takip etmek", "follow")));
-        ui.close_menu();
     }
 }
 

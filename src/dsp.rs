@@ -2,6 +2,9 @@
 //! - Stretch: WSOLA ile tonu değiştirmeden tempo değiştirme
 //! - Reverb: Freeverb (Jezar) tarzı yankı
 //! - Pan8d: "8D" — sesi kafanın etrafında gezdiren eşit güçlü otomatik pan
+//! - Resampler: Stretch ile birlikte tempoyu bozmadan ton (transpoze) değiştirir
+//! - VocalCut: ortadaki (iki kanalda aynı) vokali kısar, bas ve tizleri korur
+//! - soft_limit: 0 dB'yi aşan sesi çıtırdatmadan yumuşatır
 //! Hepsi interleaved f32 örneklerle çalışır.
 
 use std::f32::consts::PI;
@@ -296,6 +299,181 @@ impl Pan8d {
     }
 }
 
+// ---------------------------------------------------------------- Biquad
+
+/// RBJ alçak/yüksek geçiren (Butterworth)
+#[derive(Clone, Copy, Default)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    z: [f32; 2],
+}
+
+impl Biquad {
+    fn pass(freq: f32, rate: f32, high: bool) -> Self {
+        let w = 2.0 * PI * (freq / rate).clamp(0.0005, 0.49);
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / std::f32::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        let k = if high {
+            (1.0 + cos) / 2.0
+        } else {
+            (1.0 - cos) / 2.0
+        };
+        Self {
+            b: [k / a0, if high { -2.0 * k } else { 2.0 * k } / a0, k / a0],
+            a: [-2.0 * cos / a0, (1.0 - alpha) / a0],
+            z: [0.0; 2],
+        }
+    }
+    #[inline]
+    fn tick(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+// ---------------------------------------------------------------- Resampler
+
+/// Akış hâlinde yeniden örnekleme (kübik Hermite). `step` > 1 sesi inceltir ve kısaltır.
+/// Stretch ile ters oranda birlikte kullanılınca yalnızca ton değişir.
+pub struct Resampler {
+    ch: usize,
+    rate: f32,
+    buf: Vec<f32>,
+    /// `buf` içindeki okuma konumu (kare)
+    pos: f64,
+    /// inceltirken katlanmayı (aliasing) önleyen süzgeç, kanal başına iki kademe
+    lp: Vec<[Biquad; 2]>,
+    lp_step: f64,
+}
+
+impl Resampler {
+    pub fn new(channels: u16, rate: u32) -> Self {
+        let mut r = Self {
+            ch: channels.max(1) as usize,
+            rate: rate.max(1) as f32,
+            buf: Vec::new(),
+            pos: 1.0,
+            lp: Vec::new(),
+            lp_step: 1.0,
+        };
+        r.reset();
+        r
+    }
+
+    pub fn reset(&mut self) {
+        self.buf.clear();
+        self.buf.resize(self.ch, 0.0); // ilk karenin solundaki komşu
+        self.pos = 1.0;
+        self.lp.clear();
+        self.lp_step = 1.0;
+    }
+
+    pub fn process(&mut self, inp: &[f32], step: f64, out: &mut Vec<f32>) {
+        let ch = self.ch;
+        let step = step.clamp(0.25, 4.0);
+        if step > 1.01 {
+            if (step - self.lp_step).abs() > 0.001 || self.lp.is_empty() {
+                let f = Biquad::pass(self.rate * 0.45 / step as f32, self.rate, false);
+                self.lp = vec![[f; 2]; ch];
+                self.lp_step = step;
+            }
+            for frame in inp.chunks_exact(ch) {
+                for (c, x) in frame.iter().enumerate() {
+                    let y = self.lp[c][0].tick(*x);
+                    self.buf.push(self.lp[c][1].tick(y));
+                }
+            }
+        } else {
+            self.buf.extend_from_slice(inp);
+        }
+        let frames = self.buf.len() / ch;
+        while (self.pos as usize) + 2 < frames {
+            let i = self.pos as usize;
+            let f = (self.pos - i as f64) as f32;
+            for c in 0..ch {
+                let at = |k: usize| self.buf[k * ch + c];
+                let (a, b, d, e) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+                let (m0, m1) = ((d - a) * 0.5, (e - b) * 0.5);
+                let (f2, f3) = (f * f, f * f * f);
+                out.push(
+                    b * (2.0 * f3 - 3.0 * f2 + 1.0)
+                        + m0 * (f3 - 2.0 * f2 + f)
+                        + d * (3.0 * f2 - 2.0 * f3)
+                        + m1 * (f3 - f2),
+                );
+            }
+            self.pos += step;
+        }
+        // kullanılmış kareleri at, soldaki komşu kalsın
+        let drop = (self.pos as usize)
+            .saturating_sub(1)
+            .min(frames.saturating_sub(1));
+        if drop > 0 {
+            self.buf.drain(..drop * ch);
+            self.pos -= drop as f64;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- VocalCut
+
+/// Ortadaki vokali kısar. Yapay zekâ ile ayırma değildir: vokal çoğu kayıtta iki kanalda aynı olduğu için
+/// orta kanalın ses bandı azaltılır; bas (180 Hz altı) ve tizler (7 kHz üstü) yerinde kalır.
+pub struct VocalCut {
+    ch: usize,
+    low: [Biquad; 2],
+    high: [Biquad; 2],
+}
+
+impl VocalCut {
+    pub fn new(channels: u16, rate: u32) -> Self {
+        let r = rate.max(1) as f32;
+        Self {
+            ch: channels.max(1) as usize,
+            low: [Biquad::pass(180.0, r, false); 2],
+            high: [Biquad::pass(7000.0, r, true); 2],
+        }
+    }
+
+    /// `amount` 0..1; mono kayıtta etkisizdir
+    pub fn process(&mut self, buf: &mut [f32], amount: f32) {
+        if amount <= 0.0 || self.ch < 2 {
+            return;
+        }
+        let k = amount.clamp(0.0, 1.0);
+        for frame in buf.chunks_exact_mut(self.ch) {
+            let mid = (frame[0] + frame[1]) * 0.5;
+            let side = (frame[0] - frame[1]) * 0.5;
+            let l = self.low[0].tick(mid);
+            let l = self.low[1].tick(l);
+            let h = self.high[0].tick(mid);
+            let h = self.high[1].tick(h);
+            let m = mid * (1.0 - k) + (l + h) * k;
+            let s = side * (1.0 + 0.35 * k); // ortası boşalan sesin gücünü biraz geri ver
+            frame[0] = m + s;
+            frame[1] = m - s;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- sınırlayıcı
+
+/// 0,85'e kadar dokunmaz, üstünü 1'e yaklaşan yumuşak bir eğriyle sıkıştırır
+#[inline]
+pub fn soft_limit(x: f32) -> f32 {
+    const T: f32 = 0.85;
+    let a = x.abs();
+    if a <= T {
+        return x;
+    }
+    let over = (a - T) / (1.0 - T);
+    (T + (1.0 - T) * (1.0 - (-over).exp())).copysign(x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,5 +551,88 @@ mod tests {
         // çeyrek turda sağda, üç çeyrekte solda
         assert!(r_at(250) > l_at(250) * 3.0);
         assert!(l_at(750) > r_at(750) * 3.0);
+    }
+
+    /// Sıfır geçişlerinden frekans (ilk kanal)
+    fn freq(v: &[f32], ch: usize, rate: f32) -> f32 {
+        let m: Vec<f32> = v.iter().step_by(ch).copied().collect();
+        let body = &m[8192..m.len() - 8192];
+        let n = body.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        n as f32 / (body.len() as f32 / rate)
+    }
+
+    #[test]
+    fn transpose_changes_pitch_not_length() {
+        let rate = 44_100;
+        let input = sine(rate as usize * 4, 2, 440.0, rate as f32);
+        for semi in [-5.0f32, 3.0, 7.0] {
+            let r = 2f64.powf(semi as f64 / 12.0);
+            let (mut st, mut rs) = (Stretch::new(2, rate), Resampler::new(2, rate));
+            let (mut mid, mut out) = (Vec::new(), Vec::new());
+            for chunk in input.chunks(2048) {
+                mid.clear();
+                st.process(chunk, (1.0 / r) as f32, &mut mid);
+                rs.process(&mid, r, &mut out);
+            }
+            let len = out.len() as f32 / input.len() as f32;
+            assert!((len - 1.0).abs() < 0.05, "{semi}: uzunluk oranı {len}");
+            let f = freq(&out, 2, rate as f32);
+            let want = 440.0 * r as f32;
+            assert!((f - want).abs() < want * 0.03, "{semi}: {f} Hz, beklenen {want}");
+            assert!(out.iter().all(|x| x.is_finite() && x.abs() < 1.0));
+        }
+    }
+
+    #[test]
+    fn resampler_chunking_does_not_matter() {
+        let input = sine(20_000, 1, 300.0, 44_100.0);
+        let run = |n: usize| {
+            let mut r = Resampler::new(1, 44_100);
+            let mut out = Vec::new();
+            for c in input.chunks(n) {
+                r.process(c, 1.3, &mut out);
+            }
+            out
+        };
+        let (a, b) = (run(20_000), run(37));
+        assert_eq!(a.len(), b.len());
+        assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 1e-3));
+    }
+
+    #[test]
+    fn vocal_cut_removes_centre_band_only() {
+        let rate = 44_100.0;
+        let rms = |v: &[f32]| (v[8000..].iter().map(|x| x * x).sum::<f32>() / (v.len() - 8000) as f32).sqrt();
+        // ortadaki 1 kHz (vokal bandı) neredeyse yok olur
+        let mut centre = sine(44_100, 2, 1000.0, rate);
+        let before = rms(&centre);
+        VocalCut::new(2, 44_100).process(&mut centre, 1.0);
+        assert!(rms(&centre) < before * 0.1);
+        // ortadaki 60 Hz bas ve yanlardaki ses kalır
+        let mut bass = sine(44_100, 2, 60.0, rate);
+        VocalCut::new(2, 44_100).process(&mut bass, 1.0);
+        assert!(rms(&bass) > before * 0.8);
+        let mut side = sine(44_100, 2, 1000.0, rate);
+        side.chunks_exact_mut(2).for_each(|f| f[1] = -f[1]);
+        VocalCut::new(2, 44_100).process(&mut side, 1.0);
+        assert!(rms(&side) > before);
+        // kapalıyken birebir aynı
+        let orig = sine(1000, 2, 500.0, rate);
+        let mut same = orig.clone();
+        VocalCut::new(2, 44_100).process(&mut same, 0.0);
+        assert_eq!(orig, same);
+    }
+
+    #[test]
+    fn limiter_is_transparent_below_and_bounded_above() {
+        assert_eq!(soft_limit(0.5), 0.5);
+        assert_eq!(soft_limit(-0.85), -0.85);
+        let mut last = 0.0;
+        for i in 0..400 {
+            let y = soft_limit(i as f32 / 100.0);
+            assert!(y >= last && y <= 1.0);
+            last = y;
+        }
+        assert_eq!(soft_limit(-3.0), -soft_limit(3.0));
     }
 }

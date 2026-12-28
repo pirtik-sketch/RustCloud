@@ -6,6 +6,7 @@ use super::pages::{black_box, small_btn, Act};
 use super::widgets::{self, one_line};
 use super::App;
 use crate::icons::{self, Icon};
+use crate::local::Artist;
 use crate::sc::{Entry, ProfileTab, Track};
 use crate::theme;
 use crate::util::fmt_count;
@@ -35,14 +36,9 @@ fn tab_name(t: ProfileTab) -> &'static str {
 
 impl App {
     pub(super) fn profile_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        let mut sa = egui::ScrollArea::vertical()
-            .id_salt(("profile", self.page.user))
-            .auto_shrink(false);
-        if std::mem::take(&mut self.scroll_reset) {
-            sa = sa.vertical_scroll_offset(0.0);
-        }
+        let sa = self.page_scroll(("profile", self.page.user));
         let mut near_end = false;
-        sa.show(ui, |ui| {
+        let out = sa.show(ui, |ui| {
             ui.add_space(16.0);
             let (banner, _) = ui.allocate_exact_size(vec2(ui.available_width(), BANNER_H), Sense::hover());
             self.profile_banner(ui, banner);
@@ -57,6 +53,7 @@ impl App {
             );
             ui.add_space(40.0);
         });
+        self.page.scroll = out.state.offset.y;
         if near_end {
             self.load_more();
         }
@@ -79,7 +76,10 @@ impl App {
                     let h = ta / ra;
                     Rect::from_min_max(pos2(0.0, (1.0 - h) / 2.0), pos2(1.0, (1.0 + h) / 2.0))
                 };
-                ui.painter().image(tex, r, uv, Color32::WHITE);
+                egui::Image::new((tex, r.size()))
+                    .uv(uv)
+                    .rounding(theme::r(0.0, 14.0))
+                    .paint_at(ui, r);
             }
             None => {
                 let tint = avatar_url
@@ -108,7 +108,8 @@ impl App {
         let verified = prof.as_ref().is_some_and(|p| p.verified);
         let extra = if verified { 32.0 } else { 0.0 };
         let nr = Rect::from_min_size(pos2(tx, r.top() + 50.0), g.size() + vec2(16.0 + extra, 12.0));
-        ui.painter().rect_filled(nr, 0.0, Color32::from_black_alpha(230));
+        ui.painter()
+            .rect_filled(nr, theme::r(0.0, 6.0), Color32::from_black_alpha(230));
         ui.painter().galley(nr.min + vec2(8.0, 6.0), g, Color32::WHITE);
         if verified {
             let c = pos2(nr.right() - 20.0, nr.center().y);
@@ -170,8 +171,8 @@ impl App {
             } else {
                 p.secondary
             };
-            ui.painter()
-                .galley(pos2(x, tr.center().y - g.size().y / 2.0), g, c);
+            let at = pos2(x, tr.center().y - g.size().y / 2.0);
+            ui.painter().galley_with_override_text_color(at, g, c);
             if sel {
                 ui.painter().rect_filled(
                     Rect::from_min_max(pos2(tr.left(), tr.bottom() - 2.0), tr.max),
@@ -185,7 +186,7 @@ impl App {
             x = tr.right() + 22.0;
         }
         // sağdaki düğmeler: İstasyon, Takip et, Paylaş, …
-        let follows = self.page.user.is_some_and(|u| self.following.contains(&u));
+        let follows = self.page.user.is_some_and(|u| self.is_following(u));
         let follow_label = if follows {
             t!("Takiptesin", "Following")
         } else {
@@ -230,12 +231,23 @@ impl App {
             ui.id().with("p_follow"),
         )
         .on_hover_text(t!(
-            "Profili SoundCloud'da açar",
-            "Opens the profile on SoundCloud"
+            "Yeni parçaları Akış'a düşer; hesap gerekmez",
+            "New tracks land in your Feed; no account needed"
         ))
         .clicked()
         {
-            acts.push(Act::Open(self.page.link.clone(), t!("Takip etmek", "follow")));
+            if let Some(id) = self.page.user {
+                acts.push(Act::Follow(Artist {
+                    id,
+                    name: self.page.title.clone(),
+                    avatar: self
+                        .page
+                        .art
+                        .as_ref()
+                        .map(|u| u.replacen("-t500x500.", "-large.", 1)),
+                    url: self.page.link.clone(),
+                }));
+            }
         }
         if small_btn(
             ui,
@@ -287,8 +299,8 @@ impl App {
                 }
                 if ui
                     .button(t!(
-                        "Görünen parçaları yerel listeye kaydet",
-                        "Save shown tracks as local playlist"
+                        "Görünen parçaları listeme kaydet",
+                        "Save shown tracks as a playlist"
                     ))
                     .clicked()
                 {

@@ -8,7 +8,7 @@ use crate::sc::{Sc, Track};
 use crate::util::pick_next;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// Arayüz bu kadar süre kare çizmediyse "uyuyor" sayılır.
 const UI_STALE: Duration = Duration::from_secs(2);
@@ -30,7 +30,6 @@ pub struct Shared {
     pub queue: Arc<Vec<Track>>,
     pub cur: Option<usize>,
     pub gen: u64,
-    pub shuffle: bool,
     pub repeat_all: bool,
     pub repeat_one: bool,
     /// uyku zamanlayıcısı "parça bitince" modunda
@@ -45,6 +44,8 @@ pub struct Shared {
     pub fade: Duration,
     /// disk önbelleğinde tutulacak parça sayısı (0 = kapalı)
     pub cache_keep: usize,
+    /// indirirken ses seviyesi de ölçülsün
+    pub normalize: bool,
 }
 
 pub struct Continuer {
@@ -57,7 +58,6 @@ impl Continuer {
             queue: Arc::new(Vec::new()),
             cur: None,
             gen: 0,
-            shuffle: false,
             repeat_all: false,
             repeat_one: false,
             stop_after_track: false,
@@ -67,6 +67,7 @@ impl Continuer {
             plan: None,
             fade: Duration::ZERO,
             cache_keep: 0,
+            normalize: false,
         }));
         let s = shared.clone();
         let _ = std::thread::Builder::new()
@@ -76,28 +77,17 @@ impl Continuer {
     }
 }
 
-fn next_rand(rng: &mut u64) -> u64 {
-    *rng ^= *rng << 13;
-    *rng ^= *rng >> 7;
-    *rng ^= *rng << 17;
-    *rng
-}
-
 /// Sıradaki parçanın indeksi (tek tekrar modunda aynı parça)
-fn pick(sh: &Shared, cur: usize, ended_or_auto: bool, rng: &mut u64) -> Option<usize> {
+/// Karıştırma sırayı baştan dizdiği için burada yalnızca bir sonrakine bakılır.
+fn pick(sh: &Shared, cur: usize, ended_or_auto: bool) -> Option<usize> {
     if ended_or_auto && sh.repeat_one {
         return Some(cur);
     }
     let playable: Vec<bool> = sh.queue.iter().map(Track::is_playable).collect();
-    pick_next(&playable, cur, sh.shuffle, sh.repeat_all, next_rand(rng))
+    pick_next(&playable, cur, sh.repeat_all)
 }
 
 fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
-    let mut rng = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(7)
-        | 1;
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let st = player.status();
@@ -137,7 +127,7 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
             let ready =
                 st.gen == sh.gen && st.active && sh.plan.is_none() && !sh.stop_after_track && near_end;
             match (ready, sh.cur) {
-                (true, Some(cur)) => match pick(&sh, cur, true, &mut rng) {
+                (true, Some(cur)) => match pick(&sh, cur, true) {
                     Some(idx) => {
                         let plan = Plan {
                             base_gen: sh.gen,
@@ -146,29 +136,23 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
                             track_id: sh.queue[idx].id,
                         };
                         sh.plan = Some(plan);
-                        Some((plan, sh.queue[idx].clone(), sh.fade, sh.cache_keep))
+                        Some((plan, sh.queue[idx].clone(), sh.fade, sh.cache_keep, sh.normalize))
                     }
                     None => None,
                 },
                 _ => None,
             }
         };
-        if let Some((plan, track, fade, keep)) = prep {
+        if let Some((plan, track, fade, keep, normalize)) = prep {
             let (shared, sc, player) = (shared.clone(), sc.clone(), player.clone());
             let _ = std::thread::Builder::new()
                 .name("prefetch".into())
                 .spawn(move || {
                     let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
-                    match crate::cache::fetch(&sc, &track, &progress, &cancel, keep) {
-                        Ok(bytes) => {
+                    match crate::cache::fetch_clip(&sc, &track, &progress, &cancel, keep, normalize) {
+                        Ok(clip) => {
                             if shared.lock().unwrap().plan == Some(plan) {
-                                player.queue_next(
-                                    plan.base_gen,
-                                    plan.next_gen,
-                                    bytes,
-                                    fade,
-                                    Some(Duration::from_millis(track.duration_ms())),
-                                );
+                                player.queue_next(plan.base_gen, plan.next_gen, clip, fade);
                             }
                         }
                         Err(_) => {
@@ -198,7 +182,7 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
                 continue;
             }
             let Some(cur) = sh.cur else { continue };
-            let Some(i) = pick(&sh, cur, ended, &mut rng) else {
+            let Some(i) = pick(&sh, cur, ended) else {
                 continue;
             };
             let track = sh.queue[i].clone();
@@ -206,15 +190,15 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player) {
             sh.cur = Some(i);
             sh.plan = None;
             sh.advanced = true;
-            (sh.gen, track, sh.cache_keep)
+            (sh.gen, track, sh.cache_keep, sh.normalize)
         };
-        let (gen, track, keep) = job;
+        let (gen, track, keep, normalize) = job;
         player.stop();
         let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
-        if let Ok(bytes) = crate::cache::fetch(&sc, &track, &progress, &cancel, keep) {
+        if let Ok(clip) = crate::cache::fetch_clip(&sc, &track, &progress, &cancel, keep, normalize) {
             // bu arada arayüz uyanıp başka bir parça başlattıysa eski işi bırak
             if shared.lock().unwrap().gen == gen {
-                player.load(gen, bytes, Some(Duration::from_millis(track.duration_ms())));
+                player.load(gen, clip);
             }
         }
     }

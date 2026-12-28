@@ -2,6 +2,7 @@
 
 use crate::eq::EqConfig;
 use crate::i18n::LangPref;
+use crate::theme::Look;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -28,6 +29,26 @@ pub enum Autostart {
     Tray,
 }
 
+/// Uygulama açılınca gösterilecek sayfa
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartPage {
+    Home,
+    Feed,
+    Library,
+    Likes,
+    Lists,
+}
+
+/// Kullanıcının kendi ekolayzer ayarı
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EqPreset {
+    pub name: String,
+    pub preamp_db: f32,
+    pub gains_db: [f32; 10],
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -39,7 +60,6 @@ pub struct Settings {
     pub accent: u32,
     pub art_color: bool,
     pub compact: bool,
-    pub sidebar_art: bool,
     pub bar_viz: BarViz,
     pub autoplay: bool,
     pub keep_playing_on_close: bool,
@@ -72,6 +92,46 @@ pub struct Settings {
     pub lastfm_session: String,
     pub lastfm_user: String,
     pub lastfm_on: bool,
+    /// parçaların ses seviyesini eşitle
+    pub normalize: bool,
+    /// parça sonundaki sessizliği atla
+    pub skip_silence: bool,
+    /// ton kaydırma, yarım ton (tempo değişmez)
+    pub pitch: f32,
+    /// vokal kısma, 0..1
+    pub vocal_cut: f32,
+    /// ses çıkış cihazının adı; boş = sistem varsayılanı
+    pub output_device: String,
+    pub eq_user: Vec<EqPreset>,
+    pub look: Look,
+    /// arka planda çalan parçanın bulanık kapağı
+    pub ambient: bool,
+    /// arka plan yavaşça süzülsün, müzikle nefes alsın
+    pub ambient_motion: bool,
+    /// vurgu rengi çalan kapaktan alınsın
+    pub accent_art: bool,
+    /// arayüz büyüklüğü (1 = %100)
+    pub zoom: f32,
+    pub start_page: StartPage,
+    /// "+" düğmesinin eklediği liste
+    pub quick_list: Option<u64>,
+    /// karıştırırken benzer parçalar da araya girsin
+    pub smart_shuffle: bool,
+    pub hide_explicit: bool,
+    /// söz yazısı boyutu, punto
+    pub lyrics_size: f32,
+    pub listenbrainz_token: String,
+    pub listenbrainz_user: String,
+    pub listenbrainz_on: bool,
+    /// her yerden çalışan Ctrl+Alt kısayolları (Windows)
+    pub hotkeys: bool,
+    /// çalarken ekran kapanmasın (Windows)
+    pub keep_awake: bool,
+    /// vekil sunucu adresi (http://… ya da socks5://…)
+    pub proxy: String,
+    /// birlikte dinlerken görünen ad
+    pub jam_name: String,
+    pub jam_guests_add: bool,
 }
 
 impl Default for Settings {
@@ -84,7 +144,6 @@ impl Default for Settings {
             accent: crate::theme::rgb_u32(crate::theme::ORANGE),
             art_color: true,
             compact: false,
-            sidebar_art: true,
             bar_viz: BarViz::Off,
             autoplay: true,
             keep_playing_on_close: cfg!(windows),
@@ -110,6 +169,30 @@ impl Default for Settings {
             lastfm_session: String::new(),
             lastfm_user: String::new(),
             lastfm_on: true,
+            normalize: false,
+            skip_silence: false,
+            pitch: 0.0,
+            vocal_cut: 0.0,
+            output_device: String::new(),
+            eq_user: Vec::new(),
+            look: Look::Cloud,
+            ambient: true,
+            ambient_motion: true,
+            accent_art: false,
+            zoom: 1.0,
+            start_page: StartPage::Home,
+            quick_list: None,
+            smart_shuffle: false,
+            hide_explicit: false,
+            lyrics_size: 26.0,
+            listenbrainz_token: String::new(),
+            listenbrainz_user: String::new(),
+            listenbrainz_on: true,
+            hotkeys: false,
+            keep_awake: false,
+            proxy: String::new(),
+            jam_name: String::new(),
+            jam_guests_add: true,
         }
     }
 }
@@ -135,27 +218,31 @@ pub fn load() -> Settings {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str::<Settings>(&t).ok())
         .unwrap_or_default();
-    if !s.volume.is_finite() {
-        s.volume = 0.8;
-    }
-    s.volume = s.volume.clamp(0.0, 1.0);
-    if !s.speed.is_finite() {
-        s.speed = 1.0;
-    }
-    s.speed = s.speed.clamp(0.5, 2.0);
-    s.crossfade = s.crossfade.min(12);
-    s.cache_tracks = s.cache_tracks.min(200);
-    for v in [&mut s.reverb, &mut s.room] {
-        if !v.is_finite() {
-            *v = 0.0;
-        }
-        *v = v.clamp(0.0, 1.0);
-    }
-    if !s.pan8d_rate.is_finite() || s.pan8d_rate <= 0.0 {
-        s.pan8d_rate = 0.12;
-    }
-    s.pan8d_rate = s.pan8d_rate.clamp(0.02, 1.0);
+    s.sanitize();
     s
+}
+
+impl Settings {
+    /// Elle düzenlenmiş ya da bozuk değerleri güvenli aralığa çeker
+    fn sanitize(&mut self) {
+        let fix = |v: &mut f32, lo: f32, hi: f32, def: f32| {
+            *v = if v.is_finite() { v.clamp(lo, hi) } else { def };
+        };
+        fix(&mut self.volume, 0.0, 1.0, 0.8);
+        fix(&mut self.speed, 0.5, 2.0, 1.0);
+        fix(&mut self.reverb, 0.0, 1.0, 0.0);
+        fix(&mut self.room, 0.0, 1.0, 0.6);
+        fix(&mut self.pitch, -12.0, 12.0, 0.0);
+        fix(&mut self.vocal_cut, 0.0, 1.0, 0.0);
+        fix(&mut self.zoom, 0.7, 2.0, 1.0);
+        fix(&mut self.lyrics_size, 16.0, 48.0, 26.0);
+        if self.pan8d_rate <= 0.0 {
+            self.pan8d_rate = 0.12;
+        }
+        fix(&mut self.pan8d_rate, 0.02, 1.0, 0.12);
+        self.crossfade = self.crossfade.min(12);
+        self.cache_tracks = self.cache_tracks.min(200);
+    }
 }
 
 pub fn save(s: &Settings) {
@@ -165,5 +252,44 @@ pub fn save(s: &Settings) {
     }
     if let Ok(body) = serde_json::to_string_pretty(s) {
         let _ = std::fs::write(p, body);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_file_gets_new_defaults_and_bad_values_are_fixed() {
+        // v0.9 ayar dosyası: yeni alanların hiçbiri yok, artık kullanılmayan bir alan var
+        let mut s: Settings = serde_json::from_str(
+            r#"{"lang":"tr","volume":7.0,"speed":1.25,"sidebar_art":true,"crossfade":99,"theme":"dark"}"#,
+        )
+        .unwrap();
+        s.sanitize();
+        assert_eq!((s.volume, s.speed, s.crossfade), (1.0, 1.25, 12));
+        assert_eq!(s.lang, LangPref::Turkish);
+        assert_eq!((s.look, s.zoom, s.ambient), (Look::Cloud, 1.0, true));
+        s.zoom = f32::NAN;
+        s.pan8d_rate = -4.0;
+        s.sanitize();
+        assert_eq!((s.zoom, s.pan8d_rate), (1.0, 0.12));
+    }
+
+    #[test]
+    fn round_trip() {
+        let mut s = Settings {
+            quick_list: Some(4),
+            look: Look::Wine,
+            start_page: StartPage::Lists,
+            ..Settings::default()
+        };
+        s.eq_user.push(EqPreset {
+            name: "Araba".into(),
+            preamp_db: -2.0,
+            gains_db: [1.0; 10],
+        });
+        let text = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), s);
     }
 }

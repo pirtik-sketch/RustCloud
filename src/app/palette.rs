@@ -1,0 +1,583 @@
+//! Rust, app/palette.rs, komut paleti (Ctrl+K) — sayfalar, işlemler, listeler ve arama tek kutuda; Enter ilk sonucu çalıştırır
+
+use super::eqpanel::SoundTab;
+use super::now::NowTab;
+use super::widgets;
+use super::{App, LibTab, Sleep};
+use crate::icons::{self, Icon};
+use crate::lyrics::norm;
+use crate::theme;
+use eframe::egui::{self, pos2, vec2, Align2, Id, Rect, Sense};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+pub(super) struct Palette {
+    q: String,
+    sel: usize,
+    fresh: bool,
+}
+
+#[derive(Clone)]
+enum Cmd {
+    Home,
+    Feed,
+    Lib(LibTab),
+    Settings(&'static str),
+    Stats,
+    Visualizer,
+    Shortcuts,
+    Now(NowTab),
+    Sound(SoundTab),
+    Toggle,
+    Next,
+    Prev,
+    Shuffle,
+    Smart,
+    Repeat,
+    LoopAb,
+    Like,
+    Quick,
+    Pick,
+    Radio,
+    OpenTrack,
+    Mini,
+    Queue,
+    Sleep(u64),
+    Import,
+    Backup,
+    Jam,
+    Refresh,
+    Preset(u8),
+    OpenList(u64),
+    PlayList(u64),
+    Search(String),
+}
+
+/// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
+fn rank(name: &str, extra: &str, q: &str) -> Option<i32> {
+    if q.is_empty() {
+        return Some(0);
+    }
+    let hay = format!("{} {}", norm(name), norm(extra));
+    let mut score = 0;
+    for w in q.split(' ') {
+        if hay.starts_with(w) {
+            score += 30;
+        } else if hay.contains(&format!(" {w}")) {
+            score += 20;
+        } else if hay.contains(w) {
+            score += 8;
+        } else {
+            return None;
+        }
+    }
+    Some(score - (hay.len() / 12) as i32)
+}
+
+impl App {
+    pub(super) fn open_palette(&mut self) {
+        self.palette = Some(Palette {
+            fresh: true,
+            ..Default::default()
+        });
+    }
+
+    fn commands(&self) -> Vec<(Icon, String, &'static str, Cmd)> {
+        let mut v: Vec<(Icon, String, &'static str, Cmd)> = Vec::new();
+        let mut add =
+            |icon: Icon, name: &str, extra: &'static str, c: Cmd| v.push((icon, name.to_owned(), extra, c));
+        if self.current().is_some() {
+            add(
+                Icon::Play,
+                t!("Oynat / duraklat", "Play / pause"),
+                "play pause",
+                Cmd::Toggle,
+            );
+            add(
+                Icon::Next,
+                t!("Sonraki parça", "Next track"),
+                "atla skip",
+                Cmd::Next,
+            );
+            add(
+                Icon::Prev,
+                t!("Önceki parça", "Previous track"),
+                "geri",
+                Cmd::Prev,
+            );
+            add(
+                Icon::Plus,
+                t!("Çalanı listeme ekle", "Add the playing track to my list"),
+                "ctrl d kaydet save",
+                Cmd::Quick,
+            );
+            add(
+                Icon::Library,
+                t!("Çalanı şu listelere ekle…", "Add the playing track to…"),
+                "liste playlist",
+                Cmd::Pick,
+            );
+            add(
+                Icon::Heart,
+                t!("Çalanı beğen", "Like the playing track"),
+                "kalp favori",
+                Cmd::Like,
+            );
+            add(
+                Icon::Lyrics,
+                t!("Şarkı sözleri", "Lyrics"),
+                "soz karaoke",
+                Cmd::Now(NowTab::Lyrics),
+            );
+            add(
+                Icon::Radio,
+                t!("Çalandan radyo başlat", "Start radio from this track"),
+                "benzer similar",
+                Cmd::Radio,
+            );
+            add(
+                Icon::Comment,
+                t!("Çalanın yorumları", "Comments on this track"),
+                "",
+                Cmd::Now(NowTab::Comments),
+            );
+            add(
+                Icon::Info,
+                t!("Çalanın sayfası", "Page of the playing track"),
+                "",
+                Cmd::OpenTrack,
+            );
+            add(
+                Icon::Repeat,
+                t!("A-B tekrar", "A-B repeat"),
+                "dongu loop ctrl b",
+                Cmd::LoopAb,
+            );
+        }
+        add(Icon::Home, t!("Ana Sayfa", "Home"), "", Cmd::Home);
+        add(Icon::Feed, t!("Akış", "Feed"), "takip yeni", Cmd::Feed);
+        add(
+            Icon::Library,
+            t!("Kitaplık", "Library"),
+            "",
+            Cmd::Lib(LibTab::Overview),
+        );
+        add(Icon::Heart, t!("Beğeniler", "Likes"), "", Cmd::Lib(LibTab::Likes));
+        add(
+            Icon::Library,
+            t!("Listelerim", "My playlists"),
+            "yerel local",
+            Cmd::Lib(LibTab::Local),
+        );
+        add(
+            Icon::People,
+            t!("Takip edilenler", "Following"),
+            "",
+            Cmd::Lib(LibTab::Following),
+        );
+        add(
+            Icon::Download,
+            t!("Çevrimdışı parçalar", "Offline tracks"),
+            "indir download",
+            Cmd::Lib(LibTab::Offline),
+        );
+        add(
+            Icon::Clock,
+            t!("Geçmiş", "History"),
+            "",
+            Cmd::Lib(LibTab::History),
+        );
+        add(
+            Icon::Sliders,
+            t!("Ekolayzer", "Equalizer"),
+            "eq bas tiz bass ses",
+            Cmd::Sound(SoundTab::Eq),
+        );
+        add(
+            Icon::Bolt,
+            t!("Hız ve efektler", "Speed and effects"),
+            "nightcore slowed reverb 8d ton pitch vokal",
+            Cmd::Sound(SoundTab::Fx),
+        );
+        for (k, name) in [
+            (0u8, t!("Efekt: normal", "Effect: normal")),
+            (1, "Slowed + reverb"),
+            (2, "Nightcore"),
+            (3, t!("8D ses", "8D audio")),
+        ] {
+            add(Icon::Bolt, name, "efekt effect", Cmd::Preset(k));
+        }
+        add(Icon::Shuffle, t!("Karıştır", "Shuffle"), "", Cmd::Shuffle);
+        add(
+            Icon::Sparkle,
+            t!("Akıllı karıştırma", "Smart shuffle"),
+            "benzer",
+            Cmd::Smart,
+        );
+        add(Icon::Repeat, t!("Tekrar modu", "Repeat mode"), "", Cmd::Repeat);
+        add(
+            Icon::Queue,
+            t!("Sıradaki paneli", "Queue panel"),
+            "sira queue",
+            Cmd::Queue,
+        );
+        add(Icon::Mini, t!("Mini oynatıcı", "Mini player"), "", Cmd::Mini);
+        add(
+            Icon::Viz,
+            t!("Görselleştirici", "Visualizer"),
+            "spektrum",
+            Cmd::Visualizer,
+        );
+        for m in [15u64, 30, 60] {
+            add(
+                Icon::Moon,
+                &tf!("Uyku: {} dakika", "Sleep in {} minutes", m),
+                "zamanlayici timer",
+                Cmd::Sleep(m),
+            );
+        }
+        if self.sleep != Sleep::Off {
+            add(
+                Icon::Moon,
+                t!("Uyku zamanlayıcısını kapat", "Turn off the sleep timer"),
+                "",
+                Cmd::Sleep(0),
+            );
+        }
+        add(
+            Icon::Import,
+            t!(
+                "Spotify / YouTube / CSV'den aktar",
+                "Import from Spotify / YouTube / CSV"
+            ),
+            "ice aktar",
+            Cmd::Import,
+        );
+        add(
+            Icon::Download,
+            t!("Listelerimi yedekle", "Back up my playlists"),
+            "yedek backup disa aktar",
+            Cmd::Backup,
+        );
+        add(
+            Icon::People,
+            t!("Birlikte dinle", "Listen together"),
+            "jam arkadas",
+            Cmd::Jam,
+        );
+        add(Icon::Viz, t!("İstatistiklerin", "Your stats"), "", Cmd::Stats);
+        add(
+            Icon::Refresh,
+            t!("Önerileri yenile", "Refresh suggestions"),
+            "f5",
+            Cmd::Refresh,
+        );
+        add(Icon::Gear, t!("Ayarlar", "Settings"), "", Cmd::Settings(""));
+        add(
+            Icon::Palette,
+            t!("Görünüm ayarları", "Appearance settings"),
+            "tema renk theme colour",
+            Cmd::Settings("t"),
+        );
+        add(
+            Icon::Speaker,
+            t!("Ses çıkışı", "Audio output"),
+            "cihaz kulaklik device headphones",
+            Cmd::Settings("d"),
+        );
+        add(
+            Icon::Keyboard,
+            t!("Klavye kısayolları", "Keyboard shortcuts"),
+            "",
+            Cmd::Shortcuts,
+        );
+        for l in &self.locals {
+            v.push((
+                Icon::Library,
+                l.name.clone(),
+                "liste playlist",
+                Cmd::OpenList(l.id),
+            ));
+            v.push((
+                Icon::Play,
+                tf!("“{}” listesini çal", "Play “{}”", l.name),
+                "liste playlist",
+                Cmd::PlayList(l.id),
+            ));
+        }
+        v
+    }
+
+    pub(super) fn palette_window(&mut self, ctx: &egui::Context) {
+        let Some(mut pal) = self.palette.take() else {
+            return;
+        };
+        let p = theme::p();
+        let screen = ctx.screen_rect();
+        let w = 560.0f32.min(screen.width() - 60.0);
+        let q = norm(&pal.q);
+        let mut items: Vec<(i32, Icon, String, Cmd)> = self
+            .commands()
+            .into_iter()
+            .filter_map(|(ic, n, x, c)| rank(&n, x, &q).map(|s| (s, ic, n, c)))
+            .collect();
+        items.sort_by_key(|x| std::cmp::Reverse(x.0));
+        let raw = pal.q.trim().to_owned();
+        if !raw.is_empty() {
+            let s = (
+                0,
+                Icon::Search,
+                tf!("SoundCloud'da ara: “{}”", "Search SoundCloud for “{}”", raw),
+                Cmd::Search(raw),
+            );
+            // güçlü bir komut eşleşmesi yoksa arama en üstte
+            let at = if items.first().is_some_and(|x| x.0 >= 18) {
+                items.len().min(5)
+            } else {
+                0
+            };
+            items.insert(at, s);
+        }
+        items.truncate(40);
+        let (up, down, enter, esc) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let n = items.len().max(1);
+        if down {
+            pal.sel = (pal.sel + 1) % n;
+        }
+        if up {
+            pal.sel = (pal.sel + n - 1) % n;
+        }
+        pal.sel = pal.sel.min(n - 1);
+        let mut run = None;
+        // arkayı hafifçe karart
+        let dim = egui::Area::new(Id::new("palette_dim"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(90));
+                ui.allocate_rect(screen, Sense::click()).clicked()
+            })
+            .inner;
+        egui::Area::new(Id::new("palette"))
+            .fixed_pos(pos2(
+                screen.center().x - w / 2.0,
+                screen.top() + screen.height() * 0.14,
+            ))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                widgets::popup_frame()
+                    .inner_margin(egui::Margin::same(10.0))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 20.0);
+                        let e = ui.add(
+                            egui::TextEdit::singleline(&mut pal.q)
+                                .font(theme::regular(16.0))
+                                .hint_text(t!(
+                                    "Ne yapmak istersin? Sayfa, işlem, liste ya da şarkı…",
+                                    "What do you want? A page, an action, a playlist, a song…"
+                                ))
+                                .margin(vec2(12.0, 10.0))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if pal.fresh || !e.has_focus() {
+                            e.request_focus();
+                        }
+                        if e.changed() {
+                            pal.sel = 0;
+                        }
+                        ui.add_space(8.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("palette_list")
+                            .max_height((screen.height() * 0.5).min(420.0))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for (k, (_, icon, name, cmd)) in items.iter().enumerate() {
+                                    let (r, resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 36.0),
+                                        Sense::click(),
+                                    );
+                                    let sel = k == pal.sel;
+                                    if sel || resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            r,
+                                            theme::r(3.0, 9.0),
+                                            if sel { p.surface_hi } else { p.surface },
+                                        );
+                                    }
+                                    if sel && (up || down) {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    icons::paint(
+                                        ui.painter(),
+                                        *icon,
+                                        Rect::from_center_size(
+                                            pos2(r.left() + 20.0, r.center().y),
+                                            vec2(14.0, 14.0),
+                                        ),
+                                        if sel { p.accent } else { p.secondary },
+                                    );
+                                    let g = widgets::one_line(
+                                        ui,
+                                        name,
+                                        theme::regular(14.0),
+                                        p.text,
+                                        r.width() - 60.0,
+                                    );
+                                    ui.painter().galley(
+                                        pos2(r.left() + 42.0, r.center().y - g.size().y / 2.0),
+                                        g,
+                                        p.text,
+                                    );
+                                    if sel {
+                                        ui.painter().text(
+                                            pos2(r.right() - 12.0, r.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            "Enter",
+                                            theme::regular(11.0),
+                                            p.secondary,
+                                        );
+                                    }
+                                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        run = Some(cmd.clone());
+                                    }
+                                }
+                            });
+                    });
+            });
+
+        if enter && !pal.fresh {
+            run = items.get(pal.sel).map(|x| x.3.clone());
+        }
+        pal.fresh = false;
+        if let Some(c) = run {
+            self.run_command(c);
+        } else if !esc && !dim {
+            self.palette = Some(pal);
+        }
+    }
+
+    fn run_command(&mut self, c: Cmd) {
+        let playing = self.current().cloned();
+        // sayfa açan komutlar tam ekran "şimdi çalıyor"un arkasında kalmasın
+        if !matches!(
+            c,
+            Cmd::Toggle
+                | Cmd::Next
+                | Cmd::Prev
+                | Cmd::Shuffle
+                | Cmd::Smart
+                | Cmd::Repeat
+                | Cmd::Now(_)
+                | Cmd::Sound(_)
+        ) {
+            self.close_now();
+        }
+        match c {
+            Cmd::Home => self.go_home(),
+            Cmd::Feed => self.open_feed(),
+            Cmd::Lib(t) => self.open_lib_tab(t),
+            Cmd::Settings(what) => {
+                self.settings_filter = match what {
+                    "t" => t!("görünüm", "appearance").to_owned(),
+                    "d" => t!("ses çıkışı", "audio output").to_owned(),
+                    _ => String::new(),
+                };
+                self.open_settings();
+            }
+            Cmd::Stats => self.open_stats(),
+            Cmd::Visualizer => self.open_visualizer(),
+            Cmd::Shortcuts => self.shortcuts_open = true,
+            Cmd::Now(t) => self.open_now(t),
+            Cmd::Sound(t) => self.sound = Some(t),
+            Cmd::Toggle => self.toggle(),
+            Cmd::Next => self.next(false),
+            Cmd::Prev => self.prev(),
+            Cmd::Shuffle => {
+                let on = !self.shuffle;
+                self.set_shuffle(on);
+            }
+            Cmd::Smart => {
+                let on = !(self.shuffle && self.settings.smart_shuffle);
+                self.set_smart_shuffle(on);
+            }
+            Cmd::Repeat => {
+                self.repeat = self.repeat.cycle();
+                self.save_settings();
+            }
+            Cmd::LoopAb => self.loop_step(),
+            Cmd::Like => {
+                if let Some(t) = playing {
+                    self.toggle_like(&t);
+                }
+            }
+            Cmd::Quick => {
+                if let Some(t) = playing {
+                    self.quick_add(t);
+                }
+            }
+            Cmd::Pick => {
+                if let Some(t) = playing {
+                    self.open_picker(t);
+                }
+            }
+            Cmd::Radio => {
+                if let Some(t) = playing {
+                    self.start_radio(t);
+                }
+            }
+            Cmd::OpenTrack => {
+                if let Some(t) = playing {
+                    self.open_track(t);
+                }
+            }
+            Cmd::Mini => self.set_mini(true),
+            Cmd::Queue => self.queue_open = !self.queue_open,
+            Cmd::Sleep(0) => self.sleep = Sleep::Off,
+            Cmd::Sleep(m) => {
+                self.sleep = Sleep::At(Instant::now() + Duration::from_secs(m * 60));
+                self.notify(
+                    tf!("{} dakika sonra duracak", "Will stop in {} minutes", m),
+                    false,
+                );
+            }
+            Cmd::Import => self.open_importer(String::new()),
+            Cmd::Backup => self.export_backup(),
+            Cmd::Jam => self.jam.open = true,
+            Cmd::Refresh => self.refresh_home(),
+            Cmd::Preset(k) => self.fx_preset(k),
+            Cmd::OpenList(id) => self.open_local(id),
+            Cmd::PlayList(id) => {
+                if let Some(l) = self.locals.iter().find(|l| l.id == id) {
+                    let tracks = l.tracks.clone();
+                    self.play_list(tracks, 0);
+                }
+            }
+            Cmd::Search(q) => {
+                self.query = q;
+                self.submit_search();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranking() {
+        assert!(rank("Ekolayzer", "eq bas", "eko") > rank("Geçmiş ekolu", "", "eko"));
+        assert!(rank("Şarkı sözleri", "karaoke", &norm("sözl")).is_some());
+        assert!(rank("Şarkı sözleri", "karaoke", "sarki kara").is_some());
+        assert_eq!(rank("Ayarlar", "", "xyz"), None);
+        assert_eq!(rank("Ayarlar", "", ""), Some(0));
+    }
+}

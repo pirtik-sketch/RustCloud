@@ -1,5 +1,7 @@
-//! Rust, eq.rs, 10 bantlı ekolayzer — rodio Source sarmalayıcısı, RBJ peaking biquad, ayarlar anında uygulanır
+//! Rust, eq.rs, 10 bantlı ekolayzer — rodio Source sarmalayıcısı, RBJ peaking biquad, ayarlar anında uygulanır.
+//! "Patlamayı önle" açıkken en çok yükseltilen frekans kadar ön kazanç düşürülür.
 
+use crate::dsp::soft_limit;
 use crate::util::peaking_coeffs;
 use rodio::source::SeekError;
 use rodio::Source;
@@ -21,6 +23,8 @@ pub struct EqConfig {
     pub enabled: bool,
     pub preamp_db: f32,
     pub gains_db: [f32; 10],
+    /// yükseltilen bantlar sesi patlatmasın
+    pub safe: bool,
 }
 
 impl Default for EqConfig {
@@ -29,12 +33,53 @@ impl Default for EqConfig {
             enabled: false,
             preamp_db: 0.0,
             gains_db: [0.0; 10],
+            safe: false,
+        }
+    }
+}
+
+impl EqConfig {
+    /// Verilen frekanstaki toplam yükseltme/kısma, dB (ön kazanç hariç)
+    pub fn response_db(&self, hz: f32) -> f32 {
+        const RATE: f32 = 48_000.0;
+        let w = std::f32::consts::TAU * hz / RATE;
+        let mut db = 0.0;
+        for (f, g) in BANDS_HZ.iter().zip(self.gains_db.iter()) {
+            if g.abs() < 0.05 {
+                continue;
+            }
+            let c = peaking_coeffs(*f, g.clamp(-MAX_DB, MAX_DB), Q, RATE);
+            // |H(e^jw)|²: pay b0..b2, payda 1, a1, a2
+            let mag = |a: f32, b: f32, c: f32| {
+                let re = a + b * w.cos() + c * (2.0 * w).cos();
+                let im = b * w.sin() + c * (2.0 * w).sin();
+                re * re + im * im
+            };
+            db += 10.0 * (mag(c[0], c[1], c[2]) / mag(1.0, c[3], c[4]).max(1e-12)).log10();
+        }
+        db
+    }
+
+    /// Eğrinin en yüksek noktası, dB (0'dan küçükse 0)
+    pub fn peak_db(&self) -> f32 {
+        (0..=60)
+            .map(|i| self.response_db(20.0 * 1000f32.powf(i as f32 / 60.0)))
+            .fold(0.0, f32::max)
+    }
+
+    /// Ses zincirinde kullanılan ön kazanç, dB
+    pub fn effective_preamp(&self) -> f32 {
+        let pre = self.preamp_db.clamp(-MAX_DB, MAX_DB);
+        if self.safe {
+            pre.min(-self.peak_db())
+        } else {
+            pre
         }
     }
 }
 
 /// (Türkçe ad, İngilizce ad, kazançlar)
-pub const PRESETS: [(&str, &str, [f32; 10]); 7] = [
+pub const PRESETS: [(&str, &str, [f32; 10]); 10] = [
     ("Düz", "Flat", [0.0; 10]),
     (
         "Bas güçlendirme",
@@ -65,6 +110,21 @@ pub const PRESETS: [(&str, &str, [f32; 10]); 7] = [
         "Gece",
         "Late night",
         [3.0, 2.0, 1.0, 0.0, -1.0, -1.0, 0.0, 1.0, 1.0, 0.0],
+    ),
+    (
+        "Rock",
+        "Rock",
+        [4.5, 3.5, 2.0, 0.0, -1.0, -0.5, 1.0, 2.5, 3.5, 4.0],
+    ),
+    (
+        "Hip-hop / rap",
+        "Hip-hop",
+        [6.0, 5.0, 2.0, 1.5, -1.0, -0.5, 1.0, 0.5, 2.0, 3.0],
+    ),
+    (
+        "Küçük hoparlör",
+        "Small speakers",
+        [-6.0, -3.0, 3.0, 4.0, 2.0, 0.0, 1.0, 2.0, 2.0, 1.0],
     ),
 ];
 
@@ -138,7 +198,7 @@ impl<S: Source<Item = f32>> EqSource<S> {
         self.seen = version;
         let flat = cfg.gains_db.iter().all(|g| g.abs() < 0.05) && cfg.preamp_db.abs() < 0.05;
         self.active = cfg.enabled && !flat;
-        self.gain = 10f32.powf(cfg.preamp_db.clamp(-MAX_DB, MAX_DB) / 20.0);
+        self.gain = 10f32.powf(cfg.effective_preamp() / 20.0);
         let nyquist_guard = self.rate as f32 * 0.45;
         self.coeffs = BANDS_HZ
             .iter()
@@ -182,7 +242,7 @@ impl<S: Source<Item = f32>> Iterator for EqSource<S> {
             }
             return Some(x);
         }
-        Some(y.clamp(-1.0, 1.0))
+        Some(soft_limit(y))
     }
 }
 
@@ -205,5 +265,55 @@ impl<S: Source<Item = f32>> Source for EqSource<S> {
         }
         self.frame_pos = 0;
         self.inner.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_follows_the_bands() {
+        let mut c = EqConfig::default();
+        assert_eq!(c.response_db(1000.0), 0.0);
+        c.gains_db[5] = 6.0; // 1 kHz
+        assert!(
+            (c.response_db(1000.0) - 6.0).abs() < 0.1,
+            "{}",
+            c.response_db(1000.0)
+        );
+        assert!(c.response_db(60.0).abs() < 0.3);
+        assert!(c.response_db(700.0) < 6.0 && c.response_db(700.0) > 1.0);
+    }
+
+    #[test]
+    fn safe_mode_never_boosts_past_zero() {
+        let mut c = EqConfig {
+            enabled: true,
+            preamp_db: 3.0,
+            safe: true,
+            ..EqConfig::default()
+        };
+        c.gains_db = PRESETS[1].2;
+        let pre = c.effective_preamp();
+        assert!(pre + c.peak_db() <= 0.01, "{pre} {}", c.peak_db());
+        // komşu bantlar üst üste bindiği için tepe, en yüksek banttan büyüktür
+        assert!(c.peak_db() > 6.0);
+        c.safe = false;
+        assert_eq!(c.effective_preamp(), 3.0);
+        // yalnızca kısan ayarda ön kazanca dokunulmaz (0'ı aşan hariç)
+        let cut = EqConfig {
+            gains_db: [-3.0; 10],
+            preamp_db: -2.0,
+            safe: true,
+            ..EqConfig::default()
+        };
+        assert_eq!(cut.effective_preamp(), -2.0);
+    }
+
+    #[test]
+    fn old_settings_without_safe_flag_load() {
+        let c: EqConfig = serde_json::from_str(r#"{"enabled":true,"preamp_db":1.0}"#).unwrap();
+        assert!(c.enabled && !c.safe && c.gains_db == [0.0; 10]);
     }
 }

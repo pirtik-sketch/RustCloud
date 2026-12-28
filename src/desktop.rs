@@ -3,17 +3,28 @@
 
 use crate::continuer::Shared as ContShared;
 use crate::player::Player;
+use crate::sc::Track;
 use crate::settings::Autostart;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use crate::winext::HotKey;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Medya penceresindeki zaman çizgisi bu aralıkla tazelenir
+const TIMELINE_EVERY: Duration = Duration::from_secs(5);
+
+/// Pencere dışından gelen istekler
+#[derive(Debug, Clone)]
 pub enum Remote {
     Next,
     Prev,
     Show,
+    /// kısayolla listeye ekle / beğen (basıldığı anda çalan parça)
+    Add(Box<Track>),
+    Like(Box<Track>),
+    /// ses düzeyi kısayolla değişti (yeni değer `shared_volume`da)
+    Volume,
 }
 
 pub struct Desktop {
@@ -25,6 +36,10 @@ pub struct Desktop {
     _tray: Option<tray_icon::TrayIcon>,
     last_meta: Option<u64>,
     last_playing: Option<bool>,
+    /// medya penceresine en son bildirilen konum
+    last_pos: (Instant, u64),
+    /// arayüzdeki ses düzeyi (0..1), kısayol thread'iyle paylaşılır
+    volume: Arc<AtomicU32>,
     initialized: bool,
 }
 
@@ -40,8 +55,79 @@ impl Desktop {
             _tray: None,
             last_meta: None,
             last_playing: None,
+            last_pos: (Instant::now(), 0),
+            volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
             initialized: false,
         }
+    }
+
+    pub fn share_volume(&self, v: f32) {
+        self.volume.store(v.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn shared_volume(&self) -> f32 {
+        f32::from_bits(self.volume.load(Ordering::Relaxed)).clamp(0.0, 1.0)
+    }
+
+    /// Her yerden çalışan kısayolların yaptığı işler. Pencere tepsideyken arayüz uyuduğu için oynat, ses ve
+    /// sonraki doğrudan uygulanır; listeye ekleme o an çalan parçayla birlikte sıraya konur.
+    pub fn hotkey_handler(
+        &self,
+        ctx: eframe::egui::Context,
+        player: Player,
+        cont: Arc<Mutex<ContShared>>,
+    ) -> impl Fn(HotKey) + Send + 'static {
+        let (tx, volume) = (self.tx.clone(), self.volume.clone());
+        move |k| {
+            let playing = || {
+                let c = cont.lock().ok()?;
+                c.queue.get(c.cur?).cloned().map(Box::new)
+            };
+            let msg = match k {
+                HotKey::Toggle => {
+                    player.toggle();
+                    None
+                }
+                HotKey::Next => {
+                    if let Ok(mut c) = cont.lock() {
+                        c.skip_next = true;
+                    }
+                    Some(Remote::Next)
+                }
+                HotKey::Prev => Some(Remote::Prev),
+                HotKey::VolumeUp | HotKey::VolumeDown => {
+                    let d = if k == HotKey::VolumeUp { 0.05 } else { -0.05 };
+                    let v = (f32::from_bits(volume.load(Ordering::Relaxed)) + d).clamp(0.0, 1.0);
+                    volume.store(v.to_bits(), Ordering::Relaxed);
+                    player.set_volume(v * v);
+                    Some(Remote::Volume)
+                }
+                HotKey::AddToList => playing().map(Remote::Add),
+                HotKey::Like => playing().map(Remote::Like),
+            };
+            if let Some(m) = msg {
+                let _ = tx.send(m);
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Windows 11: başlık çubuğu uygulamanın üst çubuğuyla aynı renk olsun
+    pub fn paint_title_bar(&self) {
+        let p = crate::theme::p();
+        let rgb = |c: eframe::egui::Color32| [c.r(), c.g(), c.b()];
+        // üst çubuk saydam olabilir: zeminle karıştırılmış opak hali
+        let bg = if p.header.a() == 255 {
+            p.header
+        } else {
+            crate::theme::mix(p.bg, eframe::egui::Color32::BLACK, p.header.a() as f32 / 255.0)
+        };
+        crate::winext::paint_title_bar(
+            self.hwnd.load(Ordering::Relaxed),
+            true,
+            rgb(bg),
+            rgb(p.header_text),
+        );
     }
 
     /// İlk karede, pencere oluştuktan sonra çağrılır.
@@ -58,6 +144,7 @@ impl Desktop {
         }
         self.initialized = true;
         self.hwnd.store(window_handle(frame), Ordering::Relaxed);
+        self.paint_title_bar();
         if media_keys {
             self.controls = media_controls(
                 self.hwnd.load(Ordering::Relaxed),
@@ -90,8 +177,9 @@ impl Desktop {
         }
     }
 
-    /// Medya tuşları penceresindeki bilgileri günceller (yalnızca değişince).
-    pub fn update_media(&mut self, track: Option<&crate::sc::Track>, playing: bool, pos_ms: u64) {
+    /// Medya tuşları penceresindeki bilgileri günceller: parça/durum değişince, sarınca ve çalarken arada bir
+    /// (pencerenin kendi zaman çizgisi doğru kalsın).
+    pub fn update_media(&mut self, track: Option<&Track>, playing: bool, pos_ms: u64, speed: f32) {
         let Some(c) = self.controls.as_mut() else { return };
         let id = track.map(|t| t.id);
         if id != self.last_meta {
@@ -108,8 +196,18 @@ impl Desktop {
                 });
             }
         }
-        if self.last_playing != Some(playing) {
+        let (at, was) = self.last_pos;
+        let expect = was
+            + if playing {
+                (at.elapsed().as_millis() as f32 * speed) as u64
+            } else {
+                0
+            };
+        let moved =
+            track.is_some() && (pos_ms.abs_diff(expect) > 1200 || (playing && at.elapsed() > TIMELINE_EVERY));
+        if self.last_playing != Some(playing) || moved {
             self.last_playing = Some(playing);
+            self.last_pos = (Instant::now(), pos_ms);
             let progress = Some(souvlaki::MediaPosition(Duration::from_millis(pos_ms)));
             let _ = c.set_playback(if track.is_none() {
                 souvlaki::MediaPlayback::Stopped
@@ -176,6 +274,10 @@ fn media_controls(
             E::Previous => {
                 let _ = tx.send(Remote::Prev);
             }
+            // sistem medya penceresindeki zaman çizgisinden sarma
+            E::SetPosition(p) => player.seek(p.0),
+            E::Seek(dir) => player.seek_by(signed(dir, 10.0)),
+            E::SeekBy(dir, d) => player.seek_by(signed(dir, d.as_secs_f64())),
             E::Raise => {
                 let _ = tx.send(Remote::Show);
             }
@@ -185,6 +287,13 @@ fn media_controls(
     });
     attached.ok()?;
     Some(controls)
+}
+
+fn signed(dir: souvlaki::SeekDirection, secs: f64) -> f64 {
+    match dir {
+        souvlaki::SeekDirection::Forward => secs,
+        souvlaki::SeekDirection::Backward => -secs,
+    }
 }
 
 #[cfg(windows)]

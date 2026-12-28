@@ -12,9 +12,14 @@ const KEEP: usize = 4096;
 const BATCH: usize = 256;
 pub const FFT_N: usize = 2048;
 
+/// Bunun altındaki tepe değer (≈ -56 dB) sessizlik sayılır
+const SILENCE: f32 = 0.0016;
+
 pub struct Tap {
     buf: Mutex<VecDeque<f32>>,
     rate: AtomicU32,
+    /// aralıksız süren sessizlik, mono örnek
+    silent: AtomicU32,
 }
 
 impl Tap {
@@ -22,7 +27,14 @@ impl Tap {
         Arc::new(Self {
             buf: Mutex::new(VecDeque::with_capacity(KEEP)),
             rate: AtomicU32::new(44_100),
+            silent: AtomicU32::new(0),
         })
+    }
+
+    /// Şu ana kadar aralıksız süren sessizlik (duraklatılınca ilerlemez)
+    pub fn silence(&self) -> Duration {
+        let n = self.silent.load(Ordering::Relaxed) as f64;
+        Duration::from_secs_f64(n / self.rate().max(1) as f64)
     }
 
     /// Son `n` mono örnek (eksikse başı sıfırla doldurulur).
@@ -40,6 +52,7 @@ impl Tap {
 
     pub fn clear(&self) {
         self.buf.lock().unwrap().clear();
+        self.silent.store(0, Ordering::Relaxed);
     }
 
     /// Spektrum: `bands` adet 0..1 değer
@@ -74,6 +87,13 @@ impl<S: Source<Item = f32>> TapSource<S> {
     }
 
     fn flush(&mut self) {
+        if self.pending.iter().any(|x| x.abs() > SILENCE) {
+            self.tap.silent.store(0, Ordering::Relaxed);
+        } else {
+            self.tap
+                .silent
+                .fetch_add(self.pending.len() as u32, Ordering::Relaxed);
+        }
         // ses thread'ini bekletmemek için try_lock; meşgulse bu parti atlanır
         if let Ok(mut b) = self.tap.buf.try_lock() {
             b.extend(self.pending.iter().copied());

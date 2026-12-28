@@ -1,15 +1,21 @@
-//! Rust, app/local_dialog.rs, yerel liste penceresi — yeni liste, yeniden adlandır, silme onayı
+//! Rust, app/local_dialog.rs, liste penceresi — yeni liste ve yeniden adlandırma (silme geri alınabildiği için sorulmaz)
 
-use super::{App, LocalDialog};
+use super::{widgets, App, LocalDialog};
 use crate::theme;
 use eframe::egui::{self, vec2, Align2, RichText};
+
+const FIELD: egui::Margin = egui::Margin {
+    left: 10.0,
+    right: 10.0,
+    top: 7.0,
+    bottom: 7.0,
+};
 
 enum Done {
     Keep,
     Cancel,
     Create(String, Vec<crate::sc::Track>),
     Rename(u64, String),
-    Delete(u64),
 }
 
 impl App {
@@ -19,9 +25,8 @@ impl App {
         };
         let p = theme::p();
         let title = match dialog {
-            LocalDialog::New { .. } => t!("Yeni yerel liste", "New local playlist"),
+            LocalDialog::New { .. } => t!("Yeni liste", "New playlist"),
             LocalDialog::Rename { .. } => t!("Listeyi yeniden adlandır", "Rename playlist"),
-            LocalDialog::Delete { .. } => t!("Listeyi sil", "Delete playlist"),
         };
         let mut done = Done::Keep;
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
@@ -54,58 +59,39 @@ impl App {
                         let r = ui.add(
                             egui::TextEdit::singleline(name)
                                 .hint_text(t!("Liste adı", "Playlist name"))
+                                .margin(FIELD)
                                 .desired_width(f32::INFINITY),
                         );
                         r.request_focus();
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             let ok = !name.trim().is_empty();
-                            if ui
-                                .add_enabled(ok, egui::Button::new(t!("Oluştur", "Create")))
-                                .clicked()
-                                || (ok && enter)
-                            {
+                            let create = ui
+                                .add_enabled_ui(ok, |ui| widgets::accent_button(ui, t!("Oluştur", "Create")));
+                            if create.inner.clicked() || (ok && enter) {
                                 done = Done::Create(name.clone(), std::mem::take(tracks));
                             }
-                            if ui.button(t!("Vazgeç", "Cancel")).clicked() {
+                            if widgets::pill(ui, t!("Vazgeç", "Cancel"), false).clicked() {
                                 done = Done::Cancel;
                             }
                         });
                     }
                     LocalDialog::Rename { id, name } => {
-                        let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                        let r = ui.add(
+                            egui::TextEdit::singleline(name)
+                                .margin(FIELD)
+                                .desired_width(f32::INFINITY),
+                        );
                         r.request_focus();
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             let ok = !name.trim().is_empty();
-                            if ui
-                                .add_enabled(ok, egui::Button::new(t!("Kaydet", "Save")))
-                                .clicked()
-                                || (ok && enter)
-                            {
+                            let save =
+                                ui.add_enabled_ui(ok, |ui| widgets::accent_button(ui, t!("Kaydet", "Save")));
+                            if save.inner.clicked() || (ok && enter) {
                                 done = Done::Rename(*id, name.clone());
                             }
-                            if ui.button(t!("Vazgeç", "Cancel")).clicked() {
-                                done = Done::Cancel;
-                            }
-                        });
-                    }
-                    LocalDialog::Delete { id, name } => {
-                        ui.label(tf!(
-                            "“{}” silinsin mi? Bu geri alınamaz.",
-                            "Delete “{}”? This can't be undone.",
-                            name
-                        ));
-                        ui.add_space(12.0);
-                        ui.horizontal(|ui| {
-                            let del = egui::Button::new(
-                                RichText::new(t!("Sil", "Delete")).color(egui::Color32::WHITE),
-                            )
-                            .fill(egui::Color32::from_rgb(200, 50, 40));
-                            if ui.add(del).clicked() {
-                                done = Done::Delete(*id);
-                            }
-                            if ui.button(t!("Vazgeç", "Cancel")).clicked() {
+                            if widgets::pill(ui, t!("Vazgeç", "Cancel"), false).clicked() {
                                 done = Done::Cancel;
                             }
                         });
@@ -125,10 +111,6 @@ impl App {
             Done::Rename(id, name) => {
                 self.local_dialog = None;
                 self.rename_local(id, name);
-            }
-            Done::Delete(id) => {
-                self.local_dialog = None;
-                self.delete_local(id);
             }
         }
     }

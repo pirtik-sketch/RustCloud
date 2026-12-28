@@ -10,7 +10,6 @@ use serde_json::Value;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::time::Duration;
 
 pub type Res<T> = Result<T, String>;
 
@@ -130,12 +129,20 @@ pub struct Track {
     /// yayıncı bilgisi: asıl sanatçı adı (Last.fm için)
     #[serde(default)]
     pub publisher_metadata: Option<Publisher>,
+    /// sanatçı dosyayı indirmeye açmış mı
+    #[serde(default)]
+    pub downloadable: Option<bool>,
+    #[serde(default)]
+    pub has_downloads_left: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Publisher {
     #[serde(default)]
     pub artist: Option<String>,
+    /// müstehcen söz işareti (E)
+    #[serde(default)]
+    pub explicit: Option<bool>,
 }
 
 /// Parça yorumu; `timestamp` parçanın kaçıncı milisaniyesine yazıldığı
@@ -259,6 +266,17 @@ impl Track {
         !t.is_empty() && t.iter().all(|x| x.protocol().contains("encrypted"))
     }
 
+    pub fn is_explicit(&self) -> bool {
+        self.publisher_metadata
+            .as_ref()
+            .is_some_and(|p| p.explicit == Some(true))
+    }
+
+    /// Sanatçı bu parçayı SoundCloud'da indirmeye açmış
+    pub fn is_downloadable(&self) -> bool {
+        self.downloadable == Some(true) && self.has_downloads_left != Some(false)
+    }
+
     fn transcoding_summary(&self) -> String {
         self.transcodings()
             .iter()
@@ -344,6 +362,8 @@ impl ProfileTab {
 pub enum EntryKind {
     Playlist(u64),
     User(u64),
+    /// SoundCloud'un hazırladığı liste (karışımlar, listeler): kimliği yok, bağlantısından açılır
+    Link(u64),
 }
 
 /// Playlist ya da kişi satırı
@@ -409,7 +429,7 @@ fn entry_of(mut v: Value) -> Option<Entry> {
         }
     }
     let kind = v.get("kind")?.as_str()?.to_owned();
-    let id = v.get("id")?.as_u64()?;
+    let id = || v.get("id").and_then(Value::as_u64);
     let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
     let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
     let user_s = |k: &str| {
@@ -421,7 +441,7 @@ fn entry_of(mut v: Value) -> Option<Entry> {
     let small = |u: String| u.replacen("-large.", "-t67x67.", 1);
     match kind.as_str() {
         "user" => Some(Entry {
-            kind: EntryKind::User(id),
+            kind: EntryKind::User(id()?),
             title: s("username").unwrap_or_default(),
             subtitle: tf!(
                 "{} takipçi · {} parça",
@@ -433,7 +453,7 @@ fn entry_of(mut v: Value) -> Option<Entry> {
             url: s("permalink_url"),
         }),
         "playlist" => Some(Entry {
-            kind: EntryKind::Playlist(id),
+            kind: EntryKind::Playlist(id()?),
             title: s("title").unwrap_or_default(),
             subtitle: tf!(
                 "{} · {} parça",
@@ -444,8 +464,75 @@ fn entry_of(mut v: Value) -> Option<Entry> {
             art_url: s("artwork_url").or_else(|| user_s("avatar_url")).map(small),
             url: s("permalink_url"),
         }),
+        // sayısal kimliği yoktur; bağlantısıyla açılır
+        "system-playlist" => {
+            let url = s("permalink_url")?;
+            let key = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |a, b| {
+                (a ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+            });
+            Some(Entry {
+                kind: EntryKind::Link(key),
+                title: s("short_title").or_else(|| s("title")).unwrap_or_default(),
+                subtitle: s("short_description")
+                    .or_else(|| s("description"))
+                    .unwrap_or_default(),
+                art_url: s("calculated_artwork_url")
+                    .or_else(|| s("artwork_url"))
+                    .map(small),
+                url: Some(url),
+            })
+        }
         _ => None,
     }
+}
+
+/// Keşfet rafı: başlık + listeler
+#[derive(Debug, Clone)]
+pub struct Shelf {
+    pub title: String,
+    pub entries: Vec<Entry>,
+}
+
+/// "mixed-selections" yanıtı → raflar; tanınmayan öğeler atlanır
+fn shelves_of(collection: Vec<Value>) -> Vec<Shelf> {
+    collection
+        .into_iter()
+        .filter_map(|mut v| {
+            let title = v["title"].as_str()?.trim().to_owned();
+            let items = match v["items"].take() {
+                Value::Array(a) => a,
+                Value::Object(mut o) => match o.remove("collection") {
+                    Some(Value::Array(a)) => a,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let entries: Vec<Entry> = items
+                .into_iter()
+                .filter_map(entry_of)
+                .filter(|e| !e.title.is_empty())
+                .collect();
+            (!entries.is_empty() && !title.is_empty()).then_some(Shelf { title, entries })
+        })
+        .collect()
+}
+
+/// Birden çok sanatçının parçalarını yeniden eskiye tek akışta birleştirir
+fn merge_newest(lists: Vec<Vec<Track>>, max: usize) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::new();
+    let mut all: Vec<(i64, Track)> = lists
+        .into_iter()
+        .flatten()
+        .filter(|t| seen.insert(t.id))
+        .map(|mut t| {
+            let at = t.created_at.as_deref().and_then(crate::util::iso_to_unix);
+            t.posted_at = t.created_at.clone();
+            (at.unwrap_or(0), t)
+        })
+        .collect();
+    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    all.truncate(max);
+    all.into_iter().map(|(_, t)| t).collect()
 }
 
 pub struct Sc {
@@ -456,11 +543,7 @@ pub struct Sc {
 
 impl Sc {
     pub fn new() -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .user_agent(USER_AGENT)
-            .timeout_connect(Duration::from_secs(10))
-            .timeout_read(Duration::from_secs(20))
-            .build();
+        let agent = crate::net::builder().user_agent(USER_AGENT).build();
         Self {
             agent,
             client_id: Mutex::new(None),
@@ -501,6 +584,40 @@ impl Sc {
 
     fn get_text(&self, url: &str) -> Res<String> {
         self.agent.get(url).call().map_err(es)?.into_string().map_err(es)
+    }
+
+    /// SoundCloud dışındaki açık servisler (LRCLIB, ListenBrainz…) için JSON GET; 404 → None
+    pub fn get_json(&self, url: &str, params: &[(&str, &str)]) -> Res<Option<Value>> {
+        let mut req = self
+            .agent
+            .get(url)
+            .set("User-Agent", crate::net::APP_AGENT)
+            .set("Accept", "application/json");
+        for (k, v) in params {
+            req = req.query(k, v);
+        }
+        match req.call() {
+            Ok(r) => r.into_json().map(Some).map_err(es),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(ureq::Error::Status(code, r)) => Err(status_error("GET", url, code, r)),
+            Err(e) => Err(es(e)),
+        }
+    }
+
+    /// Herkese açık bir sayfanın HTML'i (liste aktarma için)
+    pub fn get_page(&self, url: &str) -> Res<String> {
+        let resp = self
+            .agent
+            .get(url)
+            .set("Accept-Language", "en-US,en;q=0.9")
+            .call()
+            .map_err(es)?;
+        let mut buf = Vec::new();
+        resp.into_reader()
+            .take(MAX_BODY)
+            .read_to_end(&mut buf)
+            .map_err(es)?;
+        Ok(String::from_utf8_lossy(&buf).into_owned())
     }
 
     pub fn get_bytes(&self, url: &str) -> Res<Vec<u8>> {
@@ -765,6 +882,42 @@ impl Sc {
         }
     }
 
+    /// Keşfet rafları (hesap gerekmez; hesap varsa kişisel karışımlar da gelir)
+    pub fn discover(&self) -> Res<Vec<Shelf>> {
+        let page: Page = self.api(&format!("{API_URL}/mixed-selections"), &[("limit", "12")])?;
+        Ok(shelves_of(page.collection))
+    }
+
+    /// Hesapsız akış: verilen sanatçıların son parçaları, yeniden eskiye
+    pub fn feed_of(&self, artists: &[u64]) -> Res<Vec<Track>> {
+        const PER_ARTIST: &str = "12";
+        let next = AtomicUsize::new(0);
+        let out: Mutex<Vec<Vec<Track>>> = Mutex::new(Vec::new());
+        let err: Mutex<Option<String>> = Mutex::new(None);
+        std::thread::scope(|s| {
+            for _ in 0..HLS_WORKERS.min(artists.len()) {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    let Some(id) = artists.get(i) else { return };
+                    let r =
+                        self.api::<Page>(&format!("{API_URL}/users/{id}/tracks"), &[("limit", PER_ARTIST)]);
+                    match r {
+                        Ok(p) => out.lock().unwrap().push(tracks_from(p.collection)),
+                        Err(e) => {
+                            err.lock().unwrap().get_or_insert(e);
+                        }
+                    }
+                });
+            }
+        });
+        let lists = out.into_inner().unwrap();
+        match err.into_inner().unwrap() {
+            // birkaç sanatçı okunamadıysa kalanları göster; hepsi okunamadıysa hata
+            Some(e) if lists.is_empty() => Err(e),
+            _ => Ok(merge_newest(lists, 150)),
+        }
+    }
+
     /// Kitaplık bölümünün ilk sayfası (giriş gerekli).
     pub fn library(&self, lib: Library, me: u64) -> Res<LibPage> {
         let u = |path: String| format!("{API_URL}{path}");
@@ -803,6 +956,8 @@ impl Sc {
                 LibPage::Tracks(t, next) => Ok((t, next)),
                 LibPage::Entries(..) => Ok((Vec::new(), None)),
             },
+            // bağlantısı olan listeler resolve ile açılır (çağıran halleder)
+            EntryKind::Link(_) => Ok((Vec::new(), None)),
         }
     }
 
@@ -1104,5 +1259,63 @@ impl Sc {
             return Err("boş dalga formu".into());
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discover_shelves_are_read_defensively() {
+        let v: Vec<Value> = serde_json::from_str(
+            r#"[
+              {"kind":"selection","title":"Haftanın listeleri","items":{"collection":[
+                {"kind":"system-playlist","urn":"soundcloud:system-playlists:x","title":"Uzun ad","short_title":"Top 50",
+                 "short_description":"Hepsi","calculated_artwork_url":"https://i1.sndcdn.com/a-large.jpg",
+                 "permalink_url":"https://soundcloud.com/discover/sets/top"},
+                {"kind":"playlist","id":5,"title":"Liste","track_count":3,"user":{"username":"u"}},
+                {"kind":"bilinmeyen","id":1}]}},
+              {"title":"Boş","items":{"collection":[]}},
+              {"title":null},
+              {"title":"Düz dizi","items":[{"kind":"user","id":9,"username":"k"}]}
+            ]"#,
+        )
+        .unwrap();
+        let s = shelves_of(v);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].entries.len(), 2);
+        assert_eq!(s[0].entries[0].title, "Top 50");
+        assert!(matches!(s[0].entries[0].kind, EntryKind::Link(_)));
+        assert_eq!(s[1].entries[0].kind, EntryKind::User(9));
+    }
+
+    #[test]
+    fn local_feed_is_newest_first_without_repeats() {
+        let t = |id: u64, at: &str| -> Track {
+            serde_json::from_str(&format!(r#"{{"id":{id},"title":"x","created_at":"{at}"}}"#)).unwrap()
+        };
+        let got = merge_newest(
+            vec![
+                vec![t(1, "2026-01-01T00:00:00Z"), t(2, "2026-05-01T00:00:00Z")],
+                vec![t(3, "2026-03-01T00:00:00Z"), t(2, "2026-05-01T00:00:00Z")],
+            ],
+            10,
+        );
+        assert_eq!(got.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2, 3, 1]);
+        assert!(got[0].posted_at.is_some());
+        assert_eq!(merge_newest(vec![got], 2).len(), 2);
+    }
+
+    #[test]
+    fn flags() {
+        let t: Track = serde_json::from_str(
+            r#"{"id":1,"downloadable":true,"has_downloads_left":true,"publisher_metadata":{"explicit":true}}"#,
+        )
+        .unwrap();
+        assert!(t.is_explicit() && t.is_downloadable());
+        let t: Track =
+            serde_json::from_str(r#"{"id":1,"downloadable":true,"has_downloads_left":false}"#).unwrap();
+        assert!(!t.is_explicit() && !t.is_downloadable());
     }
 }

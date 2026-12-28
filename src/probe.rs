@@ -121,9 +121,11 @@ pub fn run(query: &str) -> i32 {
 }
 
 fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
-    // efekt zinciri: tempo 1.25 (ton korunur) + yankı + 8D → çıktı ≈ süre / 1.25
+    // efekt zinciri: tempo 1.25, +2 yarım ton, vokal kısma, yankı, 8D → çıktı ≈ süre / 1.25
     let fx = Fx::new();
     fx.set_tempo(1.25);
+    fx.set_pitch(2.0);
+    fx.set_vocal(0.5);
     fx.set_reverb(0.5, 0.8);
     fx.set_pan8d(0.2);
     let t0 = std::time::Instant::now();
@@ -139,7 +141,7 @@ fn decode_check(bytes: Vec<u8>, dur_ms: u64) -> Result<String, String> {
         }
     }
     let fx_line = format!(
-        "efektli (1.25x, yankı, 8D): {:.1} sn çıktı, beklenen ≈ {:.1} sn, bozuk örnek {bad}, {:.1} sn'de işlendi",
+        "efektli (1.25x, +2 ton, vokal, yankı, 8D): {:.1} sn çıktı, beklenen ≈ {:.1} sn, bozuk örnek {bad}, {:.1} sn'de işlendi",
         n as f64 / per.max(1.0),
         (dur_ms as f64 / 1000.0 / 1.25).min(300.0),
         t0.elapsed().as_secs_f64()

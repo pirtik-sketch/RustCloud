@@ -1,4 +1,5 @@
-//! Rust, app/header.rs, SoundCloud tarzı üst çubuk — logo, Ana Sayfa/Akış/Kitaplık sekmeleri, arama, profil menüsü
+//! Rust, app/header.rs, SoundCloud tarzı üst çubuk — logo, Ana Sayfa/Akış/Kitaplık sekmeleri, arama, kişisel menü.
+//! Menü hesapsız da eksiksizdir; SoundCloud hesabı bağlamak yalnızca isteğe bağlı bir satırdır.
 
 use super::{App, LibTab, View};
 use crate::icons::{self, Icon};
@@ -22,6 +23,9 @@ enum HAct {
     Back,
     Forward,
     Stats,
+    Import,
+    Jam,
+    Palette,
 }
 
 impl App {
@@ -30,15 +34,17 @@ impl App {
         let mut act: Option<HAct> = None;
         egui::TopBottomPanel::top("header")
             .exact_height(48.0)
-            .frame(
-                Frame::none()
-                    .fill(p.header)
-                    .stroke(Stroke::new(1.0_f32, p.outline)),
-            )
+            .show_separator_line(false)
+            .frame(Frame::none().fill(p.header))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
+                ui.painter().hline(
+                    full.x_range(),
+                    full.bottom() - 0.5,
+                    Stroke::new(1.0_f32, p.outline),
+                );
                 let w = full.width().min(CONTENT_MAX);
-                let r = Rect::from_center_size(full.center(), vec2(w, full.height()));
+                let r = Rect::from_center_size(full.center(), vec2(w - 12.0, full.height()));
                 let mut ui = ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(r)
@@ -59,7 +65,7 @@ impl App {
                     if back_ok { n } else { faint },
                     if back_ok { h } else { faint },
                 )
-                .on_hover_text(t!("Geri (Alt+←)", "Back (Alt+←)"))
+                .on_hover_text(t!("Geri (Alt+← ya da fare)", "Back (Alt+← or mouse)"))
                 .clicked()
                     && back_ok
                 {
@@ -72,7 +78,7 @@ impl App {
                     if fwd_ok { n } else { faint },
                     if fwd_ok { h } else { faint },
                 )
-                .on_hover_text(t!("İleri (Alt+→)", "Forward (Alt+→)"))
+                .on_hover_text(t!("İleri (Alt+→ ya da fare)", "Forward (Alt+→ or mouse)"))
                 .clicked()
                     && fwd_ok
                 {
@@ -106,15 +112,14 @@ impl App {
                 ui.add_space(14.0);
 
                 // arama kutusu
-                let right_w = if self.me.is_some() { 200.0 } else { 220.0 }
-                    + if self.update.is_some() { 230.0 } else { 0.0 };
-                let sw = (ui.available_width() - right_w).clamp(200.0, 560.0);
+                let right_w = 214.0 + if self.update.is_some() { 230.0 } else { 0.0 };
+                let sw = (ui.available_width() - right_w).clamp(180.0, 560.0);
                 let (sr, _) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::hover());
-                ui.painter().rect_filled(sr, 4.0, p.header_field);
+                ui.painter().rect_filled(sr, theme::r(4.0, 16.0), p.header_field);
                 let id = egui::Id::new("search_field");
                 let edit = ui.put(
                     Rect::from_min_max(
-                        pos2(sr.left() + 10.0, sr.top() + 2.0),
+                        pos2(sr.left() + theme::r(10.0, 14.0), sr.top() + 2.0),
                         pos2(sr.right() - 34.0, sr.bottom() - 2.0),
                     ),
                     egui::TextEdit::singleline(&mut self.query)
@@ -169,94 +174,8 @@ impl App {
                 // sağ taraf
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if let Some(me) = self.me.clone() {
-                        let url = me
-                            .avatar_url
-                            .as_ref()
-                            .map(|u| u.replacen("-large.", "-t67x67.", 1));
-                        let tex = url.as_deref().and_then(|u| self.art_tex(u));
-                        let (pr, presp) = ui.allocate_exact_size(vec2(52.0, 48.0), Sense::click());
-                        let av =
-                            Rect::from_center_size(pos2(pr.left() + 16.0, pr.center().y), vec2(26.0, 26.0));
-                        super::widgets::art(ui, av, tex, me.id, 0.0, true);
-                        icons::paint(
-                            ui.painter(),
-                            Icon::Chevron,
-                            Rect::from_center_size(pos2(pr.right() - 12.0, pr.center().y), vec2(10.0, 10.0)),
-                            if presp.hovered() {
-                                p.header_text
-                            } else {
-                                p.header_sub
-                            },
-                        );
-                        let presp = presp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let popup = ui.make_persistent_id("profile_menu");
-                        if presp.clicked() {
-                            ui.memory_mut(|m| m.toggle_popup(popup));
-                        }
-                        egui::popup_below_widget(
-                            ui,
-                            popup,
-                            &presp,
-                            egui::PopupCloseBehavior::CloseOnClick,
-                            |ui| {
-                                ui.set_min_width(200.0);
-                                ui.label(RichText::new(&me.username).font(theme::bold(14.0)));
-                                ui.separator();
-                                if ui.button(t!("Profilim", "Profile")).clicked() {
-                                    act = Some(HAct::Profile);
-                                }
-                                if ui.button(t!("Beğeniler", "Likes")).clicked() {
-                                    act = Some(HAct::Library(LibTab::Likes));
-                                }
-                                if ui.button(t!("Playlist'ler", "Playlists")).clicked() {
-                                    act = Some(HAct::Library(LibTab::Playlists));
-                                }
-                                if ui.button(t!("Takip edilenler", "Following")).clicked() {
-                                    act = Some(HAct::Library(LibTab::Following));
-                                }
-                                if ui.button(t!("Yerel listeler", "Local playlists")).clicked() {
-                                    act = Some(HAct::Library(LibTab::Local));
-                                }
-                                if ui.button(t!("Geçmiş", "History")).clicked() {
-                                    act = Some(HAct::Library(LibTab::History));
-                                }
-                                if ui.button(t!("İstatistiklerin", "Your stats")).clicked() {
-                                    act = Some(HAct::Stats);
-                                }
-                                ui.separator();
-                                if ui.button(t!("Ayarlar", "Settings")).clicked() {
-                                    act = Some(HAct::Settings);
-                                }
-                                if ui
-                                    .button(t!("Klavye kısayolları", "Keyboard shortcuts"))
-                                    .clicked()
-                                {
-                                    act = Some(HAct::Shortcuts);
-                                }
-                                ui.separator();
-                                if ui.button(t!("Çıkış yap", "Sign out")).clicked() {
-                                    act = Some(HAct::Logout);
-                                }
-                            },
-                        );
-                    } else {
-                        let btn = egui::Button::new(
-                            RichText::new(t!("Giriş yap", "Sign in"))
-                                .font(theme::bold(13.0))
-                                .color(p.header_text),
-                        )
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0_f32, p.header_sub))
-                        .rounding(4.0)
-                        .min_size(vec2(0.0, 30.0));
-                        if ui
-                            .add(btn)
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            act = Some(HAct::Login);
-                        }
+                    if let Some(a) = self.profile_menu(ui) {
+                        act = Some(a);
                     }
                     ui.add_space(6.0);
                     let settings_active = self.page.view == View::Settings;
@@ -271,6 +190,13 @@ impl App {
                     .clicked()
                     {
                         act = Some(HAct::Settings);
+                    }
+                    let jam_on = self.jam.active();
+                    if icons::button_colored(ui, Icon::People, 34.0, if jam_on { p.accent } else { n }, h)
+                        .on_hover_text(t!("Birlikte dinle", "Listen together"))
+                        .clicked()
+                    {
+                        act = Some(HAct::Jam);
                     }
                     let viz_active = self.page.view == View::Visualizer;
                     if icons::button_colored(ui, Icon::Viz, 34.0, if viz_active { p.accent } else { n }, h)
@@ -333,11 +259,162 @@ impl App {
             Some(HAct::Mini) => self.set_mini(true),
             Some(HAct::Logout) => self.logout(),
             Some(HAct::Login) => self.login_open = true,
-            Some(HAct::Back) => self.go_back(),
-            Some(HAct::Forward) => self.go_forward(),
+            Some(HAct::Import) => self.open_importer(String::new()),
+            Some(HAct::Jam) => self.jam.open = !self.jam.open,
+            Some(HAct::Palette) => self.open_palette(),
+            Some(HAct::Back) => self.nav_back(),
+            Some(HAct::Forward) => self.nav_forward(),
             None => {}
         }
     }
+}
+
+impl App {
+    /// Sağ üstteki kişi düğmesi ve menüsü (hesap olsun olmasın aynı kısayollar)
+    fn profile_menu(&mut self, ui: &mut egui::Ui) -> Option<HAct> {
+        let p = theme::p();
+        let me = self.me.clone();
+        let (pr, presp) = ui.allocate_exact_size(vec2(52.0, 48.0), Sense::click());
+        let av = Rect::from_center_size(pos2(pr.left() + 16.0, pr.center().y), vec2(26.0, 26.0));
+        match &me {
+            Some(me) => {
+                let url = me
+                    .avatar_url
+                    .as_ref()
+                    .map(|u| u.replacen("-large.", "-t67x67.", 1));
+                let tex = url.as_deref().and_then(|u| self.art_tex(u));
+                super::widgets::art(ui, av, tex, me.id, 0.0, true);
+            }
+            None => {
+                ui.painter()
+                    .circle_filled(av.center(), 13.0, p.header_sub.gamma_multiply(0.3));
+                icons::paint(ui.painter(), Icon::Person, av.shrink(6.0), p.header_text);
+            }
+        }
+        icons::paint(
+            ui.painter(),
+            Icon::Chevron,
+            Rect::from_center_size(pos2(pr.right() - 12.0, pr.center().y), vec2(10.0, 10.0)),
+            if presp.hovered() {
+                p.header_text
+            } else {
+                p.header_sub
+            },
+        );
+        let presp = presp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let popup = ui.make_persistent_id("profile_menu");
+        if presp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+        let mut act = None;
+        egui::popup_below_widget(ui, popup, &presp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            ui.set_min_width(230.0);
+            let mut item = |ui: &mut egui::Ui, icon: Icon, text: &str, a: HAct| {
+                if menu_row(ui, icon, text).clicked() {
+                    act = Some(a);
+                }
+            };
+            if let Some(me) = &me {
+                ui.label(RichText::new(&me.username).font(theme::bold(14.0)));
+                ui.separator();
+                item(ui, Icon::Person, t!("Profilim", "Profile"), HAct::Profile);
+            }
+            let lib = HAct::Library;
+            item(ui, Icon::Heart, t!("Beğeniler", "Likes"), lib(LibTab::Likes));
+            item(
+                ui,
+                Icon::Library,
+                t!("Listelerim", "My playlists"),
+                lib(LibTab::Local),
+            );
+            if me.is_some() {
+                item(
+                    ui,
+                    Icon::Library,
+                    t!("SoundCloud playlist'leri", "SoundCloud playlists"),
+                    lib(LibTab::Playlists),
+                );
+            }
+            item(
+                ui,
+                Icon::People,
+                t!("Takip edilenler", "Following"),
+                lib(LibTab::Following),
+            );
+            item(
+                ui,
+                Icon::Download,
+                t!("Çevrimdışı", "Offline"),
+                lib(LibTab::Offline),
+            );
+            item(ui, Icon::Clock, t!("Geçmiş", "History"), lib(LibTab::History));
+            item(ui, Icon::Viz, t!("İstatistiklerin", "Your stats"), HAct::Stats);
+            ui.separator();
+            item(
+                ui,
+                Icon::Import,
+                t!("Spotify / YouTube'dan aktar", "Import from Spotify / YouTube"),
+                HAct::Import,
+            );
+            item(
+                ui,
+                Icon::People,
+                t!("Birlikte dinle", "Listen together"),
+                HAct::Jam,
+            );
+            item(
+                ui,
+                Icon::Bolt,
+                t!("Komut paleti (Ctrl+K)", "Command palette (Ctrl+K)"),
+                HAct::Palette,
+            );
+            ui.separator();
+            item(ui, Icon::Gear, t!("Ayarlar", "Settings"), HAct::Settings);
+            item(
+                ui,
+                Icon::Keyboard,
+                t!("Klavye kısayolları", "Keyboard shortcuts"),
+                HAct::Shortcuts,
+            );
+            ui.separator();
+            if me.is_some() {
+                item(ui, Icon::Close, t!("Çıkış yap", "Sign out"), HAct::Logout);
+            } else {
+                item(
+                    ui,
+                    Icon::Link,
+                    t!(
+                        "SoundCloud hesabı bağla (isteğe bağlı)",
+                        "Connect SoundCloud (optional)"
+                    ),
+                    HAct::Login,
+                );
+            }
+        });
+        act
+    }
+}
+
+/// İkonlu menü satırı
+pub(super) fn menu_row(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Response {
+    let p = theme::p();
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::regular(14.0), p.text);
+    let w = (g.size().x + 48.0).max(ui.available_width());
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, theme::r(3.0, 7.0), p.surface_hi);
+    }
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(13.0, 13.0)),
+        if resp.hovered() { p.accent } else { p.secondary },
+    );
+    ui.painter()
+        .galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, p.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Bulut gibi yükselen çubuklar + yazı
@@ -386,7 +463,7 @@ fn tab(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
         p.header_sub
     };
     ui.painter()
-        .galley(r.center() - galley.size() / 2.0, galley, color);
+        .galley_with_override_text_color(r.center() - galley.size() / 2.0, galley, color);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -412,16 +489,7 @@ impl App {
             .fixed_pos(pos2(field.left(), field.bottom() + 4.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                Frame::none()
-                    .fill(p.card)
-                    .stroke(Stroke::new(1.0_f32, p.outline))
-                    .rounding(4.0)
-                    .shadow(egui::epaint::Shadow {
-                        offset: vec2(0.0, 4.0),
-                        blur: 12.0,
-                        spread: 0.0,
-                        color: egui::Color32::from_black_alpha(80),
-                    })
+                super::widgets::popup_frame()
                     .inner_margin(egui::Margin::symmetric(0.0, 6.0))
                     .show(ui, |ui| {
                         ui.set_width(field.width());

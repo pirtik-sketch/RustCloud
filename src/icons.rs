@@ -6,7 +6,6 @@ use eframe::egui::{
 };
 
 #[derive(Clone, Copy, PartialEq)]
-#[allow(dead_code)] // bazı ikonlar şimdilik kullanılmıyor
 pub enum Icon {
     Play,
     Pause,
@@ -39,6 +38,28 @@ pub enum Icon {
     Comment,
     Plus,
     Chevron,
+    Check,
+    /// ekolayzer: üç dikey sürgü
+    Sliders,
+    /// tırnak işareti: şarkı sözleri
+    Lyrics,
+    HeartLine,
+    Download,
+    Refresh,
+    Radio,
+    Sparkle,
+    People,
+    Trash,
+    Pencil,
+    Fullscreen,
+    Drag,
+    Import,
+    Keyboard,
+    Palette,
+    Speaker,
+    Link,
+    Bolt,
+    Info,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -84,15 +105,19 @@ fn tri(p: &Painter, pts: [Pos2; 3], c: Color32) {
     p.add(Shape::convex_polygon(pts.to_vec(), c, Stroke::NONE));
 }
 
-fn arc(p: &Painter, center: Pos2, radius: f32, from_deg: f32, to_deg: f32, stroke: Stroke) {
+fn arc_points(center: Pos2, radius: f32, from_deg: f32, to_deg: f32) -> impl Iterator<Item = Pos2> {
     let steps = 12;
-    let pts: Vec<Pos2> = (0..=steps)
-        .map(|k| {
-            let a = (from_deg + (to_deg - from_deg) * k as f32 / steps as f32).to_radians();
-            center + vec2(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    p.add(Shape::line(pts, stroke));
+    (0..=steps).map(move |k| {
+        let a = (from_deg + (to_deg - from_deg) * k as f32 / steps as f32).to_radians();
+        center + vec2(a.cos(), a.sin()) * radius
+    })
+}
+
+fn arc(p: &Painter, center: Pos2, radius: f32, from_deg: f32, to_deg: f32, stroke: Stroke) {
+    p.add(Shape::line(
+        arc_points(center, radius, from_deg, to_deg).collect(),
+        stroke,
+    ));
 }
 
 pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
@@ -217,18 +242,13 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             );
         }
         Icon::Moon => {
-            // hilal: yay ile çizilir (zemin renginden bağımsız)
+            // hilal: dış daire ile onu kesen ikinci dairenin yayları uç uca (zemin renginden bağımsız)
+            let rad = w * 0.46;
             let c0 = r.center();
-            let rad = w * 0.42;
-            arc(p, c0, rad, 60.0, 330.0, stroke);
-            arc(
-                p,
-                c0 + vec2(rad * 0.45, -rad * 0.3),
-                rad * 0.72,
-                115.0,
-                285.0,
-                stroke,
-            );
+            let cut = c0 + vec2(rad * 0.55, -rad * 0.45);
+            let mut pts: Vec<Pos2> = arc_points(c0, rad, 14.8, 266.6).collect();
+            pts.extend(arc_points(cut, rad * 0.82, 222.0, 59.4));
+            p.add(Shape::closed_line(pts, stroke));
         }
         Icon::Mini => {
             p.rect_stroke(r, 2.0, stroke);
@@ -467,6 +487,265 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                 ],
                 stroke,
             ));
+        }
+        Icon::Check => {
+            p.add(Shape::line(
+                vec![
+                    pos2(r.left() + w * 0.06, r.top() + h * 0.54),
+                    pos2(r.left() + w * 0.38, r.bottom() - h * 0.16),
+                    pos2(r.right() - w * 0.04, r.top() + h * 0.18),
+                ],
+                Stroke::new(stroke.width * 1.2, c),
+            ));
+        }
+        Icon::Sliders => {
+            for (k, knob) in [0.32f32, 0.68, 0.42].iter().enumerate() {
+                let x = r.left() + w * (0.14 + 0.36 * k as f32);
+                let y = r.top() + h * knob;
+                p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], stroke);
+                p.circle_filled(pos2(x, y), w * 0.15, c);
+            }
+        }
+        Icon::Lyrics => {
+            // iki tırnak: dolu nokta + kuyruk
+            for k in 0..2 {
+                let x = r.left() + w * (0.24 + 0.5 * k as f32);
+                let y = r.top() + h * 0.56;
+                p.circle_filled(pos2(x, y), w * 0.17, c);
+                p.add(Shape::line(
+                    vec![
+                        pos2(x - w * 0.13, y),
+                        pos2(x - w * 0.12, r.top() + h * 0.36),
+                        pos2(x + w * 0.1, r.top() + h * 0.16),
+                    ],
+                    stroke,
+                ));
+            }
+        }
+        Icon::HeartLine => {
+            let mut pts = Vec::with_capacity(40);
+            for k in 0..=36 {
+                // klasik kalp eğrisi, birim kareye oturtulmuş
+                let t = k as f32 / 36.0 * std::f32::consts::TAU;
+                let x = 16.0 * t.sin().powi(3);
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                pts.push(pos2(
+                    r.center().x + x / 34.0 * w,
+                    r.center().y - (y + 2.5) / 31.0 * h,
+                ));
+            }
+            p.add(Shape::line(pts, stroke));
+        }
+        Icon::Download | Icon::Import => {
+            let x = r.center().x;
+            let (top, tip) = if icon == Icon::Download {
+                (r.top(), r.top() + h * 0.66)
+            } else {
+                (r.top() + h * 0.66, r.top())
+            };
+            let d = if icon == Icon::Download { -1.0 } else { 1.0 };
+            p.line_segment([pos2(x, top), pos2(x, tip)], stroke);
+            p.add(Shape::line(
+                vec![
+                    pos2(x - w * 0.24, tip + d * h * 0.24),
+                    pos2(x, tip),
+                    pos2(x + w * 0.24, tip + d * h * 0.24),
+                ],
+                stroke,
+            ));
+            p.add(Shape::line(
+                vec![
+                    pos2(r.left() + w * 0.04, r.top() + h * 0.7),
+                    pos2(r.left() + w * 0.04, r.bottom()),
+                    pos2(r.right() - w * 0.04, r.bottom()),
+                    pos2(r.right() - w * 0.04, r.top() + h * 0.7),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Refresh => {
+            let c0 = r.center();
+            arc(p, c0, w * 0.4, -30.0, 270.0, stroke);
+            let tip = c0 + vec2(0.0, -h * 0.4);
+            tri(
+                p,
+                [
+                    tip + vec2(-w * 0.02, -h * 0.2),
+                    tip + vec2(w * 0.26, 0.0),
+                    tip + vec2(-w * 0.02, h * 0.2),
+                ],
+                c,
+            );
+        }
+        Icon::Radio => {
+            let c0 = r.center();
+            p.circle_filled(c0, w * 0.11, c);
+            for rad in [0.28f32, 0.48] {
+                arc(p, c0, w * rad, -48.0, 48.0, stroke);
+                arc(p, c0, w * rad, 132.0, 228.0, stroke);
+            }
+        }
+        Icon::Sparkle => {
+            let star = |c0: Pos2, s: f32| {
+                let k = 0.24;
+                for q in 0..4 {
+                    let a = (q as f32 * 90.0).to_radians();
+                    let dir = vec2(a.cos(), a.sin());
+                    let side = vec2(-dir.y, dir.x);
+                    tri(p, [c0 - side * s * k, c0 + dir * s, c0 + side * s * k], c);
+                }
+                p.circle_filled(c0, s * k, c);
+            };
+            star(pos2(r.left() + w * 0.4, r.top() + h * 0.56), w * 0.4);
+            star(pos2(r.left() + w * 0.82, r.top() + h * 0.2), w * 0.19);
+        }
+        Icon::People => {
+            for (x, s) in [(0.36f32, 1.0f32), (0.76, 0.8)] {
+                let cx = r.left() + w * x;
+                p.circle_stroke(pos2(cx, r.top() + h * 0.3), w * 0.16 * s, stroke);
+                arc(
+                    p,
+                    pos2(cx, r.bottom() + h * 0.02),
+                    w * 0.34 * s,
+                    200.0,
+                    if s < 1.0 { 345.0 } else { 340.0 },
+                    stroke,
+                );
+            }
+        }
+        Icon::Trash => {
+            p.line_segment(
+                [
+                    pos2(r.left() + w * 0.06, r.top() + h * 0.2),
+                    pos2(r.right() - w * 0.06, r.top() + h * 0.2),
+                ],
+                stroke,
+            );
+            p.line_segment(
+                [
+                    pos2(r.center().x - w * 0.14, r.top() + h * 0.04),
+                    pos2(r.center().x + w * 0.14, r.top() + h * 0.04),
+                ],
+                stroke,
+            );
+            p.add(Shape::line(
+                vec![
+                    pos2(r.left() + w * 0.18, r.top() + h * 0.24),
+                    pos2(r.left() + w * 0.24, r.bottom()),
+                    pos2(r.right() - w * 0.24, r.bottom()),
+                    pos2(r.right() - w * 0.18, r.top() + h * 0.24),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Pencil => {
+            let (a, b) = (
+                pos2(r.left() + w * 0.12, r.bottom() - h * 0.12),
+                pos2(r.right() - w * 0.1, r.top() + h * 0.1),
+            );
+            p.line_segment(
+                [a + vec2(w * 0.12, -h * 0.12), b],
+                Stroke::new(stroke.width * 2.2, c),
+            );
+            tri(
+                p,
+                [a, a + vec2(w * 0.06, -h * 0.22), a + vec2(w * 0.22, -h * 0.06)],
+                c,
+            );
+        }
+        Icon::Fullscreen => {
+            let a = w * 0.3;
+            for (corner, dx, dy) in [
+                (r.left_top(), 1.0, 1.0),
+                (r.right_top(), -1.0, 1.0),
+                (r.left_bottom(), 1.0, -1.0),
+                (r.right_bottom(), -1.0, -1.0),
+            ] {
+                p.add(Shape::line(
+                    vec![corner + vec2(a * dx, 0.0), corner, corner + vec2(0.0, a * dy)],
+                    stroke,
+                ));
+            }
+        }
+        Icon::Drag => {
+            for i in 0..3 {
+                for j in 0..2 {
+                    p.circle_filled(
+                        pos2(
+                            r.left() + w * (0.32 + 0.36 * j as f32),
+                            r.top() + h * (0.18 + 0.32 * i as f32),
+                        ),
+                        w * 0.08,
+                        c,
+                    );
+                }
+            }
+        }
+        Icon::Keyboard => {
+            let body = r.shrink2(vec2(0.0, h * 0.18));
+            p.rect_stroke(body, 2.0, stroke);
+            for i in 0..3 {
+                p.circle_filled(
+                    pos2(r.left() + w * (0.26 + 0.24 * i as f32), cy - h * 0.08),
+                    w * 0.05,
+                    c,
+                );
+            }
+            p.line_segment(
+                [
+                    pos2(r.left() + w * 0.3, cy + h * 0.14),
+                    pos2(r.right() - w * 0.3, cy + h * 0.14),
+                ],
+                stroke,
+            );
+        }
+        Icon::Palette => {
+            let c0 = r.center();
+            p.circle_stroke(c0, w * 0.45, stroke);
+            for k in 0..4 {
+                let a = (200.0 + k as f32 * 50.0f32).to_radians();
+                p.circle_filled(c0 + vec2(a.cos(), a.sin()) * w * 0.24, w * 0.07, c);
+            }
+        }
+        Icon::Speaker => {
+            p.rect_stroke(r.shrink2(vec2(w * 0.16, 0.0)), 2.0, stroke);
+            p.circle_stroke(pos2(r.center().x, r.top() + h * 0.64), w * 0.17, stroke);
+            p.circle_filled(pos2(r.center().x, r.top() + h * 0.24), w * 0.08, c);
+        }
+        Icon::Link => {
+            let d = vec2(w * 0.2, -h * 0.2);
+            for s in [-1.0f32, 1.0] {
+                let c0 = r.center() + d * s * 0.8;
+                let from = if s < 0.0 { 20.0 } else { 200.0 };
+                arc(p, c0, w * 0.24, from, from + 230.0, stroke);
+            }
+            p.line_segment([r.center() - d * 0.7, r.center() + d * 0.7], stroke);
+        }
+        Icon::Bolt => {
+            tri(
+                p,
+                [
+                    pos2(r.left() + w * 0.62, r.top()),
+                    pos2(r.left() + w * 0.62, r.top() + h * 0.56),
+                    pos2(r.left() + w * 0.16, r.top() + h * 0.56),
+                ],
+                c,
+            );
+            tri(
+                p,
+                [
+                    pos2(r.left() + w * 0.38, r.top() + h * 0.44),
+                    pos2(r.left() + w * 0.84, r.top() + h * 0.44),
+                    pos2(r.left() + w * 0.38, r.bottom()),
+                ],
+                c,
+            );
+        }
+        Icon::Info => {
+            let c0 = r.center();
+            p.circle_stroke(c0, w * 0.45, stroke);
+            p.circle_filled(c0 - vec2(0.0, h * 0.2), w * 0.06, c);
+            p.line_segment([c0 - vec2(0.0, h * 0.04), c0 + vec2(0.0, h * 0.24)], stroke);
         }
         Icon::Feed => {
             let c0 = r.left_bottom() + vec2(w * 0.12, -h * 0.12);

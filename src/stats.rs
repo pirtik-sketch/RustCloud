@@ -138,6 +138,11 @@ pub fn summarize(plays: &[Play], since: i64, now: i64, tz: i64, days: usize) -> 
 
 /// Yerel saat dilimi farkı (sn, yaz saati dahil)
 pub fn local_offset() -> i64 {
+    static ONCE: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *ONCE.get_or_init(read_offset)
+}
+
+fn read_offset() -> i64 {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};

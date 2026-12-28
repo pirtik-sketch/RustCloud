@@ -7,11 +7,11 @@
 //! rodio 0.20'nin kendi Decoder'ı fragmented MP4'te init sırasında seek'e çalışıp
 //! `unreachable!` ile panic atıyor (decoder/symphonia.rs:45), o yüzden kullanılmıyor.
 
-use crate::dsp::{Pan8d, Reverb, Stretch};
+use crate::dsp::{soft_limit, Pan8d, Resampler, Reverb, Stretch, VocalCut};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -84,8 +84,7 @@ struct Dec {
 }
 
 impl Dec {
-    fn new(bytes: Vec<u8>) -> Result<Self, String> {
-        let data: Arc<[u8]> = bytes.into();
+    fn new(data: Arc<[u8]>) -> Result<Self, String> {
         let o = open(&data)?;
         let rate = o.rate.unwrap_or(44_100);
         let total = match (o.n_frames, o.time_base) {
@@ -218,15 +217,22 @@ fn copy_out(
 /// Çözücü thread'inin her pakette okuduğu efekt ayarları (kilitsiz)
 pub struct Fx {
     tempo: AtomicU32,
+    /// yarım ton cinsinden ton kaydırma
+    pitch: AtomicU32,
+    vocal: AtomicU32,
     reverb: AtomicU32,
     room: AtomicU32,
     pan8d: AtomicU32,
+    normalize: AtomicBool,
 }
 
 impl Fx {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             tempo: AtomicU32::new(1.0f32.to_bits()),
+            pitch: AtomicU32::new(0),
+            vocal: AtomicU32::new(0),
+            normalize: AtomicBool::new(false),
             reverb: AtomicU32::new(0),
             room: AtomicU32::new(0.6f32.to_bits()),
             pan8d: AtomicU32::new(0),
@@ -238,6 +244,18 @@ impl Fx {
     /// Tonu koruyarak tempo (1 = kapalı)
     pub fn set_tempo(&self, v: f32) {
         self.tempo.store(v.clamp(0.5, 2.0).to_bits(), Relaxed);
+    }
+    /// Tempoyu bozmadan ton, yarım ton (0 = kapalı, ±12)
+    pub fn set_pitch(&self, semitones: f32) {
+        self.pitch.store(semitones.clamp(-12.0, 12.0).to_bits(), Relaxed);
+    }
+    /// Vokal kısma, 0..1 (0 = kapalı)
+    pub fn set_vocal(&self, amount: f32) {
+        self.vocal.store(amount.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+    /// Parça kazançları uygulansın mı (ses seviyesi eşitleme)
+    pub fn set_normalize(&self, on: bool) {
+        self.normalize.store(on, Relaxed);
     }
     /// Yankı miktarı ve oda boyutu, 0..1 (miktar 0 = kapalı)
     pub fn set_reverb(&self, mix: f32, room: f32) {
@@ -269,6 +287,8 @@ struct Ctl {
     seek: Mutex<Option<(u64, Duration)>>,
     /// her sarmada artar; çıkış bu nesilden eski verileri atar
     epoch: AtomicU64,
+    /// bu parçanın seviye eşitleme kazancı (f32 bitleri)
+    gain: AtomicU32,
 }
 
 pub struct SymSource {
@@ -307,6 +327,10 @@ impl PosHandle {
             .store((pos.as_secs_f64() * self.rate as f64) as u64 * ch, Relaxed);
     }
 
+    pub fn set_gain(&self, g: f32) {
+        self.ctl.gain.store(g.to_bits(), Relaxed);
+    }
+
     pub fn get(&self) -> Duration {
         let frames = self.counter.load(Relaxed) / self.channels.max(1) as u64;
         Duration::from_secs_f64(frames as f64 / self.rate.max(1) as f64)
@@ -315,22 +339,24 @@ impl PosHandle {
 
 impl SymSource {
     /// Ses çalmak için: tampon boşalırsa (çok nadir) kısa sessizlik verir, ses kartını bekletmez
-    pub fn new(bytes: Vec<u8>, fx: Arc<Fx>) -> Result<Self, String> {
-        Self::build(bytes, fx, false)
+    /// `gain`: seviye eşitleme kazancı (1 = dokunma)
+    pub fn new(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32) -> Result<Self, String> {
+        Self::build(data, fx, gain, false)
     }
 
     /// Test/probe için: veri gelene kadar bekler
     pub fn new_blocking(bytes: Vec<u8>, fx: Arc<Fx>) -> Result<Self, String> {
-        Self::build(bytes, fx, true)
+        Self::build(bytes.into(), fx, 1.0, true)
     }
 
-    fn build(bytes: Vec<u8>, fx: Arc<Fx>, blocking: bool) -> Result<Self, String> {
-        let dec = Dec::new(bytes)?;
+    fn build(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32, blocking: bool) -> Result<Self, String> {
+        let dec = Dec::new(data)?;
         let (channels, rate, total) = (dec.channels, dec.rate, dec.total);
         let (tx, rx) = sync_channel::<Chunk>(AHEAD_CHUNKS);
         let ctl = Arc::new(Ctl {
             seek: Mutex::new(None),
             epoch: AtomicU64::new(0),
+            gain: AtomicU32::new(gain.to_bits()),
         });
         let c2 = ctl.clone();
         std::thread::Builder::new()
@@ -408,6 +434,11 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
     boost_thread();
     let ch = dec.channels.max(1) as usize;
     let mut stretch = Stretch::new(dec.channels, dec.rate);
+    let mut resample = Resampler::new(dec.channels, dec.rate);
+    let mut vocal = VocalCut::new(dec.channels, dec.rate);
+    let mut stretched: Vec<f32> = Vec::new();
+    // seviye kazancı: ilk pakette hedeften başlar, sonradan değişirse yumuşakça kayar
+    let mut level: Option<f32> = None;
     let mut reverb = Reverb::new(dec.channels, dec.rate);
     let mut pan = Pan8d::new(dec.channels, dec.rate);
     let mut epoch = 0u64;
@@ -419,6 +450,7 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
         if let Some((ep, to)) = ctl.seek.lock().unwrap().take() {
             epoch = ep;
             stretch.reset();
+            resample.reset();
             stretching = false;
             if dec.seek_to(to).is_err() {
                 return;
@@ -434,19 +466,37 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
         let raw = &dec.buf[dec.pos..];
         let in_frames = (raw.len() / ch) as u64;
         let tempo = Fx::get(&fx.tempo);
+        let pitch = Fx::get(&fx.pitch);
         let mut data = Vec::with_capacity(raw.len());
-        let ratio = if (tempo - 1.0).abs() > 0.005 {
+        let ratio = if (tempo - 1.0).abs() > 0.005 || pitch.abs() > 0.01 {
             if !stretching {
                 stretch.reset();
+                resample.reset();
                 stretching = true;
             }
-            stretch.process(raw, tempo, &mut data);
+            if pitch.abs() > 0.01 {
+                // tonu r kat kaydır: önce r kat uzat, sonra r kat hızlı oku → süre aynı kalır
+                let r = 2f64.powf(pitch as f64 / 12.0);
+                stretched.clear();
+                stretch.process(raw, (tempo as f64 / r) as f32, &mut stretched);
+                resample.process(&stretched, r, &mut data);
+            } else {
+                stretch.process(raw, tempo, &mut data);
+            }
             tempo
         } else {
             stretching = false;
             data.extend_from_slice(raw);
             1.0
         };
+        let want = if fx.normalize.load(Relaxed) {
+            f32::from_bits(ctl.gain.load(Relaxed))
+        } else {
+            1.0
+        };
+        let from = level.unwrap_or(want);
+        level = Some(ramp_gain(&mut data, ch, from, want));
+        vocal.process(&mut data, Fx::get(&fx.vocal));
         reverb.process(&mut data, Fx::get(&fx.reverb), Fx::get(&fx.room));
         pan.process(&mut data, Fx::get(&fx.pan8d));
         let chunk = Chunk {
@@ -460,6 +510,72 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             return; // kaynak bırakıldı (parça değişti/durdu)
         }
     }
+}
+
+/// Kazancı `from`dan `to`ya en fazla %6'lık adımlarla kaydırarak uygular; yükseltince taşan tepeleri yumuşatır.
+/// Parti sonunda ulaşılan kazancı döndürür.
+fn ramp_gain(data: &mut [f32], ch: usize, from: f32, to: f32) -> f32 {
+    if from == 1.0 && to == 1.0 {
+        return 1.0;
+    }
+    let frames = (data.len() / ch.max(1)).max(1);
+    let end = to.clamp(from * 0.94, from * 1.06 + 1e-4);
+    let end = if (end - to).abs() < 0.002 { to } else { end };
+    for (i, frame) in data.chunks_exact_mut(ch.max(1)).enumerate() {
+        let g = from + (end - from) * (i as f32 / frames as f32);
+        for x in frame {
+            *x = soft_limit(*x * g);
+        }
+    }
+    end
+}
+
+/// Ses seviyesini ölçer → (LUFS, tepe). Uzun parçalarda eşit aralıklı 1,2 sn'lik ~60 pencere çözülür,
+/// arası çözülmeden atlanır; böylece saatlik mix de bir saniyenin altında biter.
+pub fn measure(data: &Arc<[u8]>, dur: Duration) -> Option<(f32, f32)> {
+    const WINDOW: f64 = 1.2;
+    let mut o = open(data).ok()?;
+    let every = (dur.as_secs_f64() / 60.0).max(WINDOW);
+    let mut meter: Option<crate::loudness::Meter> = None;
+    let (mut scratch, mut buf) = (None, Vec::new());
+    let mut skipped = false;
+    while let Ok(packet) = o.format.next_packet() {
+        if packet.track_id() != o.track_id {
+            continue;
+        }
+        let t = match o.time_base {
+            Some(tb) => {
+                let t = tb.calc_time(packet.ts());
+                t.seconds as f64 + t.frac
+            }
+            None => packet.ts() as f64 / o.rate.unwrap_or(44_100).max(1) as f64,
+        };
+        if every > WINDOW && t % every >= WINDOW {
+            skipped = true;
+            continue;
+        }
+        let Ok(decoded) = o.decoder.decode(&packet) else {
+            continue;
+        };
+        let (ch, rate) = copy_out(&mut scratch, &mut buf, decoded);
+        let m = meter.get_or_insert_with(|| crate::loudness::Meter::new(ch, rate));
+        if std::mem::take(&mut skipped) {
+            m.gap();
+            continue; // atlamadan sonraki ilk paket önceki paketin kalıntısını taşır
+        }
+        m.push(&buf);
+    }
+    meter?.finish()
+}
+
+/// Parçanın eşitleme kazancı: önbellekten ya da ölçerek
+pub fn track_gain(id: u64, data: &Arc<[u8]>, dur: Duration) -> f32 {
+    let level = crate::loudness::cached(id).or_else(|| {
+        let m = measure(data, dur)?;
+        crate::loudness::remember(id, m.0, m.1);
+        Some(m)
+    });
+    level.map_or(1.0, |(l, p)| crate::loudness::gain_for(l, p))
 }
 
 impl Iterator for SymSource {

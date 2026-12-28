@@ -1,55 +1,59 @@
-//! Rust, app/playerbar.rs, soundcloud.com tarzı alt çubuk — solda kontroller, ortada süre + ilerleme,
-//! sağda ses, çalan parça (kapak, sanatçı, başlık, kalp, takip, sıra) ve araçlar
+//! Rust, app/playerbar.rs, soundcloud.com tarzı alt çubuk — solda kontroller, ortada süre + dalga formlu zaman çizgisi,
+//! sağda çalan parça (kapak, başlık, kalp, "+") ve araçlar; en sağ altta ekolayzer düğmesi
 
+use super::eqpanel::SoundTab;
 use super::header::CONTENT_MAX;
+use super::now::NowTab;
 use super::widgets::{self, one_line};
-use super::{App, Repeat, Sleep, View};
+use super::{App, Repeat, Sleep};
 use crate::icons::{self, Icon};
+use crate::local::Artist;
 use crate::settings::BarViz;
 use crate::theme;
 use crate::util::fmt_time;
-use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Layout, Rect, RichText, Sense};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Frame, Layout, Rect, RichText, Sense, Stroke};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-pub(super) const BAR_H: f32 = 52.0;
+/// Çubuğun yüksekliği (klasik görünümde SoundCloud'unki gibi ince)
+pub(super) fn bar_h() -> f32 {
+    theme::r(52.0, 76.0)
+}
 
 impl App {
     pub(super) fn player_bar(&mut self, ctx: &egui::Context) {
         let p = theme::p();
         egui::TopBottomPanel::bottom("player_bar")
-            .exact_height(BAR_H)
+            .exact_height(bar_h())
             .show_separator_line(false)
             .frame(Frame::none().fill(p.bar))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
-                ui.painter().line_segment(
-                    [full.left_top(), full.right_top()],
-                    egui::Stroke::new(1.0_f32, p.outline),
-                );
-                let w = full.width().min(CONTENT_MAX);
-                let r = Rect::from_center_size(full.center(), vec2(w - 32.0, full.height()));
-                let controls = Rect::from_min_size(r.min, vec2(176.0, r.height()));
-                let info_w = (r.width() * 0.30).clamp(240.0, 380.0);
-                let tools_w = 190.0
-                    + if self.settings.bar_viz != BarViz::Off && self.current().is_some() {
-                        70.0
-                    } else {
-                        0.0
-                    };
+                ui.painter()
+                    .hline(full.x_range(), full.top() + 0.5, Stroke::new(1.0_f32, p.outline));
+                let max_w = if p.classic { CONTENT_MAX } else { 1720.0 };
+                let w = full.width().min(max_w);
+                let r = Rect::from_center_size(full.center(), vec2(w - 36.0, full.height()));
+                let wide = r.width() > 1180.0;
+                let controls = Rect::from_min_size(r.min, vec2(theme::r(176.0, 204.0), r.height()));
+                let viz = self.settings.bar_viz != BarViz::Off && self.current().is_some();
+                let tools_w = if wide { 262.0 } else { 178.0 }
+                    + if viz { 70.0 } else { 0.0 }
+                    + if self.sleep != Sleep::Off { 32.0 } else { 0.0 };
+                let info_w = (r.width() * 0.25).clamp(218.0, 380.0);
                 let tools = Rect::from_min_max(pos2(r.right() - tools_w, r.top()), r.max);
                 let info = Rect::from_min_max(
                     pos2(tools.left() - info_w, r.top()),
-                    pos2(tools.left() - 8.0, r.bottom()),
+                    pos2(tools.left() - 6.0, r.bottom()),
                 );
                 let progress = Rect::from_min_max(
                     pos2(controls.right() + 8.0, r.top()),
-                    pos2(info.left() - 20.0, r.bottom()),
+                    pos2(info.left() - 16.0, r.bottom()),
                 );
                 self.bar_controls(ui, controls);
-                self.bar_progress(ui, progress);
-                self.bar_info(ui, info);
-                self.bar_tools(ui, tools);
+                self.timeline(ui, progress, "progress", theme::r(16.0, 38.0));
+                self.bar_info(ui, info, wide);
+                self.bar_tools(ui, tools, wide);
             });
     }
 
@@ -62,8 +66,12 @@ impl App {
         );
         child.spacing_mut().item_spacing.x = 4.0;
         let ui = &mut child;
-        if icons::button(ui, Icon::Prev, 30.0, false)
-            .on_hover_text(t!("Önceki", "Previous"))
+        // klasik görünümde SoundCloud sırası: önceki, oynat, sonraki, karıştır, tekrar
+        if !p.classic {
+            self.shuffle_button(ui, 30.0);
+        }
+        if icons::button(ui, Icon::Prev, 32.0, false)
+            .on_hover_text(t!("Önceki (Ctrl+←)", "Previous (Ctrl+←)"))
             .clicked()
         {
             self.prev();
@@ -73,32 +81,84 @@ impl App {
         } else {
             Icon::Play
         };
-        if icons::button_colored(ui, play_icon, 34.0, p.text, p.accent)
+        let play = if p.classic {
+            icons::button_colored(ui, play_icon, 34.0, p.text, p.accent)
+        } else {
+            icons::round_button(ui, play_icon, 44.0, p.accent, p.on_accent)
+        };
+        if play
             .on_hover_text(t!("Oynat/duraklat (Boşluk)", "Play/pause (Space)"))
             .clicked()
         {
             self.toggle();
         }
-        if icons::button(ui, Icon::Next, 30.0, false)
-            .on_hover_text(t!("Sonraki", "Next"))
+        if icons::button(ui, Icon::Next, 32.0, false)
+            .on_hover_text(t!("Sonraki (Ctrl+→)", "Next (Ctrl+→)"))
             .clicked()
         {
             self.next(false);
         }
-        if icons::button(ui, Icon::Shuffle, 30.0, self.shuffle)
-            .on_hover_text(t!("Karıştır", "Shuffle"))
-            .clicked()
-        {
-            self.shuffle = !self.shuffle;
-            self.save_settings();
+        if p.classic {
+            self.shuffle_button(ui, 30.0);
         }
-        let rep_icon = if self.repeat == Repeat::One {
+        self.repeat_button(ui, 30.0);
+    }
+
+    pub(super) fn shuffle_button(&mut self, ui: &mut egui::Ui, size: f32) {
+        let smart = self.shuffle && self.settings.smart_shuffle;
+        let r = icons::button(ui, Icon::Shuffle, size, self.shuffle).on_hover_text(if smart {
+            t!(
+                "Akıllı karıştırma: araya benzer parçalar girer (sağ tık: seçenekler)",
+                "Smart shuffle: similar tracks are mixed in (right-click: options)"
+            )
+        } else {
+            t!(
+                "Karıştır (Ctrl+S) · sağ tık: akıllı karıştırma",
+                "Shuffle (Ctrl+S) · right-click: smart shuffle"
+            )
+        });
+        if smart {
+            icons::paint(
+                ui.painter(),
+                Icon::Sparkle,
+                Rect::from_center_size(r.rect.right_top() + vec2(-6.0, 7.0), vec2(9.0, 9.0)),
+                theme::p().accent,
+            );
+        }
+        if r.clicked() {
+            let on = !self.shuffle;
+            self.set_shuffle(on);
+        }
+        r.context_menu(|ui| {
+            let mut on = self.settings.smart_shuffle;
+            if ui
+                .checkbox(
+                    &mut on,
+                    t!(
+                        "Akıllı karıştırma (benzer parçalar ekle)",
+                        "Smart shuffle (mix in similar tracks)"
+                    ),
+                )
+                .changed()
+            {
+                self.set_smart_shuffle(on);
+                ui.close_menu();
+            }
+        });
+    }
+
+    pub(super) fn repeat_button(&mut self, ui: &mut egui::Ui, size: f32) {
+        let icon = if self.repeat == Repeat::One {
             Icon::RepeatOne
         } else {
             Icon::Repeat
         };
-        if icons::button(ui, rep_icon, 30.0, self.repeat != Repeat::Off)
-            .on_hover_text(t!("Tekrar", "Repeat"))
+        if icons::button(ui, icon, size, self.repeat != Repeat::Off)
+            .on_hover_text(match self.repeat {
+                Repeat::Off => t!("Tekrar kapalı (Ctrl+R)", "Repeat off (Ctrl+R)"),
+                Repeat::All => t!("Sırayı tekrarla", "Repeat the queue"),
+                Repeat::One => t!("Bu parçayı tekrarla", "Repeat this track"),
+            })
             .clicked()
         {
             self.repeat = self.repeat.cycle();
@@ -106,43 +166,23 @@ impl App {
         }
     }
 
-    fn bar_progress(&mut self, ui: &mut egui::Ui, r: Rect) {
+    /// Süre + zaman çizgisi: tıkla/sürükle sar, tekerlek ±5 sn, sağ tık A-B tekrar.
+    /// Klasik görünümde ince çizgi, diğerlerinde parçanın dalga formu.
+    pub(super) fn timeline(&mut self, ui: &mut egui::Ui, r: Rect, key: &str, h: f32) {
         let p = theme::p();
         let cy = r.center().y;
         let dur = self.current().map(|t| t.duration_ms()).unwrap_or(0);
         let pos = self.pos_ms();
-        ui.painter().text(
-            pos2(r.left() + 40.0, cy),
-            Align2::RIGHT_CENTER,
-            fmt_time(pos),
-            theme::regular(12.0),
-            p.accent,
+        let bar = Rect::from_min_max(
+            pos2(r.left() + 52.0, cy - h / 2.0),
+            pos2(r.right() - 52.0, cy + h / 2.0),
         );
-        ui.painter().text(
-            pos2(r.right() - 40.0, cy),
-            Align2::LEFT_CENTER,
-            fmt_time(dur),
-            theme::regular(12.0),
-            p.text,
-        );
-        let bar = Rect::from_min_max(pos2(r.left() + 52.0, cy - 8.0), pos2(r.right() - 52.0, cy + 8.0));
         if bar.width() < 20.0 {
             return;
         }
         let resp = ui
-            .interact(bar, ui.id().with("progress"), Sense::click_and_drag())
+            .interact(bar, ui.id().with(key), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let line = |a: f32, b: f32| {
-            Rect::from_min_max(
-                pos2(bar.left() + a * bar.width(), cy - 1.0),
-                pos2(bar.left() + b * bar.width(), cy + 1.0),
-            )
-        };
-        ui.painter().rect_filled(line(0.0, 1.0), 0.0, p.outline);
-        if self.loading {
-            let lf = self.load_progress.load(Relaxed) as f32 / 1000.0;
-            ui.painter().rect_filled(line(0.0, lf), 0.0, p.faint);
-        }
         let mut f = if dur > 0 {
             (pos as f32 / dur as f32).clamp(0.0, 1.0)
         } else {
@@ -152,41 +192,211 @@ impl App {
             .interact_pointer_pos()
             .or(resp.hover_pos())
             .map(|pp| ((pp.x - bar.left()) / bar.width()).clamp(0.0, 1.0));
-        if let Some(pf) = pointer {
-            if resp.dragged() {
+        let live = self.current().is_some();
+        if let (Some(pf), true) = (pointer, live) {
+            if resp.dragged_by(egui::PointerButton::Primary) {
                 f = pf;
             }
-            if resp.drag_stopped() || resp.clicked() {
+            if resp.drag_stopped_by(egui::PointerButton::Primary) || resp.clicked() {
                 self.seek_frac(pf);
                 f = pf;
             }
-            if resp.hovered() && dur > 0 {
-                let hx = bar.left() + pf * bar.width();
-                let g = ui.painter().layout_no_wrap(
-                    fmt_time((pf * dur as f32) as u64),
-                    theme::regular(11.0),
-                    p.text,
-                );
-                let tr = Rect::from_center_size(pos2(hx, bar.top() - 10.0), g.size() + vec2(8.0, 4.0));
-                ui.painter().rect_filled(tr, 2.0, p.surface_hi);
-                ui.painter().galley(tr.center() - g.size() / 2.0, g, p.text);
+        }
+        if resp.hovered() && dur > 0 {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if wheel != 0.0 {
+                self.seek_rel(5000 * wheel.signum() as i64);
             }
         }
-        ui.painter().rect_filled(line(0.0, f), 0.0, p.accent);
-        if resp.hovered() || resp.dragged() || self.current().is_some() {
-            ui.painter().circle_filled(
-                pos2(bar.left() + f * bar.width(), cy),
-                if resp.hovered() || resp.dragged() {
-                    5.0
-                } else {
-                    3.5
-                },
-                p.accent,
+        // süreler (sürüklerken bırakılacak yer)
+        let shown = if resp.dragged() {
+            (f * dur as f32) as u64
+        } else {
+            pos
+        };
+        ui.painter().text(
+            pos2(r.left() + 40.0, cy),
+            Align2::RIGHT_CENTER,
+            fmt_time(shown),
+            theme::regular(12.0),
+            p.accent,
+        );
+        ui.painter().text(
+            pos2(r.right() - 40.0, cy),
+            Align2::LEFT_CENTER,
+            fmt_time(dur),
+            theme::regular(12.0),
+            p.secondary,
+        );
+        let at = |v: f32| bar.left() + v * bar.width();
+        let hover = pointer.filter(|_| resp.hovered() && !resp.dragged());
+        let load = self
+            .loading
+            .then(|| self.load_progress.load(Relaxed) as f32 / 1000.0);
+        let wave = self
+            .wave
+            .as_ref()
+            .filter(|(id, _)| Some(*id) == self.current_id())
+            .map(|(_, w)| w.clone());
+        match wave {
+            Some(w) if !p.classic => draw_wave(ui.painter(), bar, &w, f, hover, load),
+            _ => {
+                let t = theme::r(1.0, 2.0);
+                let line = |a: f32, b: f32| Rect::from_min_max(pos2(at(a), cy - t), pos2(at(b), cy + t));
+                ui.painter().rect_filled(line(0.0, 1.0), t, p.outline);
+                if let Some(l) = load {
+                    ui.painter().rect_filled(line(0.0, l), t, p.faint);
+                }
+                ui.painter().rect_filled(line(0.0, f), t, p.accent);
+                if live {
+                    let big = resp.hovered() || resp.dragged();
+                    ui.painter()
+                        .circle_filled(pos2(at(f), cy), if big { 5.0 } else { 3.5 }, p.accent);
+                }
+            }
+        }
+        // A-B işaretleri
+        let ab = self.pstat.ab.filter(|_| self.pstat.gen == self.gen);
+        let marks = match (ab, self.loop_a) {
+            (Some((a, b)), _) => vec![(a.as_millis() as u64, "A"), (b.as_millis() as u64, "B")],
+            (None, Some(a)) => vec![(a, "A")],
+            _ => Vec::new(),
+        };
+        if let (Some((a, b)), true) = (ab, dur > 0) {
+            let x = |d: Duration| at((d.as_millis() as f32 / dur as f32).clamp(0.0, 1.0));
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(x(a), bar.top()), pos2(x(b), bar.bottom())),
+                2.0,
+                theme::fade(p.accent, 0.2),
+            );
+        }
+        for (ms, name) in marks {
+            let x = at((ms as f32 / dur.max(1) as f32).clamp(0.0, 1.0));
+            ui.painter().vline(
+                x,
+                (bar.top() - 3.0)..=(bar.bottom() + 3.0),
+                Stroke::new(1.5_f32, p.text),
+            );
+            ui.painter().text(
+                pos2(x + 3.0, bar.top() - 4.0),
+                Align2::LEFT_CENTER,
+                name,
+                theme::bold(10.0),
+                p.text,
+            );
+        }
+        if let Some(pf) = hover.filter(|_| dur > 0) {
+            let g =
+                ui.painter()
+                    .layout_no_wrap(fmt_time((pf * dur as f32) as u64), theme::regular(11.0), p.text);
+            let tr = Rect::from_center_size(pos2(at(pf), bar.top() - 9.0), g.size() + vec2(10.0, 4.0));
+            ui.painter().rect_filled(tr, theme::r(2.0, 7.0), p.popup);
+            ui.painter().galley(tr.center() - g.size() / 2.0, g, p.text);
+        }
+        if live {
+            let key = egui::Id::new("loop_at");
+            if resp.secondary_clicked() {
+                let ms = pointer.map_or(pos, |f| (f * dur as f32) as u64);
+                ui.data_mut(|d| d.insert_temp(key, ms));
+            }
+            let ms = ui.data(|d| d.get_temp(key)).unwrap_or(pos);
+            resp.context_menu(|ui| self.loop_menu(ui, ms));
+        }
+    }
+
+    /// Zaman çizgisinin sağ tık menüsü; `ms` sağ tıklanan an
+    fn loop_menu(&mut self, ui: &mut egui::Ui, ms: u64) {
+        ui.set_min_width(230.0);
+        ui.label(
+            RichText::new(t!("A-B tekrar", "A-B repeat"))
+                .size(12.0)
+                .color(theme::p().secondary),
+        );
+        let mut done = false;
+        if ui
+            .button(tf!("A noktası: {}", "Point A: {}", fmt_time(ms)))
+            .clicked()
+        {
+            self.player.set_loop(None);
+            self.loop_a = Some(ms);
+            done = true;
+        }
+        if let Some(a) = self.loop_a {
+            if ui
+                .button(tf!("B noktası: {}", "Point B: {}", fmt_time(ms)))
+                .clicked()
+            {
+                self.set_loop_b(a, ms);
+                done = true;
+            }
+        }
+        if (self.loop_a.is_some() || self.pstat.ab.is_some())
+            && ui.button(t!("Tekrarı kaldır", "Clear repeat")).clicked()
+        {
+            self.clear_loop();
+            done = true;
+        }
+        if done {
+            ui.close_menu();
+        }
+    }
+
+    fn set_loop_b(&mut self, a: u64, b: u64) {
+        let (a, b) = (a.min(b), a.max(b));
+        self.loop_a = None;
+        if b - a < 500 {
+            self.notify(
+                t!(
+                    "A ve B arası en az yarım saniye olmalı",
+                    "A and B must be at least half a second apart"
+                ),
+                true,
+            );
+            return;
+        }
+        self.player
+            .set_loop(Some((Duration::from_millis(a), Duration::from_millis(b))));
+        self.notify(
+            tf!(
+                "{} – {} arası tekrarlanıyor (Ctrl+B: bitir)",
+                "Repeating {} – {} (Ctrl+B to stop)",
+                fmt_time(a),
+                fmt_time(b)
+            ),
+            false,
+        );
+    }
+
+    pub(super) fn clear_loop(&mut self) {
+        self.loop_a = None;
+        self.player.set_loop(None);
+    }
+
+    /// Ctrl+B: A → B → kapat
+    pub(super) fn loop_step(&mut self) {
+        if self.current().is_none() {
+            return;
+        }
+        let pos = self.pos_ms();
+        if self.pstat.ab.is_some() {
+            self.clear_loop();
+            self.notify(t!("A-B tekrar kapandı", "A-B repeat off"), false);
+        } else if let Some(a) = self.loop_a {
+            self.set_loop_b(a, pos);
+        } else {
+            self.loop_a = Some(pos);
+            self.notify(
+                tf!(
+                    "A noktası {}; bitişte yine Ctrl+B",
+                    "Point A at {}; press Ctrl+B again at the end",
+                    fmt_time(pos)
+                ),
+                false,
             );
         }
     }
 
-    fn bar_info(&mut self, ui: &mut egui::Ui, r: Rect) {
+    fn bar_info(&mut self, ui: &mut egui::Ui, r: Rect, wide: bool) {
         let p = theme::p();
         let Some(t) = self.current().cloned() else {
             ui.painter().text(
@@ -198,14 +408,52 @@ impl App {
             );
             return;
         };
-        let art = Rect::from_min_size(pos2(r.left(), r.center().y - 15.0), vec2(30.0, 30.0));
-        let tex = t.art_url("t67x67").and_then(|u| self.art_tex(&u));
+        let side = theme::r(30.0, 52.0);
+        let art = Rect::from_min_size(pos2(r.left(), r.center().y - side / 2.0), vec2(side, side));
+        let tex = t
+            .art_url(if p.classic { "t67x67" } else { "t300x300" })
+            .and_then(|u| self.art_tex(&u));
         widgets::art(ui, art, tex, t.id, 0.0, false);
-        let tx = art.right() + 10.0;
-        let icons_w = 78.0;
-        let tw = (r.right() - tx - icons_w).max(40.0);
-        let ag = one_line(ui, t.artist(), theme::regular(11.0), p.secondary, tw);
-        let artist_rect = Rect::from_min_size(pos2(tx, r.center().y - 15.0), ag.size());
+        let aresp = ui
+            .interact(art, ui.id().with("bar_art"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(t!("Şimdi çalan ekranı (Ctrl+P)", "Now playing screen (Ctrl+P)"));
+        if aresp.hovered() {
+            ui.painter()
+                .rect_filled(art, widgets::art_radius(art, 0.0), Color32::from_black_alpha(120));
+            icons::paint(
+                ui.painter(),
+                Icon::Fullscreen,
+                Rect::from_center_size(art.center(), vec2(14.0, 14.0)),
+                Color32::WHITE,
+            );
+        }
+        if aresp.clicked() {
+            self.toggle_now();
+        }
+        aresp.context_menu(|ui| {
+            let mut acts = Vec::new();
+            self.track_menu(ui, &t, None, &mut acts);
+            self.apply_acts(acts);
+        });
+        let n_icons = if wide || p.classic { 3.0 } else { 2.0 };
+        let tx = art.right() + 12.0;
+        let icons_w = n_icons * 28.0 + 4.0;
+        let tw = (r.right() - tx - icons_w - 6.0).max(40.0);
+        // klasikte SoundCloud gibi sanatçı üstte; diğerlerinde başlık üstte ve kalın
+        let (ty, ay) = if p.classic {
+            (r.center().y + 1.0, r.center().y - 15.0)
+        } else {
+            (r.center().y - 18.0, r.center().y + 2.0)
+        };
+        let ag = one_line(
+            ui,
+            t.artist(),
+            theme::regular(theme::r(11.0, 12.5)),
+            p.secondary,
+            tw,
+        );
+        let artist_rect = Rect::from_min_size(pos2(tx, ay), ag.size());
         ui.painter().galley(artist_rect.min, ag, p.secondary);
         if ui
             .interact(artist_rect, ui.id().with("bar_artist"), Sense::click())
@@ -214,8 +462,17 @@ impl App {
         {
             self.open_artist_of(&t);
         }
-        let tg = one_line(ui, t.title(), theme::regular(12.0), p.text, tw);
-        let title_rect = Rect::from_min_size(pos2(tx, r.center().y + 1.0), tg.size());
+        let mut ttx = tx;
+        if t.is_explicit() {
+            ttx += widgets::explicit_badge(ui.painter(), pos2(ttx, ty + 9.0));
+        }
+        let font = if p.classic {
+            theme::regular(12.0)
+        } else {
+            theme::bold(14.0)
+        };
+        let tg = one_line(ui, t.title(), font, p.text, tw - (ttx - tx));
+        let title_rect = Rect::from_min_size(pos2(ttx, ty), tg.size());
         ui.painter().galley(title_rect.min, tg, p.text);
         if ui
             .interact(title_rect, ui.id().with("bar_title"), Sense::click())
@@ -225,62 +482,54 @@ impl App {
         {
             self.open_track(t.clone());
         }
-        // kalp, takip, sıra
-        let mut x = r.right() - icons_w + 4.0;
-        let liked = self.liked.contains(&t.id);
-        let h = widgets::hit_icon(
+        // kalp, "+", takip
+        let slot = |k: f32| {
+            Rect::from_center_size(
+                pos2(r.right() - icons_w + 16.0 + k * 28.0, r.center().y),
+                vec2(26.0, 26.0),
+            )
+        };
+        let liked = self.is_liked(t.id);
+        if widgets::hit_icon(
             ui,
-            Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(24.0, 24.0)),
+            slot(0.0),
             ui.id().with("bar_heart"),
-            Icon::Heart,
+            if liked { Icon::Heart } else { Icon::HeartLine },
             if liked { p.accent } else { p.text },
             p.accent,
         )
-        .on_hover_text(if liked {
-            t!("Beğendin · SoundCloud'da aç", "Liked · open on SoundCloud")
-        } else {
-            t!("SoundCloud'da beğen", "Like on SoundCloud")
-        });
-        if h.clicked() {
-            self.open_on_soundcloud(t.permalink_url.clone(), t!("Beğenmek", "like it"));
+        .on_hover_text(super::pages::like_tip(liked))
+        .clicked()
+        {
+            self.toggle_like(&t);
         }
-        x += 26.0;
-        let follows = t.artist_id().is_some_and(|id| self.following.contains(&id));
-        let f = widgets::hit_icon(
-            ui,
-            Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(24.0, 24.0)),
-            ui.id().with("bar_follow"),
-            Icon::Person,
-            if follows { p.accent } else { p.text },
-            p.accent,
-        )
-        .on_hover_text(if follows {
-            t!("Takiptesin · SoundCloud'da aç", "Following · open on SoundCloud")
-        } else {
-            t!(
-                "Sanatçıyı SoundCloud'da takip et",
-                "Follow the artist on SoundCloud"
-            )
-        });
-        if f.clicked() {
-            self.open_on_soundcloud(t.artist_url(), t!("Takip etmek", "follow"));
-        }
-        x += 26.0;
-        let q = widgets::hit_icon(
-            ui,
-            Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(24.0, 24.0)),
-            ui.id().with("bar_queue"),
-            Icon::Queue,
-            if self.queue_open { p.accent } else { p.text },
-            p.accent,
-        )
-        .on_hover_text(t!("Sıradaki (Ctrl+Q)", "Next up (Ctrl+Q)"));
-        if q.clicked() {
-            self.queue_open = !self.queue_open;
+        self.add_button(ui, slot(1.0), &t, ui.id().with("bar_add"), false);
+        if n_icons > 2.0 {
+            if let Some(a) = Artist::of(&t) {
+                let follows = self.is_following(a.id);
+                if widgets::hit_icon(
+                    ui,
+                    slot(2.0),
+                    ui.id().with("bar_follow"),
+                    Icon::Person,
+                    if follows { p.accent } else { p.text },
+                    p.accent,
+                )
+                .on_hover_text(if follows {
+                    t!("Sanatçıyı takipten çık", "Unfollow the artist")
+                } else {
+                    t!("Sanatçıyı takip et", "Follow the artist")
+                })
+                .clicked()
+                {
+                    self.toggle_follow(a);
+                }
+            }
         }
     }
 
-    fn bar_tools(&mut self, ui: &mut egui::Ui, r: Rect) {
+    /// Sağdaki araçlar; en sağda ekolayzer
+    fn bar_tools(&mut self, ui: &mut egui::Ui, r: Rect, wide: bool) {
         let p = theme::p();
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -289,21 +538,40 @@ impl App {
         );
         child.spacing_mut().item_spacing.x = 2.0;
         let ui = &mut child;
-        if icons::button(ui, Icon::Mini, 28.0, false)
-            .on_hover_text(t!("Mini oynatıcı (Ctrl+M)", "Mini player (Ctrl+M)"))
-            .clicked()
-        {
-            self.set_mini(true);
+        // ekolayzer: çubuğun en sağında, açıkken vurgu renginde
+        let eq_on = self.settings.eq.enabled;
+        let eq = icons::button(ui, Icon::Sliders, 32.0, eq_on || self.sound == Some(SoundTab::Eq))
+            .on_hover_text(if eq_on {
+                t!("Ekolayzer açık (Ctrl+E)", "Equalizer on (Ctrl+E)")
+            } else {
+                t!("Ekolayzer (Ctrl+E)", "Equalizer (Ctrl+E)")
+            });
+        if eq.clicked() {
+            self.toggle_sound(SoundTab::Eq);
         }
-        if icons::button(ui, Icon::Viz, 28.0, self.page.view == View::Visualizer)
-            .on_hover_text(t!("Görselleştirici", "Visualizer"))
-            .clicked()
-        {
-            self.open_visualizer();
-        }
-        self.sleep_button(ui);
         self.speed_button(ui);
-        self.volume_button(ui);
+        self.more_button(ui);
+        if self.sleep != Sleep::Off {
+            self.sleep_icon(ui);
+        }
+        if icons::button(ui, Icon::Queue, 28.0, self.queue_open)
+            .on_hover_text(t!("Sıradaki (Ctrl+Q)", "Next up (Ctrl+Q)"))
+            .clicked()
+        {
+            self.queue_open = !self.queue_open;
+        }
+        let lyr = self.now.open && self.now.tab == NowTab::Lyrics;
+        if icons::button(ui, Icon::Lyrics, 28.0, lyr)
+            .on_hover_text(t!("Şarkı sözleri (Ctrl+T)", "Lyrics (Ctrl+T)"))
+            .clicked()
+        {
+            if lyr {
+                self.close_now();
+            } else {
+                self.open_now(NowTab::Lyrics);
+            }
+        }
+        self.volume_control(ui, wide);
         if self.settings.bar_viz != BarViz::Off && self.current().is_some() {
             let (vr, resp) = ui.allocate_exact_size(vec2(64.0, 26.0), Sense::click());
             match self.settings.bar_viz {
@@ -336,37 +604,15 @@ impl App {
         }
     }
 
-    /// Çalma hızı: "1x" yazısı; tıklayınca hazır hızlar
-    fn speed_button(&mut self, ui: &mut egui::Ui) {
-        let p = theme::p();
-        let v = self.settings.speed;
-        let text = if (v - v.round()).abs() < 0.001 {
-            format!("{v:.0}x")
-        } else {
-            format!("{v}x")
-        };
-        let active = (v - 1.0).abs() > 0.001 || self.settings.reverb > 0.0 || self.settings.pan8d;
-        let g = ui.painter().layout_no_wrap(
-            text,
-            theme::bold(11.0),
-            if active { p.accent } else { p.secondary },
-        );
-        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 10.0, 28.0), Sense::click());
-        if resp.hovered() {
-            ui.painter()
-                .rect_filled(r.shrink2(vec2(0.0, 4.0)), 3.0, p.surface_hi);
-        }
-        ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
-        let resp = resp.on_hover_text(t!("Hız ve efektler", "Speed and effects"));
-        let popup = ui.make_persistent_id("speed_popup");
+    /// "…": uyku zamanlayıcısı, mini oynatıcı, görselleştirici, A-B tekrar, birlikte dinle
+    fn more_button(&mut self, ui: &mut egui::Ui) {
+        let resp = icons::button(ui, Icon::More, 28.0, false).on_hover_text(t!("Daha fazla", "More"));
+        let popup = ui.make_persistent_id("bar_more");
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
-        let mut choice = None;
-        let mut preset = None;
-        let mut keep_pitch = self.settings.keep_pitch;
-        let mut pan = self.settings.pan8d;
-        let now = self.fx_preset_now();
+        let mut pick = 0u8;
+        let mut sleep = None;
         egui::popup_above_or_below_widget(
             ui,
             popup,
@@ -374,81 +620,186 @@ impl App {
             egui::AboveOrBelow::Above,
             egui::PopupCloseBehavior::CloseOnClickOutside,
             |ui| {
-                ui.set_min_width(190.0);
-                ui.label(
-                    RichText::new(t!("Efektler", "Effects"))
-                        .size(12.0)
-                        .color(p.secondary),
-                );
-                for (k, name) in [
-                    (0u8, t!("Normal", "Normal")),
-                    (1, "Slowed + reverb"),
-                    (2, "Nightcore"),
-                    (3, "8D"),
+                use super::header::menu_row;
+                ui.set_min_width(230.0);
+                for (k, icon, text) in [
+                    (
+                        1u8,
+                        Icon::Mini,
+                        t!("Mini oynatıcı (Ctrl+M)", "Mini player (Ctrl+M)"),
+                    ),
+                    (2, Icon::Viz, t!("Görselleştirici", "Visualizer")),
+                    (
+                        3,
+                        Icon::Fullscreen,
+                        t!("Şimdi çalan ekranı", "Now playing screen"),
+                    ),
+                    (4, Icon::Repeat, t!("A-B tekrar (Ctrl+B)", "A-B repeat (Ctrl+B)")),
+                    (5, Icon::Radio, t!("Bu parçadan radyo", "Radio from this track")),
+                    (6, Icon::People, t!("Birlikte dinle", "Listen together")),
                 ] {
-                    if ui.selectable_label(now == Some(k), name).clicked() {
-                        preset = Some(k);
+                    if menu_row(ui, icon, text).clicked() {
+                        pick = k;
                     }
                 }
                 ui.separator();
                 ui.label(
-                    RichText::new(t!("Çalma hızı", "Playback speed"))
+                    RichText::new(t!("Uyku zamanlayıcısı", "Sleep timer"))
                         .size(12.0)
-                        .color(p.secondary),
+                        .color(theme::p().secondary),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    for sp in [0.75f32, 0.85, 1.0, 1.1, 1.25, 1.5] {
-                        if ui
-                            .selectable_label((v - sp).abs() < 0.001, format!("{sp}x"))
-                            .clicked()
-                        {
-                            choice = Some(sp);
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    for mins in [15u64, 30, 45, 60, 90] {
+                        if widgets::chip(ui, &tf!("{} dk", "{} min", mins), false).clicked() {
+                            sleep = Some(Sleep::At(Instant::now() + Duration::from_secs(mins * 60)));
                         }
                     }
+                    if widgets::chip(
+                        ui,
+                        t!("Parça bitince", "End of track"),
+                        self.sleep == Sleep::EndOfTrack,
+                    )
+                    .clicked()
+                    {
+                        sleep = Some(Sleep::EndOfTrack);
+                    }
+                    if self.sleep != Sleep::Off && widgets::chip(ui, t!("Kapat", "Off"), false).clicked() {
+                        sleep = Some(Sleep::Off);
+                    }
                 });
-                ui.checkbox(&mut keep_pitch, t!("Tonu koru", "Keep pitch"));
-                ui.checkbox(&mut pan, t!("8D ses", "8D audio"));
             },
         );
-        if let Some(k) = preset {
-            self.fx_preset(k);
+        if let Some(s) = sleep {
+            self.sleep = s;
         }
-        if let Some(sp) = choice {
-            self.set_speed(sp);
+        if pick != 0 || sleep.is_some() {
+            ui.memory_mut(|m| m.close_popup());
         }
-        if keep_pitch != self.settings.keep_pitch || pan != self.settings.pan8d {
-            self.settings.keep_pitch = keep_pitch;
-            self.settings.pan8d = pan;
-            self.apply_fx();
-            self.save_settings();
+        match pick {
+            1 => self.set_mini(true),
+            2 => {
+                self.close_now();
+                self.open_visualizer();
+            }
+            3 => self.toggle_now(),
+            4 => self.loop_step(),
+            5 => {
+                if let Some(t) = self.current().cloned() {
+                    self.start_radio(t);
+                }
+            }
+            6 => self.jam.open = true,
+            _ => {}
         }
     }
 
-    /// Ses: ikona tıkla sessiz; üstüne gelince yukarıda dikey kaydırıcı açılır (SoundCloud gibi)
-    fn volume_button(&mut self, ui: &mut egui::Ui) {
+    /// Hız düğmesi: "1x"; efekt paneli açılır (hız, ton, yankı, 8D, vokal kısma)
+    fn speed_button(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
-        let icon = if self.muted || self.volume == 0.0 {
-            Icon::Mute
+        let s = &self.settings;
+        let v = s.speed;
+        let text = if (v - v.round()).abs() < 0.001 {
+            format!("{v:.0}x")
         } else {
-            Icon::Volume
+            format!("{v}x")
         };
-        let resp = icons::button(ui, icon, 28.0, false);
-        let id = ui.make_persistent_id("vol_pop");
-        let pop_rect = Rect::from_center_size(
-            pos2(resp.rect.center().x, resp.rect.top() - 70.0),
-            vec2(36.0, 130.0),
+        let active = (v - 1.0).abs() > 0.001
+            || s.reverb > 0.0
+            || s.pan8d
+            || s.pitch.abs() > 0.01
+            || s.vocal_cut > 0.0
+            || self.sound == Some(SoundTab::Fx);
+        let g = ui.painter().layout_no_wrap(
+            text,
+            theme::bold(11.0),
+            if active { p.accent } else { p.secondary },
         );
-        let open_before: bool = ui.data(|d| d.get_temp(id).unwrap_or(false));
-        let pointer_in = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|hp| pop_rect.expand(6.0).contains(hp) || resp.rect.expand(4.0).contains(hp));
-        let dragging = ui.input(|i| i.pointer.any_down());
-        let open = resp.hovered() || (open_before && (pointer_in || dragging));
-        ui.data_mut(|d| d.insert_temp(id, open));
+        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 28.0), Sense::click());
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(r.shrink2(vec2(0.0, 3.0)), theme::r(3.0, 8.0), p.surface_hi);
+        }
+        ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+        if resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(t!(
+                "Hız ve efektler (nightcore, slowed, 8D, ton…)",
+                "Speed and effects (nightcore, slowed, 8D, pitch…)"
+            ))
+            .clicked()
+        {
+            self.toggle_sound(SoundTab::Fx);
+        }
+    }
+
+    /// Ses: ikon + (yer varsa) yatay kaydırıcı; tekerlekle de değişir. Dar pencerede kaydırıcı üstüne gelince açılır.
+    pub(super) fn volume_control(&mut self, ui: &mut egui::Ui, wide: bool) {
+        let p = theme::p();
+        let shown = if self.muted { 0.0 } else { self.volume };
+        let mut area: Option<egui::Response> = None;
+        if wide {
+            let (r, resp) = ui.allocate_exact_size(vec2(84.0, 28.0), Sense::click_and_drag());
+            let line = Rect::from_center_size(r.center(), vec2(r.width() - 12.0, 4.0));
+            if let Some(pp) = resp
+                .interact_pointer_pos()
+                .filter(|_| resp.dragged() || resp.clicked())
+            {
+                self.set_volume(((pp.x - line.left()) / line.width()).clamp(0.0, 1.0));
+            }
+            if resp.drag_stopped() || resp.clicked() {
+                self.save_settings();
+            }
+            let v = if self.muted { 0.0 } else { self.volume };
+            let x = line.left() + v * line.width();
+            ui.painter().rect_filled(line, 2.0, p.surface_hi);
+            ui.painter().rect_filled(
+                Rect::from_min_max(line.min, pos2(x, line.bottom())),
+                2.0,
+                p.accent,
+            );
+            let hov = resp.hovered() || resp.dragged();
+            ui.painter()
+                .circle_filled(pos2(x, line.center().y), if hov { 6.0 } else { 4.5 }, p.text);
+            area = Some(
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tf!("Ses %{}", "Volume {}%", (v * 100.0).round() as u32)),
+            );
+        }
+        let icon = if shown == 0.0 { Icon::Mute } else { Icon::Volume };
+        let resp = icons::button(ui, icon, 28.0, false);
         if resp.clicked() {
             self.muted = !self.muted;
             self.apply_volume();
         }
+        let over = resp.hovered() || area.as_ref().is_some_and(|a| a.hovered());
+        if over {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if wheel != 0.0 {
+                let v = self.volume + 0.05 * wheel.signum();
+                self.set_volume(v);
+                self.save_settings();
+            }
+        }
+        if !wide {
+            self.volume_popup(ui, &resp);
+        }
+    }
+
+    /// Dar pencere: ikonun üstünde dikey kaydırıcı (SoundCloud gibi)
+    fn volume_popup(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let id = ui.make_persistent_id("vol_pop");
+        let pop_rect = Rect::from_center_size(
+            pos2(resp.rect.center().x, resp.rect.top() - 76.0),
+            vec2(40.0, 136.0),
+        );
+        let open_before: bool = ui.data(|d| d.get_temp(id).unwrap_or(false));
+        let pointer_in = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|hp| pop_rect.expand(8.0).contains(hp) || resp.rect.expand(4.0).contains(hp));
+        let dragging = ui.input(|i| i.pointer.any_down());
+        let open = resp.hovered() || (open_before && (pointer_in || dragging));
+        ui.data_mut(|d| d.insert_temp(id, open));
         if !open {
             return;
         }
@@ -456,13 +807,10 @@ impl App {
             .fixed_pos(pop_rect.min)
             .order(egui::Order::Foreground)
             .show(ui.ctx(), |ui| {
-                Frame::none()
-                    .fill(p.surface)
-                    .stroke(egui::Stroke::new(1.0_f32, p.outline))
-                    .rounding(3.0)
-                    .inner_margin(egui::Margin::symmetric(8.0, 10.0))
+                widgets::popup_frame()
+                    .inner_margin(egui::Margin::symmetric(10.0, 12.0))
                     .show(ui, |ui| {
-                        ui.spacing_mut().slider_width = 104.0;
+                        ui.spacing_mut().slider_width = 108.0;
                         let s = ui.add(
                             egui::Slider::new(&mut self.volume, 0.0..=1.0)
                                 .vertical()
@@ -480,18 +828,32 @@ impl App {
             });
     }
 
-    pub(super) fn sleep_button(&mut self, ui: &mut egui::Ui) {
-        let p = theme::p();
-        let active = self.sleep != Sleep::Off;
-        let tip = match self.sleep {
-            Sleep::Off => t!("Uyku zamanlayıcısı", "Sleep timer").to_owned(),
-            Sleep::EndOfTrack => t!("Parça bitince duracak", "Stops when the track ends").to_owned(),
+    fn sleep_label(&self) -> String {
+        match self.sleep {
+            Sleep::Off => t!("Ayarla", "Set").to_owned(),
+            Sleep::EndOfTrack => t!("Parça bitince", "End of track").to_owned(),
             Sleep::At(t) => {
                 let mins = t.saturating_duration_since(Instant::now()).as_secs().div_ceil(60);
-                tf!("{} dk sonra duracak", "Stops in {} min", mins)
+                tf!("{} dk sonra", "In {} min", mins)
             }
-        };
-        let resp = icons::button(ui, Icon::Moon, 28.0, active).on_hover_text(tip);
+        }
+    }
+
+    /// Oynatıcı çubuğunda: yalnızca zamanlayıcı kuruluyken görünen ay simgesi
+    fn sleep_icon(&mut self, ui: &mut egui::Ui) {
+        let tip = tf!("Uyku zamanlayıcısı: {}", "Sleep timer: {}", self.sleep_label());
+        let resp = icons::button(ui, Icon::Moon, 28.0, true).on_hover_text(tip);
+        self.sleep_popup(ui, &resp);
+    }
+
+    /// Ayarlarda: durumu yazan düğme
+    pub(super) fn sleep_button(&mut self, ui: &mut egui::Ui) {
+        let resp = widgets::pill(ui, &self.sleep_label(), self.sleep != Sleep::Off);
+        self.sleep_popup(ui, &resp);
+    }
+
+    fn sleep_popup(&mut self, ui: &mut egui::Ui, resp: &egui::Response) {
+        let p = theme::p();
         let popup = ui.make_persistent_id("sleep_popup");
         if resp.clicked() {
             ui.memory_mut(|m| m.toggle_popup(popup));
@@ -500,7 +862,7 @@ impl App {
         egui::popup_above_or_below_widget(
             ui,
             popup,
-            &resp,
+            resp,
             egui::AboveOrBelow::Above,
             egui::PopupCloseBehavior::CloseOnClick,
             |ui| {
@@ -526,5 +888,49 @@ impl App {
         if let Some(c) = choice {
             self.sleep = c;
         }
+    }
+}
+
+/// Ortadan simetrik dalga formu: çalınan kısım vurgu renginde, imlece kadar olan ara tonda
+fn draw_wave(
+    pt: &egui::Painter,
+    r: Rect,
+    samples: &[f32],
+    played: f32,
+    hover: Option<f32>,
+    loading: Option<f32>,
+) {
+    let p = theme::p();
+    let (bar, gap) = (2.0, 1.5);
+    let n = ((r.width() + gap) / (bar + gap)).floor().max(1.0) as usize;
+    if samples.is_empty() {
+        return;
+    }
+    let idle = super::pages::wave_idle();
+    for i in 0..n {
+        let f = (i as f32 + 0.5) / n as f32;
+        let a = i * samples.len() / n;
+        let b = ((i + 1) * samples.len() / n).clamp(a + 1, samples.len());
+        let amp = samples[a..b]
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max)
+            .clamp(0.06, 1.0);
+        let col = if f <= played {
+            p.accent
+        } else if hover.is_some_and(|h| f <= h) {
+            theme::mix(p.accent, idle, 0.45)
+        } else if loading.is_some_and(|l| f > l) {
+            theme::fade(idle, 0.45)
+        } else {
+            idle
+        };
+        let h = amp * r.height();
+        let x = r.left() + i as f32 * (bar + gap);
+        pt.rect_filled(
+            Rect::from_min_size(pos2(x, r.center().y - h / 2.0), vec2(bar, h)),
+            1.0,
+            col,
+        );
     }
 }

@@ -17,50 +17,85 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 ## Features
 
-- Layout modelled on soundcloud.com: dark top bar with Home / Feed / Library tabs and search, home shelves (more of what you like, recently played, likes, playlists, genres), a right-hand column with likes, following and listening history
-- Feed and search results as waveform cards (click the waveform to seek), playlist and artist pages with the gradient banner and numbered track rows, Library tabs (Overview, Likes, Playlists, Following, Followers, History)
-- Search tracks, or paste a track, playlist, profile or `on.soundcloud.com` link
-- Sign in to browse your feed, likes, playlists, followings and followers; open any artist from a track
-- Artist profiles like soundcloud.com: banner, avatar, verified badge, Spotlight, Popular tracks / Tracks / Albums / Playlists / Reposts tabs, follower counts, bio and links, plus an artist Station
-- Local playlists kept on your computer: create, rename, delete, add from any track's menu, save a SoundCloud playlist or your queue as a local copy
+### No account needed
+
+- **One-click playlists:** the **+** on every track (or `Ctrl+D` for the one playing) adds it to your quick playlist, with an Undo right there. Right-click the **+** for your other playlists, or drag a track onto one
+- Like tracks and follow artists inside the app; new tracks from the artists you follow land in your Feed
+- Playlists: create, rename, reorder by dragging, delete (with Undo), export as CSV, save a SoundCloud playlist or your queue as a local copy
+- Keep tracks or whole playlists offline inside the app
+- Import a public Spotify or YouTube playlist link, a CSV/M3U file or a plain list of songs; matches are found on SoundCloud and you review them before saving
+- Back up and restore playlists, likes and follows in one file (drop the file onto the window to restore)
+- Everything above is stored only on your computer. Connecting a SoundCloud account is optional
+
+### Look
+
+- Laid out like soundcloud.com: top bar with Home / Feed / Library and search, waveform cards, gradient banners, a right-hand column with likes, following and history
+- The playing track's blurred cover drifts behind the window, the timeline is the track's waveform, corners are rounded. Prefer the old flat look? Pick **Classic SoundCloud** in Settings
+- Six themes (Cloud, Classic, AMOLED, Midnight, Forest, Cherry) in dark or light, accent colours or an accent taken from the cover, adjustable interface size
+- **Now playing** screen (`Ctrl+P`, `F11` for full screen) with big artwork, lyrics, queue, related tracks and comments
+- **Lyrics** (`Ctrl+T`), synced line by line from [LRCLIB](https://lrclib.net): click a line to jump there, nudge the timing, search by hand when the match is wrong. Slowed and sped-up versions are retimed
+- **Command palette** (`Ctrl+K`): pages, playlists, settings and actions from one box
+- Mini player, full-view visualizer, Turkish and English interface
+
+### Sound
+
+- **Equalizer from the bottom-right corner of the player** (`Ctrl+E`): drag the 10 bands on the curve, presets, your own saved presets, optional clipping guard
+- Speed and effects in the same panel: nightcore, slowed + reverb, 8D, transpose without changing the tempo, vocal reduction, reverb
+- Gapless playback, crossfade up to 12 s, A-B repeat, skipping of silent endings
+- Volume levelling so quiet and loud tracks play at the same loudness (-14 LUFS)
+- Pick the output device, or follow the system default when you plug in headphones
+- Decoding and effects run about 0.8 s ahead on a high-priority thread, so playback stays smooth on a busy PC
+
+### Discover
+
+- Home shelves: quick picks, more of what you like, new from the artists you follow, SoundCloud's own selections, moods and genres
+- Radio from any track, artist stations, autoplay that keeps going with similar tracks, and a smart shuffle that mixes similar tracks into your queue
+- "Don't suggest this" for tracks and artists, and an option to hide explicit tracks
+- Search with suggestions, or paste a track, playlist, profile or `on.soundcloud.com` link
+- Track pages with timed comments, artist pages with Popular / Tracks / Albums / Playlists / Reposts
+
+### Desktop
+
+- Back and forward with the **side buttons of your mouse** or `Alt+←` / `Alt+→`; every page reopens where you left it
+- **Listen together** with friends on the same network or VPN: share a code, everyone hears the same moment (each person streams from SoundCloud)
+- Media keys and the system media overlay (Windows SMTC, Linux MPRIS); on Windows also global shortcuts that work inside games, tray playback and start with your computer
+- Last.fm and ListenBrainz scrobbling, Discord "Listening to" status, listening stats kept on your computer
+- HTTP or SOCKS5 proxy, sleep timer, in-app updates
 - Picks up where you left off: the last queue and position come back on start
-- Search suggestions while you type (arrow keys + Enter)
-- Track pages with comments: timed comment avatars under the waveform, the comment at the playhead pops up, click a time to jump there (writing a comment opens SoundCloud in your browser)
-- Gapless playback (the next track is fetched ~30 s early) and optional crossfade up to 12 s
-- Playback speed 0.5x–2x (nightcore / slowed), from the player bar or Settings
-- Disk cache of recently played tracks so they start instantly next time (size adjustable, can be cleared)
-- Effects: slowed + reverb, nightcore, 8D audio (sound circling your head), reverb with room size, and a keep-pitch mode that changes only the tempo
-- Smooth playback on busy PCs: decoding and effects run ~0.8 s ahead on a high-priority thread, so the audio callback only copies ready samples
-- Listening stats: listening time, top artists and tracks, last 30 days and time-of-day charts (stored only on your computer)
-- Last.fm scrobbling with your own API key
-- In-app updates: downloads the new version and restarts, no browser needed
-- "Next up" overlay with "Play next" / "Add to queue"; autoplay keeps going with similar tracks when the list ends
-- Like, follow and add to playlist open the page on SoundCloud in your browser (SoundCloud's bot protection blocks write requests from apps); the app then refreshes your likes and follows
-- Visualizer: full-view spectrum + oscilloscope, optional mini visualizer in the player bar
-- 10-band equalizer with presets and preamp
-- Media keys and the system media overlay (Windows SMTC, Linux MPRIS)
-- Windows tray: keep playing when the window closes, start with your computer (in the window or the tray)
-- Mini player (Ctrl+M), sleep timer, keyboard shortcuts, copy song link/title/artist
-- Dark, light or system theme with accent colours; Turkish and English interface from your system language
-- Update notice when a new release is out, Discord "Listening to" status
-- Chinese, Japanese and Korean titles render using your system fonts
-- Low resource usage: the UI only redraws when something changes, artwork is fetched small and the cache is capped
+- Low resource usage: the UI redraws only when something changes, artwork is fetched small and caches are capped
 
-## Signing in
+### Shortcuts
 
-The app never asks for your SoundCloud password. It reuses the session from your browser:
+| Keys | Action | Keys | Action |
+|---|---|---|---|
+| `Ctrl+K` | Command palette | `Space` | Play / pause |
+| `Ctrl+D` | Add the playing track to your playlist | `←` / `→` | Seek 10 s |
+| `Ctrl+H` | Like the playing track | `Ctrl+←` / `Ctrl+→` | Previous / next track |
+| `Ctrl+E` | Equalizer | `Ctrl+↑` / `Ctrl+↓` | Volume |
+| `Ctrl+T` | Lyrics | `Ctrl+S` / `Ctrl+R` | Shuffle / repeat |
+| `Ctrl+P` | Now playing | `Ctrl+B` | A-B repeat |
+| `Ctrl+Q` | Up next | `Ctrl+M` | Mini player |
+| `Alt+←` / `Alt+→` or mouse side buttons | Back / forward | `Ctrl++` / `Ctrl+-` | Interface size |
+
+## Connecting your SoundCloud account (optional)
+
+You don't need this to use the app. Connecting adds your account's likes, playlists, followings and feed. The app never asks for your SoundCloud password; it reuses the session from your browser:
 
 1. Sign in to soundcloud.com in your browser.
 2. Press **F12** → open the **Network** tab → type `api-v2` in the filter → reload the page with **F5**.
 3. Click any request → **Headers** → **Request Headers** → copy the `authorization` value (`OAuth 2-...`).
-4. In the app, click **Sign in** in the left panel and paste it.
+4. In the app, open the person menu at the top right → **Connect SoundCloud (optional)** and paste it.
 
 The token is stored only on your computer (Windows: `%APPDATA%\rustcloud\session.json`, Linux: `~/.config/rustcloud/session.json`). Signing out deletes the file. The token grants full access to your account — don't share it with anyone.
+
+Likes and follows made in the app stay on your computer. SoundCloud's bot protection blocks write requests from apps, so with an account connected the app offers to open the page in your browser if you want them on SoundCloud too.
 
 ## Limitations
 
 - SoundCloud serves some tracks only as DRM-encrypted streams. These show up dimmed and marked "DRM · çalınamaz" (not playable).
 - Tracks are downloaded into memory before playback, so multi-hour mixes can use hundreds of MB of RAM.
+- Lyrics come from a community database, so many tracks have none, and live or remixed versions may need a manual search.
+- Listening together needs both computers on the same network or VPN; there is no public server.
 - The app uses SoundCloud's unofficial web API; if SoundCloud changes it, some features may break.
 - Chinese/Japanese/Korean titles need a CJK font installed on your system (Windows has one by default).
 
@@ -74,6 +109,10 @@ cargo build --release
 Linux dependencies: `sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev`
 
 Diagnostics: `./RustCloud-linux-x64 --probe "query"` runs search, download, decode and seek, and prints the result to the terminal.
+
+## Credits
+
+Lyrics by [LRCLIB](https://lrclib.net). Several ideas for the 0.9 interface came from [aeri](https://github.com/grapedjuice/aeri), a native YouTube Music client; no code was taken from it.
 
 ## License
 

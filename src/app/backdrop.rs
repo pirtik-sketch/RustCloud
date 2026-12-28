@@ -1,0 +1,164 @@
+//! Rust, app/backdrop.rs, pencerenin arkasındaki bulanık kapak — çalan parça değişince yumuşakça geçer, müzikle hafifçe
+//! nefes alır. Kapağın canlı rengi istenirse vurgu rengi olur.
+
+use super::{App, Msg};
+use crate::ambient;
+use crate::theme::{self, Look};
+use eframe::egui::{self, Color32};
+use std::time::{Duration, Instant};
+
+const FADE: Duration = Duration::from_millis(900);
+
+#[derive(Default)]
+pub(super) struct Backdrop {
+    /// istenen kapak (yükleniyor olabilir)
+    want: Option<String>,
+    cur: Option<egui::TextureHandle>,
+    prev: Option<egui::TextureHandle>,
+    since: Option<Instant>,
+    accent: Option<Color32>,
+    phase: f32,
+    pulse: f32,
+    last: Option<Instant>,
+}
+
+impl Backdrop {
+    pub fn visible(&self) -> bool {
+        self.cur.is_some()
+    }
+
+    pub fn accent(&self) -> Option<Color32> {
+        self.accent
+    }
+
+    fn fade(&self) -> f32 {
+        let t = self
+            .since
+            .map_or(1.0, |s| s.elapsed().as_secs_f32() / FADE.as_secs_f32());
+        let t = t.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Geçiş sürüyor mu (ekran sık çizilmeli)
+    pub fn fading(&self) -> bool {
+        self.fade() < 1.0
+    }
+}
+
+impl App {
+    /// Çalan parçanın kapağını iste (değiştiyse)
+    pub(super) fn sync_backdrop(&mut self) {
+        let on = (self.settings.ambient && self.settings.look != Look::Classic)
+            || self.settings.accent_art
+            || self.now.open;
+        let want = if on {
+            self.current().and_then(|t| t.art_url("t300x300"))
+        } else {
+            None
+        };
+        if want == self.backdrop.want {
+            return;
+        }
+        self.backdrop.want = want.clone();
+        let Some(url) = want else {
+            // kapatıldı ya da çalan bir şey yok
+            self.backdrop.cur = None;
+            self.backdrop.prev = None;
+            self.backdrop.accent = None;
+            self.apply_theme();
+            return;
+        };
+        let sc = self.sc.clone();
+        self.spawn(move || {
+            let img = sc.get_bytes(&url).ok().and_then(|b| {
+                let img = image::load_from_memory(&b).ok()?.to_rgba8();
+                let (w, h) = (img.width() as usize, img.height() as usize);
+                let small = ambient::blur_cover(img.as_raw(), w, h);
+                let n = ambient::SIZE;
+                Some((
+                    egui::ColorImage::from_rgba_unmultiplied([n, n], &small),
+                    ambient::vivid(img.as_raw(), w, h),
+                ))
+            });
+            Msg::Backdrop { url, img }
+        });
+    }
+
+    pub(super) fn backdrop_ready(&mut self, url: String, img: Option<(egui::ColorImage, Option<Color32>)>) {
+        if self.backdrop.want.as_deref() != Some(url.as_str()) {
+            return; // bu arada başka parçaya geçildi
+        }
+        let Some((image, accent)) = img else { return };
+        let tex = self.ctx.load_texture(
+            format!("backdrop:{url}"),
+            image,
+            egui::TextureOptions {
+                wrap_mode: egui::TextureWrapMode::MirroredRepeat,
+                ..egui::TextureOptions::LINEAR
+            },
+        );
+        let b = &mut self.backdrop;
+        b.prev = b.cur.replace(tex);
+        b.since = Some(Instant::now());
+        b.accent = accent;
+        self.apply_theme();
+    }
+
+    /// Panellerden önce, en alttaki katmana çizilir. `strong`: Şimdi Çalan ekranı (daha canlı)
+    pub(super) fn paint_backdrop(&mut self, ctx: &egui::Context, strong: bool) {
+        let p = theme::p();
+        let r = ctx.screen_rect();
+        let painter = ctx.layer_painter(egui::LayerId::background());
+        painter.rect_filled(r, 0.0, p.bg);
+        if !self.backdrop.visible() || !(self.settings.ambient || strong) || (p.classic && !strong) {
+            return;
+        }
+        let now = Instant::now();
+        let moving = self.settings.ambient_motion && self.is_playing();
+        let beat = if moving {
+            let n = self.viz_bands.len().clamp(1, 8);
+            self.viz_bands.iter().take(n).sum::<f32>() / n as f32
+        } else {
+            0.0
+        };
+        let b = &mut self.backdrop;
+        let dt = b
+            .last
+            .map_or(0.0, |l| now.duration_since(l).as_secs_f32())
+            .min(0.1);
+        b.last = Some(now);
+        if moving {
+            b.phase += dt;
+        }
+        b.pulse += (beat - b.pulse) * (dt * 6.0).min(1.0);
+        let t = b.fade();
+        if let Some(prev) = &b.prev {
+            if t < 1.0 {
+                ambient::paint(&painter, r, prev.id(), b.phase, b.pulse, 1.0);
+            }
+        }
+        if let Some(cur) = &b.cur {
+            let alpha = if b.prev.is_some() || t >= 1.0 {
+                t
+            } else {
+                t.max(0.05)
+            };
+            ambient::paint(&painter, r, cur.id(), b.phase, b.pulse, alpha);
+        }
+        if t >= 1.0 {
+            b.prev = None;
+        }
+        // yazılar okunur kalsın diye üstüne zemin renginde perde
+        let veil = |a: u8| {
+            let c = p.bg;
+            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+        };
+        let (top, bottom) = match (p.dark, strong) {
+            (true, false) => (128, 206),
+            (true, true) => (84, 158),
+            (false, false) => (196, 236),
+            (false, true) => (150, 200),
+        };
+        super::widgets::vgradient(&painter, r, veil(top), veil(bottom));
+    }
+}

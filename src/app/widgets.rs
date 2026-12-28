@@ -1,4 +1,5 @@
-//! Rust, app/widgets.rs, ortak çizim yardımcıları — kapak, gradyan, tek satır metin, hap düğme, görselleştirici çizimleri
+//! Rust, app/widgets.rs, ortak çizim yardımcıları — kapak, gradyan, tek satır metin, hap düğme, cam panel, seçim çipi,
+//! görselleştirici çizimleri
 
 use crate::icons::{self, Icon};
 use crate::theme;
@@ -15,45 +16,100 @@ pub fn placeholder(seed: u64) -> Color32 {
     )
 }
 
-/// Dikey gradyan (üst → alt)
-pub fn vgradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
+/// Köşeleri yuvarlatılmış dikdörtgenin çevresi (saat yönünde), gradyan ve kırpma için
+fn round_outline(r: Rect, rad: f32) -> Vec<egui::Pos2> {
+    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    if rad < 0.5 {
+        return vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    }
+    let mut pts = Vec::with_capacity(28);
+    for (c, from) in [
+        (pos2(r.left() + rad, r.top() + rad), 180.0f32),
+        (pos2(r.right() - rad, r.top() + rad), 270.0),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), 90.0),
+    ] {
+        for k in 0..=6 {
+            let a = (from + 15.0 * k as f32).to_radians();
+            pts.push(c + vec2(a.cos(), a.sin()) * rad);
+        }
+    }
+    pts
+}
+
+/// Yuvarlak köşeli alanı konuma göre renklendirerek doldurur
+fn shaded(p: &Painter, r: Rect, rad: f32, color: impl Fn(f32, f32) -> Color32) {
+    let at = |q: egui::Pos2| {
+        color(
+            ((q.x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0),
+            ((q.y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0),
+        )
+    };
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.left_top(), top);
-    mesh.colored_vertex(r.right_top(), top);
-    mesh.colored_vertex(r.right_bottom(), bottom);
-    mesh.colored_vertex(r.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+    mesh.colored_vertex(r.center(), at(r.center()));
+    let pts = round_outline(r, rad);
+    for q in &pts {
+        mesh.colored_vertex(*q, at(*q));
+    }
+    let n = pts.len() as u32;
+    for k in 0..n {
+        mesh.add_triangle(0, 1 + k, 1 + (k + 1) % n);
+    }
     p.add(egui::Shape::mesh(mesh));
 }
 
-/// Çapraz gradyan (sol üst → sağ alt)
+/// Dikey gradyan (üst → alt)
+pub fn vgradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
+    shaded(p, r, 0.0, |_, y| theme::mix(top, bottom, y));
+}
+
+/// Dikey gradyan, yuvarlak köşeli
+pub fn vgradient_round(p: &Painter, r: Rect, rad: f32, top: Color32, bottom: Color32) {
+    shaded(p, r, rad, |_, y| theme::mix(top, bottom, y));
+}
+
+/// Çapraz gradyan (sol üst → sağ alt); köşeler görünüme göre yuvarlanır
 pub fn dgradient(p: &Painter, r: Rect, a: Color32, b: Color32) {
-    let mid = theme::mix(a, b, 0.5);
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(r.left_top(), a);
-    mesh.colored_vertex(r.right_top(), mid);
-    mesh.colored_vertex(r.right_bottom(), b);
-    mesh.colored_vertex(r.left_bottom(), mid);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(egui::Shape::mesh(mesh));
+    shaded(p, r, theme::r(0.0, 14.0), |x, y| theme::mix(a, b, (x + y) / 2.0));
+}
+
+/// Yumuşak gölge
+pub fn shadow(p: &Painter, r: Rect, rad: f32, blur: f32, alpha: u8) {
+    p.add(
+        egui::epaint::Shadow {
+            offset: vec2(0.0, blur * 0.3),
+            blur,
+            spread: 0.0,
+            color: Color32::from_black_alpha(alpha),
+        }
+        .as_shape(r, egui::Rounding::same(rad)),
+    );
+}
+
+/// Kapağın köşe yuvarlaklığı: klasikte verilen değer, diğer görünümlerde boyutla orantılı
+pub fn art_radius(rect: Rect, flat: f32) -> f32 {
+    theme::r(flat, (rect.width() * 0.05).clamp(4.0, 14.0).max(flat))
 }
 
 /// Kapak resmi; yoksa renkli yer tutucu. `round` → daire (sanatçılar)
 pub fn art(ui: &Ui, rect: Rect, tex: Option<TextureId>, seed: u64, rounding: f32, round: bool) {
-    let r = if round { rect.width() / 2.0 } else { rounding };
+    let r = if round {
+        rect.width() / 2.0
+    } else {
+        art_radius(rect, rounding)
+    };
     match tex {
         Some(t) => {
             egui::Image::new((t, rect.size())).rounding(r).paint_at(ui, rect);
         }
         None => {
-            let a = placeholder(seed);
+            let a = theme::darken(placeholder(seed), 0.7);
             if round {
-                ui.painter()
-                    .circle_filled(rect.center(), rect.width() / 2.0, theme::darken(a, 0.7));
+                ui.painter().circle_filled(rect.center(), rect.width() / 2.0, a);
             } else {
-                ui.painter().rect_filled(rect, r, theme::darken(a, 0.7));
+                shaded(ui.painter(), rect, r, |x, y| {
+                    theme::mix(a, theme::darken(a, 0.55), (x + y) / 2.0)
+                });
             }
         }
     }
@@ -70,17 +126,19 @@ pub fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -
     ui.fonts(|f| f.layout_job(job))
 }
 
-/// Hap biçimli düğme (Spotify tarzı)
+/// Hap biçimli düğme
 pub fn pill(ui: &mut Ui, text: &str, primary: bool) -> Response {
     let p = theme::p();
     let (fill, fg) = if primary {
         (p.text, p.bg)
-    } else {
+    } else if p.classic {
         (Color32::TRANSPARENT, p.text)
+    } else {
+        (p.surface, p.text)
     };
     let btn = egui::Button::new(RichText::new(text).font(theme::bold(13.0)).color(fg))
         .fill(fill)
-        .stroke(if primary {
+        .stroke(if primary || !p.classic {
             egui::Stroke::NONE
         } else {
             egui::Stroke::new(1.0_f32, p.faint)
@@ -88,6 +146,95 @@ pub fn pill(ui: &mut Ui, text: &str, primary: bool) -> Response {
         .rounding(16.0)
         .min_size(vec2(0.0, 32.0));
     ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Vurgu renginde dolu ana düğme
+pub fn accent_button(ui: &mut Ui, text: &str) -> Response {
+    let p = theme::p();
+    let btn = egui::Button::new(RichText::new(text).font(theme::bold(13.0)).color(p.on_accent))
+        .fill(p.accent)
+        .stroke(egui::Stroke::NONE)
+        .rounding(theme::r(4.0, 16.0))
+        .min_size(vec2(0.0, 32.0));
+    ui.add(btn).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Seçilebilir küçük çip (ruh hali, sekme, hazır ayar)
+pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let p = theme::p();
+    let fg = if selected { p.bg } else { p.text };
+    let g = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::bold(13.0), fg);
+    let (r, resp) = ui.allocate_exact_size(g.size() + vec2(26.0, 14.0), Sense::click());
+    let rad = theme::r(4.0, r.height() / 2.0);
+    let fill = if selected {
+        p.text
+    } else if resp.hovered() {
+        p.surface_hi
+    } else {
+        p.surface
+    };
+    ui.painter().rect_filled(r, rad, fill);
+    ui.painter().galley(r.center() - g.size() / 2.0, g, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Verilen yükseklikte, öğeleri dikeyde ortalanan satır
+pub fn hrow<R>(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let size = vec2(ui.available_width(), h);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(size);
+        add(ui)
+    })
+    .inner
+}
+
+/// Aç/kapa anahtarı
+pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
+    let p = theme::p();
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    ui.painter()
+        .rect_filled(rect, 12.0, theme::mix(p.faint, p.accent, t));
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    ui.painter()
+        .circle_filled(pos2(x, rect.center().y), 9.0, Color32::WHITE);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Müstehcen söz işareti; kapladığı genişliği döndürür
+pub fn explicit_badge(p: &Painter, left_mid: egui::Pos2) -> f32 {
+    let pal = theme::p();
+    let r = Rect::from_min_size(left_mid - vec2(0.0, 6.5), vec2(13.0, 13.0));
+    p.rect_filled(r, 2.0, pal.faint);
+    p.text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        "E",
+        theme::bold(9.0),
+        pal.bg,
+    );
+    r.width() + 5.0
+}
+
+/// İçerik üstünde açılan kutu (menü, panel) çerçevesi
+pub fn popup_frame() -> egui::Frame {
+    let p = theme::p();
+    egui::Frame::none()
+        .fill(p.popup)
+        .stroke(egui::Stroke::new(1.0_f32, p.outline))
+        .rounding(theme::r(4.0, 14.0))
+        .shadow(egui::epaint::Shadow {
+            offset: vec2(0.0, 8.0),
+            blur: 28.0,
+            spread: 0.0,
+            color: Color32::from_black_alpha(if p.dark { 130 } else { 60 }),
+        })
 }
 
 /// Spektrum çubukları (alttan yukarı), `values` 0..1

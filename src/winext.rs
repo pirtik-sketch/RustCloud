@@ -1,0 +1,165 @@
+//! Rust, winext.rs, Windows'a özgü küçük eklentiler — her yerden çalışan kısayollar (RegisterHotKey), başlık çubuğunu
+//! temaya boyama (DWM, Windows 11) ve müzik çalarken ekranı açık tutma. Diğer sistemlerde bunlar boş işlevlerdir.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum HotKey {
+    Toggle,
+    Next,
+    Prev,
+    VolumeUp,
+    VolumeDown,
+    AddToList,
+    Like,
+}
+
+/// (kısayol, işlev) — hepsi Ctrl+Alt ile
+#[cfg_attr(not(windows), allow(dead_code))]
+const HOTKEYS: [(&str, HotKey); 7] = [
+    ("Ctrl + Alt + Space", HotKey::Toggle),
+    ("Ctrl + Alt + →", HotKey::Next),
+    ("Ctrl + Alt + ←", HotKey::Prev),
+    ("Ctrl + Alt + ↑", HotKey::VolumeUp),
+    ("Ctrl + Alt + ↓", HotKey::VolumeDown),
+    ("Ctrl + Alt + D", HotKey::AddToList),
+    ("Ctrl + Alt + B", HotKey::Like),
+];
+
+pub const SUPPORTED: bool = cfg!(windows);
+
+pub use imp::*;
+
+#[cfg(windows)]
+mod imp {
+    use super::{HotKey, HOTKEYS};
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    use std::sync::Arc;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    use windows_sys::Win32::System::Power::{
+        SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_DOWN, VK_LEFT, VK_RIGHT,
+        VK_SPACE, VK_UP,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetMessageW, PostThreadMessageW, MSG, WM_HOTKEY, WM_QUIT,
+    };
+
+    fn vk(k: HotKey) -> u32 {
+        match k {
+            HotKey::Toggle => VK_SPACE as u32,
+            HotKey::Next => VK_RIGHT as u32,
+            HotKey::Prev => VK_LEFT as u32,
+            HotKey::VolumeUp => VK_UP as u32,
+            HotKey::VolumeDown => VK_DOWN as u32,
+            HotKey::AddToList => 'D' as u32,
+            HotKey::Like => 'B' as u32,
+        }
+    }
+
+    /// Kısayolları dinleyen thread; bırakılınca kısayollar geri verilir
+    pub struct HotKeys {
+        thread: Arc<AtomicU32>,
+    }
+
+    impl HotKeys {
+        /// `on` kendi thread'inden çağrılır (pencere gizliyken de)
+        pub fn start(on: impl Fn(HotKey) + Send + 'static) -> Option<Self> {
+            let thread = Arc::new(AtomicU32::new(0));
+            let t2 = thread.clone();
+            std::thread::Builder::new()
+                .name("hotkeys".into())
+                .spawn(move || unsafe {
+                    t2.store(GetCurrentThreadId(), Relaxed);
+                    let none: HWND = std::ptr::null_mut();
+                    for (i, (_, k)) in HOTKEYS.iter().enumerate() {
+                        // ses tuşları basılı tutulunca yinelensin
+                        let repeat = matches!(k, HotKey::VolumeUp | HotKey::VolumeDown);
+                        let mods = MOD_CONTROL | MOD_ALT | if repeat { 0 } else { MOD_NOREPEAT };
+                        // başka bir uygulama almışsa o kısayol sessizce atlanır
+                        RegisterHotKey(none, i as i32 + 1, mods, vk(*k));
+                    }
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, none, 0, 0) > 0 {
+                        if msg.message == WM_HOTKEY {
+                            if let Some((_, k)) = HOTKEYS.get((msg.wParam as usize).wrapping_sub(1)) {
+                                on(*k);
+                            }
+                        }
+                    }
+                    for i in 0..HOTKEYS.len() {
+                        UnregisterHotKey(none, i as i32 + 1);
+                    }
+                })
+                .ok()?;
+            Some(Self { thread })
+        }
+    }
+
+    impl Drop for HotKeys {
+        fn drop(&mut self) {
+            let id = self.thread.load(Relaxed);
+            if id != 0 {
+                unsafe {
+                    PostThreadMessageW(id, WM_QUIT, 0, 0);
+                }
+            }
+        }
+    }
+
+    /// Pencere başlığını uygulamanın üst çubuğuyla aynı renge boyar (Windows 11; eskilerde etkisiz)
+    pub fn paint_title_bar(hwnd: isize, dark: bool, bg: [u8; 3], text: [u8; 3]) {
+        const USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const CAPTION_COLOR: u32 = 35;
+        const TEXT_COLOR: u32 = 36;
+        if hwnd == 0 {
+            return;
+        }
+        let bgr = |c: [u8; 3]| c[0] as u32 | (c[1] as u32) << 8 | (c[2] as u32) << 16;
+        for (attr, v) in [
+            (USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (CAPTION_COLOR, bgr(bg)),
+            (TEXT_COLOR, bgr(text)),
+        ] {
+            unsafe {
+                DwmSetWindowAttribute(
+                    hwnd as HWND,
+                    attr as _,
+                    (&v as *const u32).cast(),
+                    std::mem::size_of::<u32>() as u32,
+                );
+            }
+        }
+    }
+
+    /// Ekran kapanmasını ve uykuyu engelle/serbest bırak (hep aynı thread'den çağrılmalı)
+    pub fn keep_awake(on: bool) {
+        unsafe {
+            SetThreadExecutionState(if on {
+                ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED
+            } else {
+                ES_CONTINUOUS
+            });
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::HotKey;
+
+    pub struct HotKeys;
+
+    impl HotKeys {
+        pub fn start(_on: impl Fn(HotKey) + Send + 'static) -> Option<Self> {
+            None
+        }
+    }
+
+    pub fn paint_title_bar(_hwnd: isize, _dark: bool, _bg: [u8; 3], _text: [u8; 3]) {}
+
+    pub fn keep_awake(_on: bool) {}
+}

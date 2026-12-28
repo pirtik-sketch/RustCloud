@@ -39,9 +39,9 @@ fn call(params: Vec<(&str, String)>, secret: &str, post: bool) -> Res<Value> {
     all.push(("format", "json".into()));
     let pairs: Vec<(&str, &str)> = all.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let resp = if post {
-        ureq::post(API).send_form(&pairs)
+        crate::net::agent().post(API).send_form(&pairs)
     } else {
-        let mut req = ureq::get(API);
+        let mut req = crate::net::agent().get(API);
         for (k, v) in &pairs {
             req = req.query(k, v);
         }

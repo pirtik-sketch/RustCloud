@@ -1,11 +1,14 @@
-//! Rust, app/home.rs, Ana Sayfa — soundcloud.com düzeni: solda raflar, sağda beğeniler/takip/geçmiş sütunu
+//! Rust, app/home.rs, Ana Sayfa — soundcloud.com düzeni: solda ruh hali çipleri, hızlı seçimler ve raflar,
+//! sağda beğeniler/takip/geçmiş sütunu. Hepsi hesapsız çalışır.
 
 use super::pages::Act;
-use super::widgets;
+use super::quickadd::{drag_sense, DragSrc};
+use super::widgets::{self, one_line};
 use super::{App, LibTab, QUICK_TAGS};
+use crate::icons::{self, Icon};
 use crate::sc::{Entry, Track};
 use crate::theme;
-use eframe::egui::{self, vec2, Align2, Color32, Rect, RichText, Sense};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense};
 
 pub(super) const CARD: f32 = 172.0;
 pub(super) const SIDE_W: f32 = 300.0;
@@ -13,17 +16,13 @@ pub(super) const SIDE_GAP: f32 = 40.0;
 
 impl App {
     pub(super) fn home(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        let mut sa = egui::ScrollArea::vertical()
-            .id_salt("home_scroll")
-            .auto_shrink(false);
-        if std::mem::take(&mut self.scroll_reset) {
-            sa = sa.vertical_scroll_offset(0.0);
-        }
-        sa.show(ui, |ui| {
+        let sa = self.page_scroll("home_scroll");
+        let out = sa.show(ui, |ui| {
             ui.add_space(28.0);
             self.two_columns(ui, acts, |s, ui, acts| s.home_main(ui, acts));
             ui.add_space(40.0);
         });
+        self.page.scroll = out.state.offset.y;
     }
 
     /// Ana içerik + (yer varsa) ana sayfanın sağ sütunu
@@ -64,51 +63,54 @@ impl App {
     }
 
     fn home_main(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        let p = theme::p();
         let card = vec2(CARD, CARD + 50.0);
-        let empty = self.me.is_none() && self.history.is_empty();
-        if empty {
-            self.home_hero(ui, acts);
-        }
+        let all = t!("Tümünü gör", "View all");
+        self.home_top(ui, acts);
+        self.quick_picks(ui, acts);
 
         if !self.home_related.is_empty() {
-            self.section_head(ui, t!("Beğendiklerine benzer", "More of what you like"), None);
+            self.section_head(ui, t!("Sana göre", "Made for you"), None);
             let list = self.home_related.clone();
             self.carousel(ui, "rel", card, list.len(), |s, ui, r, i| {
                 s.track_card(ui, r, &list, i, acts)
             });
         }
-        if !self.history.is_empty() {
+        if !self.locals.is_empty() {
+            if self.section_head(ui, t!("Listelerin", "Your playlists"), Some(all)) {
+                acts.push(Act::Lib(LibTab::Local));
+            }
+            let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
+            self.carousel(ui, "locals", card, ids.len(), |s, ui, r, i| {
+                s.local_card(ui, r, ids[i], acts)
+            });
+        }
+        if !self.follow_news.is_empty() {
             if self.section_head(
                 ui,
-                t!("Son çalınanlar", "Recently played"),
-                Some(t!("Tümünü gör", "View all")),
+                t!("Takip ettiklerinden yeni", "New from artists you follow"),
+                Some(all),
             ) {
-                acts.push(Act::Lib(LibTab::History));
+                acts.push(Act::Feed);
             }
-            let list: Vec<Track> = self.history.iter().take(20).cloned().collect();
-            self.carousel(ui, "hist", card, list.len(), |s, ui, r, i| {
+            let list: Vec<Track> = self.follow_news.iter().take(20).cloned().collect();
+            self.carousel(ui, "news", card, list.len(), |s, ui, r, i| {
                 s.track_card(ui, r, &list, i, acts)
             });
         }
-        if !self.likes_preview.is_empty() {
-            if self.section_head(
-                ui,
-                t!("Beğenilerin", "Your likes"),
-                Some(t!("Tümünü gör", "View all")),
-            ) {
+        let likes = self.likes_head(20);
+        if !likes.is_empty() {
+            if self.section_head(ui, t!("Beğenilerin", "Your likes"), Some(all)) {
                 acts.push(Act::Lib(LibTab::Likes));
             }
-            let list: Vec<Track> = self.likes_preview.iter().take(20).cloned().collect();
-            self.carousel(ui, "likes", card, list.len(), |s, ui, r, i| {
-                s.track_card(ui, r, &list, i, acts)
+            self.carousel(ui, "likes", card, likes.len(), |s, ui, r, i| {
+                s.track_card(ui, r, &likes, i, acts)
             });
         }
         if !self.lib_playlists.is_empty() {
             if self.section_head(
                 ui,
-                t!("Playlist'lerin", "Your playlists"),
-                Some(t!("Tümünü gör", "View all")),
+                t!("SoundCloud playlist'lerin", "Your SoundCloud playlists"),
+                Some(all),
             ) {
                 acts.push(Act::Lib(LibTab::Playlists));
             }
@@ -117,24 +119,22 @@ impl App {
                 s.entry_card(ui, r, &list[i], acts)
             });
         }
-        if !self.locals.is_empty() {
-            if self.section_head(
-                ui,
-                t!("Yerel listelerin", "Your local playlists"),
-                Some(t!("Tümünü gör", "View all")),
-            ) {
-                acts.push(Act::Lib(LibTab::Local));
-            }
-            let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
-            self.carousel(ui, "locals", card, ids.len(), |s, ui, r, i| {
-                s.local_card(ui, r, ids[i], acts)
+        // SoundCloud'un hazırladığı raflar (hesap gerekmez)
+        let shelves = self.discover.clone();
+        for (k, sh) in shelves.iter().enumerate() {
+            self.section_head(ui, &sh.title, None);
+            self.carousel(ui, &format!("disc{k}"), card, sh.entries.len(), |s, ui, r, i| {
+                s.entry_card(ui, r, &sh.entries[i], acts)
             });
         }
         if !self.lib_artists.is_empty() {
             if self.section_head(
                 ui,
-                t!("Takip ettiklerin", "Artists you follow"),
-                Some(t!("Tümünü gör", "View all")),
+                t!(
+                    "SoundCloud'da takip ettiklerin",
+                    "Artists you follow on SoundCloud"
+                ),
+                Some(all),
             ) {
                 acts.push(Act::Lib(LibTab::Following));
             }
@@ -144,72 +144,146 @@ impl App {
             });
         }
 
-        self.section_head(ui, t!("Keşfet", "Browse"), None);
-        ui.label(
-            RichText::new(t!(
-                "Bir türe tıkla, o türdeki parçaları arasın.",
-                "Pick a genre to search for it."
-            ))
-            .size(13.0)
-            .color(p.secondary),
-        );
-        ui.add_space(10.0);
+        self.section_head(ui, t!("Türler", "Genres"), None);
         genre_tiles(ui, acts);
     }
 
-    /// Giriş yapılmamış ve geçmiş yokken üstteki karşılama bandı
-    fn home_hero(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 230.0), Sense::hover());
+    /// Selam, yenile düğmesi ve ruh hali çipleri
+    fn home_top(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = theme::p();
-        widgets::dgradient(
-            ui.painter(),
-            r,
-            theme::darken(p.accent, 0.55),
-            Color32::from_rgb(40, 20, 60),
-        );
-        ui.painter().text(
-            r.min + vec2(32.0, 40.0),
-            Align2::LEFT_TOP,
-            t!("Bas ve dinle.", "Press play."),
-            theme::bold(34.0),
-            Color32::WHITE,
-        );
-        ui.painter().text(
-            r.min + vec2(32.0, 88.0),
-            Align2::LEFT_TOP,
-            t!(
-                "Ara, bir SoundCloud bağlantısı yapıştır ya da hesabını bağla.",
-                "Search, paste a SoundCloud link, or connect your account."
-            ),
-            theme::regular(15.0),
-            Color32::from_gray(230),
-        );
-        let br = Rect::from_min_size(r.min + vec2(32.0, 140.0), vec2(150.0, 40.0));
-        let b = ui
-            .interact(br, ui.id().with("hero_login"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect_filled(
-            br,
-            3.0,
-            if b.hovered() {
-                Color32::from_gray(235)
-            } else {
-                Color32::WHITE
-            },
-        );
-        ui.painter().text(
-            br.center(),
-            Align2::CENTER_CENTER,
-            t!("Giriş yap", "Sign in"),
-            theme::bold(14.0),
-            Color32::from_gray(20),
-        );
-        if b.clicked() {
-            acts.push(Act::Login);
+        let hour = (super::pages::now_unix() + crate::stats::local_offset()).rem_euclid(86_400) / 3600;
+        let hello = match hour {
+            5..=11 => t!("Günaydın", "Good morning"),
+            12..=17 => t!("İyi günler", "Good afternoon"),
+            18..=22 => t!("İyi akşamlar", "Good evening"),
+            _ => t!("İyi geceler", "Up late?"),
+        };
+        widgets::hrow(ui, 38.0, |ui| {
+            ui.label(RichText::new(hello).font(theme::bold(28.0)).color(p.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.home_busy > 0 {
+                    ui.spinner();
+                } else if icons::button(ui, Icon::Refresh, 32.0, false)
+                    .on_hover_text(t!("Önerileri yenile (F5)", "Refresh suggestions (F5)"))
+                    .clicked()
+                {
+                    acts.push(Act::RefreshHome);
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (tr, en, q) in MOODS {
+                let name = if crate::i18n::en() { en } else { tr };
+                if widgets::chip(ui, name, false).clicked() {
+                    acts.push(Act::Search((*q).to_owned()));
+                }
+            }
+        });
+        ui.add_space(24.0);
+    }
+
+    /// Hızlı seçimler: üç satırlık sıkışık ızgara; tıklayınca hepsi sıraya girer
+    fn quick_picks(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let p = theme::p();
+        let list = self.quick_pick_list();
+        if list.len() < 3 {
+            return;
         }
-        ui.add_space(30.0);
+        let head = t!("Hızlı seçimler", "Quick picks");
+        if self.section_head(ui, head, Some(t!("Hepsini çal", "Play all"))) {
+            acts.push(Act::PlayList(list.clone(), 0));
+        }
+        let w = ui.available_width();
+        let cols = ((w / 270.0).floor() as usize).clamp(1, 4);
+        let n = list.len().min(cols * 3);
+        let (gap, row) = (10.0, 58.0);
+        let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let rows = n.div_ceil(cols);
+        let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (row + gap)), Sense::hover());
+        for i in 0..n {
+            let t = &list[i];
+            let r = Rect::from_min_size(
+                area.min + vec2((i % cols) as f32 * (cw + gap), (i / cols) as f32 * (row + gap)),
+                vec2(cw, row),
+            );
+            let resp = ui.interact(r, ui.id().with(("qp", t.id, i)), drag_sense(ui));
+            self.drag_source(&resp, t, DragSrc::Other);
+            let hov = ui.rect_contains_pointer(r) && self.drag.is_none();
+            ui.painter()
+                .rect_filled(r, theme::r(2.0, 10.0), if hov { p.surface_hi } else { p.card });
+            let art = Rect::from_min_size(r.min, vec2(row, row));
+            let tex = t.art_url("t67x67").and_then(|u| self.art_tex(&u));
+            widgets::art(ui, art.shrink(theme::r(0.0, 6.0)), tex, t.id, 0.0, false);
+            let is_cur = self.current_id() == Some(t.id);
+            if hov {
+                ui.painter().circle_filled(art.center(), 15.0, p.accent);
+                icons::paint(
+                    ui.painter(),
+                    if is_cur && self.is_playing() {
+                        Icon::Pause
+                    } else {
+                        Icon::Play
+                    },
+                    Rect::from_center_size(art.center() + vec2(1.0, 0.0), vec2(10.0, 12.0)),
+                    p.on_accent,
+                );
+            }
+            let has = self.in_lists.contains(&t.id);
+            let tw = r.right() - art.right() - 12.0 - if hov || has { 34.0 } else { 0.0 };
+            let c = if is_cur { p.accent } else { p.text };
+            ui.painter().galley(
+                pos2(art.right() + 6.0, r.center().y - 17.0),
+                one_line(ui, t.title(), theme::bold(13.0), c, tw),
+                c,
+            );
+            ui.painter().galley(
+                pos2(art.right() + 6.0, r.center().y + 2.0),
+                one_line(ui, t.artist(), theme::regular(12.0), p.secondary, tw),
+                p.secondary,
+            );
+            resp.context_menu(|ui| self.track_menu(ui, t, None, acts));
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                acts.push(Act::PlayList(list.clone(), i));
+            }
+            if hov || has {
+                let br = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
+                let id = ui.id().with(("qp_add", t.id, i));
+                self.add_button(ui, br, t, id, false);
+            }
+        }
+        ui.add_space(22.0);
+    }
+
+    /// Geçmiş, beğeniler ve önerilerden dönüşümlü seçki (tekrarsız)
+    fn quick_pick_list(&self) -> Vec<Track> {
+        let (h, l, r) = (&self.history, &self.likes, &self.home_related);
+        let mut out: Vec<Track> = Vec::new();
+        for i in 0..12 {
+            for t in [h.get(i), l.get(i), r.get(i)].into_iter().flatten() {
+                if out.iter().all(|x| x.id != t.id) && t.is_playable() {
+                    out.push(t.clone());
+                }
+            }
+        }
+        out.truncate(12);
+        out
     }
 }
+
+/// (Türkçe ad, İngilizce ad, arama)
+const MOODS: &[(&str, &str, &str)] = &[
+    ("Odaklan", "Focus", "focus ambient"),
+    ("Rahatla", "Relax", "chill lofi"),
+    ("Enerji", "Energy", "workout phonk"),
+    ("Parti", "Party", "party house mix"),
+    ("Uyku", "Sleep", "sleep piano"),
+    ("Yolculuk", "Road trip", "night drive synthwave"),
+    ("Hüzün", "Sad", "sad slowed"),
+    ("Aşk", "Romance", "r&b love"),
+    ("Oyun", "Gaming", "gaming drum and bass"),
+];
 
 /// "Keşfet" tür kutucukları (satıra sığdığı kadar)
 pub(super) fn genre_tiles(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
@@ -234,7 +308,8 @@ pub(super) fn genre_tiles(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let base = widgets::placeholder(seed);
         widgets::dgradient(ui.painter(), r, theme::darken(base, 0.6), base);
         if resp.hovered() {
-            ui.painter().rect_filled(r, 0.0, Color32::from_white_alpha(18));
+            ui.painter()
+                .rect_filled(r, theme::r(0.0, 14.0), Color32::from_white_alpha(18));
         }
         ui.painter().text(
             r.left_bottom() + vec2(14.0, -14.0),

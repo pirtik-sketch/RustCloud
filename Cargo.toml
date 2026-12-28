@@ -1,6 +1,6 @@
 [package]
 name = "rustcloud"
-version = "0.2.1"
+version = "0.9.0"
 edition = "2021"
 description = "Lightweight native SoundCloud client (no webview)"
 license = "MIT"
@@ -12,8 +12,8 @@ eframe = "0.29"
 # rodio 0.20 yalnızca çıkış/miks için; çözme doğrudan symphonia ile (src/audio.rs)
 rodio = { version = "0.20", default-features = false }
 symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3"] }
-# blocking HTTP + rustls, tokio yok
-ureq = { version = "2.10", features = ["json"] }
+# blocking HTTP + rustls, tokio yok; socks-proxy: ayarlardaki SOCKS5 vekil sunucu
+ureq = { version = "2.10", features = ["json", "socks-proxy"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sys-locale = "0.3"
@@ -33,10 +33,18 @@ strip = true
 [profile.dev.package."*"]
 opt-level = 2
 
-# Windows: tepsi simgesi ve pencere gizle/göster
+# Windows: tepsi simgesi, pencere gizle/göster, her yerden kısayollar, başlık çubuğu rengi, ekranı açık tutma
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Time"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_System_Power",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # exe dosyasına simge gömmek için (yalnızca Windows'ta derlerken)
 [target.'cfg(windows)'.build-dependencies]

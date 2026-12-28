@@ -1,105 +1,150 @@
-//! Rust, app/settings_page.rs, Ayarlar sayfası (aranabilir bölümler/satırlar), giriş ve kısayollar pencereleri
+//! Rust, app/settings_page.rs, Ayarlar sayfası (aranabilir bölümler/satırlar), giriş ve kısayollar pencereleri.
+//! Ekolayzer ve efektler burada değil, alt çubuğun sağındaki panelde; ayarlarda yalnızca oraya giden düğmeler var.
 
-use super::widgets;
+use super::eqpanel::SoundTab;
+use super::widgets::{self, toggle};
 use super::App;
 use crate::discord::Discord;
-use crate::eq::{BAND_LABELS, MAX_DB, PRESETS};
 use crate::i18n::{self, LangPref};
-use crate::settings::{Autostart, BarViz, ThemePref};
-use crate::theme::{self, ACCENTS};
-use eframe::egui::{self, vec2, Align, Color32, Frame, Layout, Margin, RichText, Sense, Stroke};
+use crate::settings::{Autostart, BarViz, StartPage, ThemePref};
+use crate::theme::{self, Look, ACCENTS};
+use crate::winext;
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Color32, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
+};
 
-/// Bir satır: başlık, açıklama (arama için) ve sağdaki kontrol
-fn row(ui: &mut egui::Ui, filter: &str, title: &str, desc: &str, control: impl FnOnce(&mut egui::Ui)) {
-    if !matches(filter, &[title, desc]) {
-        return;
+type Control = Box<dyn FnOnce(&mut App, &mut egui::Ui)>;
+
+/// Ayar satırı: başlık, açıklama (aramada ikisine de bakılır) ve kontrol
+struct Row {
+    title: String,
+    desc: String,
+    /// kontrol sağda değil, altta tam genişlikte
+    wide: bool,
+    control: Control,
+}
+
+fn row(title: &str, desc: &str, control: impl FnOnce(&mut App, &mut egui::Ui) + 'static) -> Row {
+    Row {
+        title: title.to_owned(),
+        desc: desc.to_owned(),
+        wide: false,
+        control: Box::new(control),
     }
-    let p = theme::p();
-    ui.horizontal(|ui| {
-        ui.set_min_height(44.0);
-        let w = (ui.available_width() - 280.0).max(200.0);
-        ui.allocate_ui_with_layout(vec2(w, 44.0), Layout::top_down(Align::Min), |ui| {
-            ui.label(RichText::new(title).size(15.0).color(p.text));
-            if !desc.is_empty() {
-                ui.label(RichText::new(desc).size(13.0).color(p.secondary));
-            }
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), control);
-    });
-    ui.add_space(10.0);
+}
+
+fn wide(title: &str, desc: &str, control: impl FnOnce(&mut App, &mut egui::Ui) + 'static) -> Row {
+    Row {
+        wide: true,
+        ..row(title, desc, control)
+    }
+}
+
+/// Yalnızca bir ayarı açıp kapatan satır
+fn switch(title: &str, desc: &str, get: fn(&mut crate::settings::Settings) -> &mut bool) -> Row {
+    row(title, desc, move |a, ui| {
+        if toggle(ui, get(&mut a.settings)).changed() {
+            a.apply_fx();
+            a.save_settings();
+        }
+    })
 }
 
 fn matches(filter: &str, texts: &[&str]) -> bool {
     filter.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(filter))
 }
 
-/// Bölüm kartı; içinde görünür satır yoksa çizilmez
-fn section(
-    ui: &mut egui::Ui,
-    filter: &str,
-    title: &str,
-    rows: &[(&str, &str)],
-    body: impl FnOnce(&mut egui::Ui),
-) {
-    let any = matches(filter, &[title]) || rows.iter().any(|(t, d)| matches(filter, &[t, d]));
-    if !any {
-        return;
-    }
-    let p = theme::p();
-    ui.add_space(10.0);
-    ui.label(RichText::new(title).font(theme::bold(18.0)).color(p.text));
-    ui.add_space(8.0);
-    Frame::none()
-        .fill(if p.dark {
-            theme::mix(p.bg, p.surface, 0.45)
-        } else {
-            p.card
-        })
-        .stroke(Stroke::new(1.0_f32, p.outline))
-        .rounding(10.0)
-        .inner_margin(Margin {
-            left: 20.0,
-            right: 20.0,
-            top: 16.0,
-            bottom: 6.0,
-        })
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width().min(820.0));
-            body(ui);
-        });
-    ui.add_space(8.0);
-}
-
-fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let p = theme::p();
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-        resp.mark_changed();
-    }
-    let t = ui.ctx().animate_bool(resp.id, *on);
-    let bg = theme::mix(p.faint, p.accent, t);
-    ui.painter().rect_filled(rect, 12.0, bg);
-    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
-    ui.painter()
-        .circle_filled(egui::pos2(x, rect.center().y), 9.0, Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+fn link(ui: &mut egui::Ui, url: &str) {
+    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
 }
 
 impl App {
+    /// Bölüm kartı; süzgece uyan satır yoksa çizilmez. Bölüm adı uyuyorsa tüm satırlar görünür.
+    fn section(&mut self, ui: &mut egui::Ui, filter: &str, title: &str, rows: Vec<Row>) -> bool {
+        let all = matches(filter, &[title]);
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .filter(|r| all || matches(filter, &[&r.title, &r.desc]))
+            .collect();
+        if rows.is_empty() {
+            return false;
+        }
+        let p = theme::p();
+        ui.add_space(12.0);
+        ui.label(RichText::new(title).font(theme::bold(18.0)).color(p.text));
+        ui.add_space(8.0);
+        Frame::none()
+            .fill(if p.classic && p.dark {
+                theme::mix(p.bg, p.surface, 0.45)
+            } else {
+                p.card
+            })
+            .stroke(Stroke::new(1.0_f32, p.outline))
+            .rounding(theme::r(10.0, 14.0))
+            .inner_margin(Margin {
+                left: 20.0,
+                right: 20.0,
+                top: 14.0,
+                bottom: 4.0,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width().min(860.0));
+                for r in rows {
+                    self.draw_row(ui, r);
+                }
+            });
+        ui.add_space(8.0);
+        true
+    }
+
+    fn draw_row(&mut self, ui: &mut egui::Ui, r: Row) {
+        let p = theme::p();
+        let label = |ui: &mut egui::Ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(&r.title).size(15.0).color(p.text));
+            if !r.desc.is_empty() {
+                ui.label(RichText::new(&r.desc).size(12.5).color(p.secondary));
+            }
+        };
+        if r.wide {
+            label(ui);
+            ui.add_space(8.0);
+            (r.control)(self, ui);
+        } else {
+            ui.horizontal(|ui| {
+                ui.set_min_height(42.0);
+                let w = (ui.available_width() - 330.0).max(200.0);
+                // açıklaması olmayan satırda ad, anahtarla aynı hizada
+                let layout = if r.desc.is_empty() {
+                    Layout::left_to_right(Align::Center)
+                } else {
+                    Layout::top_down(Align::Min)
+                };
+                ui.allocate_ui_with_layout(vec2(w, 42.0), layout, |ui| {
+                    ui.set_min_height(42.0);
+                    label(ui)
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // kaydırıcı ile yanındaki değer kutusu aynı hizada dursun
+                    ui.spacing_mut().interact_size.y = 28.0;
+                    (r.control)(self, ui)
+                });
+            });
+        }
+        ui.add_space(12.0);
+    }
+
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
-        let mut changed = false;
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("settings")
-            .auto_shrink(false);
-        if std::mem::take(&mut self.scroll_reset) {
-            scroll = scroll.vertical_scroll_offset(0.0);
-        }
-        scroll.show(ui, |ui| {
-            ui.set_max_width(860.0);
-            ui.add_space(12.0);
-            ui.label(RichText::new(t!("Ayarlar", "Settings")).font(theme::bold(30.0)).color(p.text));
+        let sa = self.page_scroll("settings");
+        let out = sa.show(ui, |ui| {
+            ui.set_max_width(900.0);
+            ui.add_space(18.0);
+            ui.label(
+                RichText::new(t!("Ayarlar", "Settings"))
+                    .font(theme::bold(30.0))
+                    .color(p.text),
+            );
             ui.add_space(10.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.settings_filter)
@@ -108,455 +153,848 @@ impl App {
                     .margin(vec2(12.0, 8.0)),
             );
             let f = self.settings_filter.trim().to_lowercase();
-            let f = f.as_str();
+            let sections = [
+                (t!("Görünüm", "Appearance"), self.rows_look()),
+                (t!("Oynatma", "Playback"), self.rows_playback()),
+                (t!("Ses", "Sound"), self.rows_sound()),
+                (t!("Listeler ve veriler", "Playlists & data"), self.rows_data()),
+                (t!("Uygulama", "Application"), self.rows_app()),
+                (t!("Bağlantılar", "Connections"), self.rows_connections()),
+                (t!("Güncelleme ve hakkında", "Updates & about"), self.rows_about()),
+            ];
+            let mut any = false;
+            for (title, rows) in sections {
+                any |= self.section(ui, &f, title, rows);
+            }
+            if !any {
+                ui.add_space(30.0);
+                ui.label(
+                    RichText::new(tf!(
+                        "“{}” için ayar yok",
+                        "No settings for “{}”",
+                        self.settings_filter.trim()
+                    ))
+                    .font(theme::bold(18.0))
+                    .color(p.text),
+                );
+                ui.label(
+                    RichText::new(t!(
+                        "Daha az kelime dene ya da yazımı kontrol et.",
+                        "Try fewer words, or check the spelling."
+                    ))
+                    .color(p.secondary),
+                );
+            }
+            ui.add_space(40.0);
+        });
+        self.page.scroll = out.state.offset.y;
+    }
 
-            // ---- Hesap
-            section(ui, f, t!("Hesap", "Account"), &[(t!("Oturum", "Session"), "")], |ui| {
-                if let Some(me) = self.me.clone() {
-                    ui.horizontal(|ui| {
-                        let url = me.avatar_url.as_ref().map(|u| u.replacen("-large.", "-t67x67.", 1));
-                        let tex = url.as_deref().and_then(|u| self.art_tex(u));
-                        let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
-                        widgets::art(ui, r, tex, me.id, 0.0, true);
-                        ui.vertical(|ui| {
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(&me.username).font(theme::bold(16.0)).color(p.text));
-                            ui.label(RichText::new(tf!("{} olarak bağlandı", "Connected as {}", me.username)).size(12.0).color(p.secondary));
-                            ui.label(
-                                RichText::new(tf!(
-                                    "{} takipçi · {} takip",
-                                    "{} followers · {} following",
-                                    crate::util::fmt_count(me.followers_count.unwrap_or(0)),
-                                    crate::util::fmt_count(me.followings_count.unwrap_or(0))
-                                ))
-                                .size(12.0)
-                                .color(p.secondary),
-                            );
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::pill(ui, t!("Oturumu kapat", "Sign out"), false).clicked() {
-                                self.logout();
+    fn rows_look(&self) -> Vec<Row> {
+        let classic = self.settings.look == Look::Classic;
+        let mut v = vec![
+            wide(
+                t!("Tema", "Theme"),
+                t!(
+                    "Düzen hep SoundCloud'unki; değişen yalnızca renkler ve köşeler. “Klasik” eski düz görünümdür.",
+                    "The layout is always SoundCloud's; only colours and corners change. “Classic” is the old flat look."
+                ),
+                |a, ui| a.look_cards(ui),
+            ),
+            row(
+                t!("Koyu / açık", "Dark / light"),
+                t!("Açık, koyu ya da sistem görünümü.", "Light, dark or follow the system."),
+                |a, ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for t in [ThemePref::Light, ThemePref::Dark, ThemePref::System] {
+                        if widgets::chip(ui, theme_label(t), a.settings.theme == t).clicked() {
+                            a.settings.theme = t;
+                            a.apply_theme();
+                            a.save_settings();
+                        }
+                    }
+                },
+            ),
+            row(
+                t!("Vurgu rengi", "Accent colour"),
+                t!("Düğmelerin ve dalga formunun rengi.", "Colour of buttons and the waveform."),
+                |a, ui| a.accent_row(ui),
+            ),
+            row(
+                t!("Rengi kapaktan al", "Accent from the cover"),
+                t!("Vurgu rengi çalan parçanın kapağına uysun.", "The accent follows the playing track's cover."),
+                |a, ui| {
+                    if toggle(ui, &mut a.settings.accent_art).changed() {
+                        a.apply_theme();
+                        a.save_settings();
+                    }
+                },
+            ),
+        ];
+        if !classic {
+            v.push(row(
+                t!("Arka planda kapak", "Cover in the background"),
+                t!(
+                    "Çalan parçanın bulanık kapağı pencerenin arkasında süzülür.",
+                    "The playing track's blurred cover drifts behind the window."
+                ),
+                |a, ui| {
+                    if toggle(ui, &mut a.settings.ambient).changed() {
+                        a.apply_theme();
+                        a.save_settings();
+                    }
+                },
+            ));
+            v.push(switch(
+                t!("Arka plan müzikle oynasın", "Background moves with the music"),
+                t!(
+                    "Kapatırsan durağan kalır, işlemciyi daha az yorar.",
+                    "Turn off for a still background and less CPU use."
+                ),
+                |s| &mut s.ambient_motion,
+            ));
+        }
+        v.extend([
+            switch(
+                t!(
+                    "Sayfa başlığı kapağın renginde",
+                    "Page headers in the cover's colour"
+                ),
+                "",
+                |s| &mut s.art_color,
+            ),
+            switch(
+                t!("Kompakt parça listesi", "Compact track list"),
+                t!(
+                    "Her parçayı kapaksız, tek satırda göster.",
+                    "Show each track on one line without a cover."
+                ),
+                |s| &mut s.compact,
+            ),
+            row(
+                t!("Arayüz büyüklüğü", "Interface size"),
+                t!("Ctrl + ve Ctrl − ile de değişir.", "Also with Ctrl + and Ctrl −."),
+                |a, ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for z in [1.5f32, 1.25, 1.1, 1.0, 0.9] {
+                        let on = (a.settings.zoom - z).abs() < 0.01;
+                        if widgets::chip(ui, &format!("%{:.0}", z * 100.0), on).clicked() {
+                            ui.ctx().set_zoom_factor(z);
+                        }
+                    }
+                },
+            ),
+            row(
+                t!("Oynatıcı çubuğu görselleştiricisi", "Player bar visualizer"),
+                t!(
+                    "Alt çubukta küçük spektrum ya da dalga.",
+                    "A small spectrum or waveform in the player bar."
+                ),
+                |a, ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for v in [BarViz::Wave, BarViz::Spectrum, BarViz::Off] {
+                        if widgets::chip(ui, viz_label(v), a.settings.bar_viz == v).clicked() {
+                            a.settings.bar_viz = v;
+                            a.save_settings();
+                        }
+                    }
+                },
+            ),
+            row(t!("Dil", "Language"), "Türkçe, English", |a, ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for l in [LangPref::English, LangPref::Turkish, LangPref::System] {
+                    if widgets::chip(ui, lang_label(l), a.settings.lang == l).clicked() {
+                        a.settings.lang = l;
+                        i18n::apply(l);
+                        a.save_settings();
+                    }
+                }
+            }),
+            row(
+                t!("Açılış sayfası", "Start page"),
+                t!(
+                    "RustCloud açılınca hangi sayfa gelsin.",
+                    "Which page to show when RustCloud opens."
+                ),
+                |a, ui| {
+                    egui::ComboBox::from_id_salt("start_page")
+                        .selected_text(start_label(a.settings.start_page))
+                        .show_ui(ui, |ui| {
+                            for s in [
+                                StartPage::Home,
+                                StartPage::Feed,
+                                StartPage::Library,
+                                StartPage::Likes,
+                                StartPage::Lists,
+                            ] {
+                                if ui
+                                    .selectable_value(&mut a.settings.start_page, s, start_label(s))
+                                    .changed()
+                                {
+                                    a.save_settings();
+                                }
                             }
                         });
-                    });
-                    ui.add_space(10.0);
+                },
+            ),
+        ]);
+        v
+    }
+
+    /// Tema kartları: küçük önizleme + ad
+    fn look_cards(&mut self, ui: &mut egui::Ui) {
+        let p = theme::p();
+        let gap = 10.0;
+        let cols = if ui.available_width() > 640.0 { 6.0 } else { 3.0 };
+        let w = (ui.available_width() - gap * (cols - 1.0)) / cols;
+        let rows = (Look::ALL.len() as f32 / cols).ceil();
+        let (area, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), rows * (96.0 + gap)), Sense::hover());
+        for (i, look) in Look::ALL.into_iter().enumerate() {
+            let (c, r) = (i as f32 % cols, (i as f32 / cols).floor());
+            let card = Rect::from_min_size(area.min + vec2(c * (w + gap), r * (96.0 + gap)), vec2(w, 96.0));
+            let resp = ui
+                .interact(card, ui.id().with(("look", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let sel = self.settings.look == look;
+            let rad = if look == Look::Classic { 2.0 } else { 10.0 };
+            let mini = Rect::from_min_size(card.min, vec2(w, 68.0));
+            let base = look.base();
+            let pt = ui.painter();
+            if look == Look::Classic || look == Look::Amoled {
+                pt.rect_filled(mini, rad, base);
+            } else {
+                let glow = theme::mix(base, p.accent, 0.45);
+                widgets::vgradient_round(pt, mini, rad, glow, base);
+            }
+            // küçücük bir RustCloud: iki kapak, bir satır, alt çubuk
+            let ink = Color32::from_white_alpha(46);
+            for k in 0..3 {
+                let q = Rect::from_min_size(mini.min + vec2(10.0 + k as f32 * 24.0, 12.0), vec2(19.0, 19.0));
+                pt.rect_filled(q, rad * 0.3, ink);
+            }
+            let bar = Rect::from_min_max(pos2(mini.left(), mini.bottom() - 15.0), mini.max);
+            pt.rect_filled(
+                bar,
+                egui::Rounding {
+                    sw: rad,
+                    se: rad,
+                    ..egui::Rounding::ZERO
+                },
+                Color32::from_black_alpha(110),
+            );
+            pt.circle_filled(pos2(bar.left() + 13.0, bar.center().y), 4.0, p.accent);
+            let line = Rect::from_min_max(
+                pos2(bar.left() + 24.0, bar.center().y - 1.0),
+                pos2(bar.right() - 10.0, bar.center().y + 1.0),
+            );
+            pt.rect_filled(line, 1.0, ink);
+            pt.rect_filled(
+                Rect::from_min_size(line.min, vec2(line.width() * 0.45, 2.0)),
+                1.0,
+                p.accent,
+            );
+            if sel || resp.hovered() {
+                pt.rect_stroke(
+                    mini.expand(2.0),
+                    rad + 2.0,
+                    Stroke::new(2.0_f32, if sel { p.accent } else { p.faint }),
+                );
+            }
+            pt.text(
+                pos2(card.center().x, card.bottom() - 9.0),
+                Align2::CENTER_CENTER,
+                look.name(),
+                if sel {
+                    theme::bold(12.0)
                 } else {
-                    row(ui, "", t!("Giriş yapılmadı", "Not signed in"), t!("Beğenilerin, playlist'lerin ve akışın için giriş yap.", "Sign in for your likes, playlists and feed."), |ui| {
-                        if widgets::pill(ui, t!("Giriş yap", "Sign in"), true).clicked() {
-                            self.login_open = true;
+                    theme::regular(12.0)
+                },
+                if sel { p.text } else { p.secondary },
+            );
+            if resp.clicked() {
+                self.settings.look = look;
+                self.apply_theme();
+                self.save_settings();
+            }
+        }
+    }
+
+    fn accent_row(&mut self, ui: &mut egui::Ui) {
+        let p = theme::p();
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // istediğin renk
+        let mut c = theme::from_u32(self.settings.accent);
+        if ui
+            .color_edit_button_srgba(&mut c)
+            .on_hover_text(t!("Başka renk seç", "Pick any colour"))
+            .changed()
+        {
+            self.settings.accent = theme::rgb_u32(c);
+            self.apply_theme();
+            self.save_settings();
+        }
+        for (tr, en, c) in ACCENTS.iter().rev() {
+            let sel = self.settings.accent == theme::rgb_u32(*c);
+            let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+            ui.painter().circle_filled(r.center(), 10.0, *c);
+            if sel {
+                ui.painter()
+                    .circle_stroke(r.center(), 12.0, Stroke::new(2.0_f32, p.text));
+            }
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if i18n::en() { *en } else { *tr })
+                .clicked()
+            {
+                self.settings.accent = theme::rgb_u32(*c);
+                self.apply_theme();
+                self.save_settings();
+            }
+        }
+    }
+
+    fn rows_playback(&self) -> Vec<Row> {
+        let mut v = vec![
+            switch(
+                t!("Otomatik oynatma", "Autoplay"),
+                t!("Liste bitince benzer parçaları çalmaya devam et.", "Keep playing similar tracks when your music ends."),
+                |s| &mut s.autoplay,
+            ),
+            row(
+                t!("Kaldığın yerden devam et", "Resume where you left off"),
+                t!("Açılışta son sırayı ve parçayı geri getir; oynata basınca kaldığı saniyeden sürer.", "Bring back your last queue and track on start; press play to continue from the same second."),
+                |a, ui| {
+                    if toggle(ui, &mut a.settings.resume).changed() {
+                        a.save_settings();
+                        if !a.settings.resume {
+                            crate::local::save_resume(&crate::local::Resume::default());
                         }
-                    });
-                }
-                row(ui, f, t!("Oturum", "Session"), t!("Anahtar yalnızca bu bilgisayarda saklanır.", "The token is stored only on this computer."), |ui| {
+                    }
+                },
+            ),
+            row(
+                t!("Geçişli çalma", "Crossfade"),
+                t!("Parça biterken sıradaki üst üste binerek başlasın. 0 = geçiş yok, yine de boşluksuz (gapless) çalar.", "Overlap the end of a track with the next one. 0 = no overlap, still gapless."),
+                |a, ui| {
+                    let s = ui.add(egui::Slider::new(&mut a.settings.crossfade, 0..=12).suffix(t!(" sn", " s")));
+                    if s.drag_stopped() || (s.changed() && !s.dragged()) {
+                        a.save_settings();
+                    }
+                },
+            ),
+            switch(
+                t!("Sondaki sessizliği atla", "Skip silent endings"),
+                t!("Müzik bitip parça sürüyorsa beklemeden sıradakine geç.", "Move on when the music is over but the track isn't."),
+                |s| &mut s.skip_silence,
+            ),
+            row(
+                t!("Akıllı karıştırma", "Smart shuffle"),
+                t!("Karıştırırken araya çalana benzer parçalar da girsin.", "Mix in tracks like the one playing while shuffling."),
+                |a, ui| {
+                    let mut on = a.settings.smart_shuffle;
+                    if toggle(ui, &mut on).changed() {
+                        a.settings.smart_shuffle = on;
+                        a.save_settings();
+                        if a.shuffle {
+                            a.set_smart_shuffle(on);
+                        }
+                    }
+                },
+            ),
+            switch(
+                t!("Müstehcen sözlü parçaları gizle", "Hide explicit tracks"),
+                t!("“E” işaretli parçalar listelerde, aramada ve sırada görünmez (sanatçı işaretlemişse).", "Tracks marked “E” stay out of lists, search and the queue (when the artist marked them)."),
+                |s| &mut s.hide_explicit,
+            ),
+            row(
+                t!("Uyku zamanlayıcısı", "Sleep timer"),
+                t!("Belirli bir süre sonra ya da parça bitince durdur.", "Stop after a while or when the track ends."),
+                |a, ui| a.sleep_button(ui),
+            ),
+        ];
+        if !self.blocked.is_empty() {
+            v.push(row(
+                t!("Önerilmeyenler", "Blocked from suggestions"),
+                &tf!(
+                    "“Bunu önerme” dediğin {} parça ve sanatçı.",
+                    "{} tracks and artists you chose not to see.",
+                    self.blocked.len()
+                ),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Hepsini geri al", "Allow all again"), false).clicked() {
+                        a.blocked.clear();
+                        crate::local::save_blocked(&a.blocked);
+                    }
+                },
+            ));
+        }
+        v
+    }
+
+    fn rows_sound(&self) -> Vec<Row> {
+        vec![
+            row(
+                t!("Ekolayzer", "Equalizer"),
+                t!("Sağ alttaki sürgü simgesinde: 10 bant, hazır ayarlar (bas, tiz, vokal). Kısayol Ctrl+E.", "In the slider icon at the bottom right: 10 bands and presets (bass, treble, vocal). Shortcut Ctrl+E."),
+                |a, ui| {
+                    if widgets::accent_button(ui, t!("Aç", "Open")).clicked() {
+                        a.sound = Some(SoundTab::Eq);
+                    }
+                },
+            ),
+            row(
+                t!("Hız ve efektler", "Speed and effects"),
+                t!("Nightcore, slowed + reverb, 8D, ton (transpoze), vokal kısma, yankı.", "Nightcore, slowed + reverb, 8D, pitch (transpose), vocal cut, reverb."),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
+                        a.sound = Some(SoundTab::Fx);
+                    }
+                },
+            ),
+            switch(
+                t!("Ses seviyesini eşitle", "Even out volume"),
+                t!("Kısık ve gürültülü parçalar aynı yükseklikte çalar (-14 LUFS).", "Quiet and loud tracks play at the same level (-14 LUFS)."),
+                |s| &mut s.normalize,
+            ),
+            row(
+                t!("Ses çıkışı", "Audio output"),
+                t!("Varsayılanda bırakırsan kulaklık takınca kendiliğinden oraya geçer.", "Leave it on the default to follow your headphones automatically."),
+                |a, ui| {
+                    let id = egui::Id::new("devices");
+                    let list: Vec<String> = ui
+                        .data(|d| d.get_temp(id))
+                        .unwrap_or_else(crate::player::output_devices);
+                    ui.data_mut(|d| d.insert_temp(id, list.clone()));
+                    let def = t!("Sistem varsayılanı", "System default");
+                    let cur = if a.settings.output_device.is_empty() {
+                        def.to_owned()
+                    } else {
+                        a.settings.output_device.clone()
+                    };
+                    let before = a.settings.output_device.clone();
+                    egui::ComboBox::from_id_salt("audio_out")
+                        .selected_text(cur)
+                        .width(250.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut a.settings.output_device, String::new(), def);
+                            for d in &list {
+                                ui.selectable_value(&mut a.settings.output_device, d.clone(), d);
+                            }
+                        });
+                    if a.settings.output_device != before {
+                        a.player.set_device(&a.settings.output_device);
+                        a.save_settings();
+                    }
+                },
+            ),
+        ]
+    }
+
+    fn rows_data(&self) -> Vec<Row> {
+        vec![
+            row(
+                t!("“+” hangi listeye eklesin", "Where “+” adds"),
+                t!("Parçaların üstündeki “+” ve Ctrl+D tek tuşla bu listeye ekler.", "The “+” on tracks and Ctrl+D add here with one click."),
+                |a, ui| {
+                    let names = a.local_names();
+                    let cur = a.quick_target();
+                    let text = names
+                        .iter()
+                        .find(|n| Some(n.0) == cur)
+                        .map_or(t!("Favorilerim (yeni)", "My favourites (new)"), |n| n.1.as_str());
+                    egui::ComboBox::from_id_salt("quick_list")
+                        .selected_text(text)
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &names {
+                                if ui.selectable_label(Some(*id) == cur, name).clicked() {
+                                    a.settings.quick_list = Some(*id);
+                                    a.save_settings();
+                                }
+                            }
+                        });
+                },
+            ),
+            row(
+                t!("Spotify / YouTube'dan aktar", "Import from Spotify / YouTube"),
+                t!("Herkese açık liste bağlantısı, CSV, M3U ya da düz metin; SoundCloud'da eşleştirilir.", "A public playlist link, CSV, M3U or plain text, matched on SoundCloud."),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Aktar", "Import"), false).clicked() {
+                        a.open_importer(String::new());
+                    }
+                },
+            ),
+            row(
+                t!("Yedek", "Backup"),
+                t!("Listelerin, beğenilerin ve takiplerin tek dosyada. Geri yüklemek için dosyayı pencereye bırak.", "Your playlists, likes and follows in one file. Drop the file on the window to restore."),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Yedekle", "Back up"), false).clicked() {
+                        a.export_backup();
+                    }
+                },
+            ),
+            row(
+                t!("Önbellek", "Cache"),
+                t!("Son çalınan parçalar diskte tutulur; tekrar çalınca anında başlar. 0 = kapalı.", "Recently played tracks are kept on disk and start instantly next time. 0 = off."),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Temizle", "Clear"), false).clicked() {
+                        crate::cache::clear();
+                        a.cache_usage = None;
+                        a.clear_art();
+                        a.notify(t!("Önbellek temizlendi", "Cache cleared"), false);
+                    }
+                    let (n, bytes) = *a.cache_usage.get_or_insert_with(crate::cache::usage);
+                    ui.label(
+                        RichText::new(tf!("{} · {} MB", "{} · {} MB", n, bytes / (1024 * 1024)))
+                            .size(12.0)
+                            .color(theme::p().secondary),
+                    );
+                    ui.spacing_mut().slider_width = 80.0;
+                    let s = ui.add(egui::Slider::new(&mut a.settings.cache_tracks, 0..=100));
+                    if s.drag_stopped() || (s.changed() && !s.dragged()) {
+                        a.save_settings();
+                        crate::cache::prune(a.settings.cache_tracks as usize);
+                        a.cache_usage = None;
+                    }
+                },
+            ),
+            row(
+                t!("Veri klasörü", "Data folder"),
+                t!("Ayarlar, listeler ve geçmiş yalnızca bu bilgisayarda durur.", "Settings, playlists and history stay only on this computer."),
+                |_, ui| {
                     if widgets::pill(ui, t!("Klasörü aç", "Open folder"), false).clicked() {
                         if let Some(dir) = crate::session::config_dir() {
                             let _ = std::fs::create_dir_all(&dir);
-                            self.ctx.open_url(egui::OpenUrl::new_tab(format!("file://{}", dir.display())));
+                            link(ui, &format!("file://{}", dir.display()));
                         }
                     }
-                });
-            });
-
-            // ---- Oynatma
-            section(
-                ui,
-                f,
-                t!("Oynatma", "Playback"),
-                &[
-                    (t!("Otomatik oynatma", "Autoplay"), ""),
-                    (t!("Kaldığın yerden devam et", "Resume where you left off"), ""),
-                    (t!("Geçişli çalma", "Crossfade"), "gapless"),
-                    (t!("Çalma hızı", "Playback speed"), "nightcore slowed"),
-                    (t!("Önbellek", "Cache"), "offline"),
-                    (t!("Uyku zamanlayıcısı", "Sleep timer"), ""),
-                ],
-                |ui| {
-                    row(ui, f, t!("Otomatik oynatma", "Autoplay"), t!("Liste bitince benzer parçaları çalmaya devam et.", "Keep playing similar tracks when your music ends."), |ui| {
-                        changed |= toggle(ui, &mut self.settings.autoplay).changed();
-                    });
-                    row(ui, f, t!("Kaldığın yerden devam et", "Resume where you left off"), t!("Açılışta son sırayı ve parçayı geri getir; oynata basınca kaldığı saniyeden sürer.", "Bring back your last queue and track on start; press play to continue from the same second."), |ui| {
-                        if toggle(ui, &mut self.settings.resume).changed() {
-                            changed = true;
-                            if !self.settings.resume {
-                                crate::local::save_resume(&crate::local::Resume::default());
-                            }
-                        }
-                    });
-                    row(ui, f, t!("Geçişli çalma", "Crossfade"), t!("Parça biterken sıradaki üst üste binerek başlasın. 0 = geçiş yok, yine de boşluksuz çalar (sıradaki önceden indirilir).", "Overlap the end of a track with the next one. 0 = no overlap, still gapless (the next track is fetched early)."), |ui| {
-                        let s = ui.add(egui::Slider::new(&mut self.settings.crossfade, 0..=12).suffix(t!(" sn", " s")));
-                        changed |= s.drag_stopped() || (s.changed() && !s.dragged());
-                    });
-                    row(ui, f, t!("Çalma hızı", "Playback speed"), t!("Hızlandırınca ses incelir (nightcore), yavaşlatınca kalınlaşır (slowed). Alt çubuktaki hız düğmesinden de değişir.", "Faster raises the pitch (nightcore), slower lowers it (slowed). Also on the player bar."), |ui| {
-                        if self.settings.speed != 1.0 && ui.button(t!("Sıfırla", "Reset")).clicked() {
-                            self.set_speed(1.0);
-                        }
-                        let mut v = self.settings.speed;
-                        let s = ui.add(egui::Slider::new(&mut v, 0.5..=2.0).step_by(0.05).suffix("x"));
-                        if s.changed() {
-                            self.set_speed(v);
-                        }
-                    });
-                    row(ui, f, t!("Önbellek", "Cache"), t!("Son çalınan parçalar diskte tutulur; tekrar çalınca indirmeden anında başlar. 0 = kapalı.", "Recently played tracks are kept on disk and start instantly next time. 0 = off."), |ui| {
-                        if widgets::pill(ui, t!("Temizle", "Clear"), false).clicked() {
-                            crate::cache::clear();
-                            self.cache_usage = None;
-                            self.notify(t!("Önbellek temizlendi", "Cache cleared"), false);
-                        }
-                        let (n, bytes) = *self.cache_usage.get_or_insert_with(crate::cache::usage);
-                        ui.label(RichText::new(tf!("{} parça · {} MB", "{} tracks · {} MB", n, bytes / (1024 * 1024))).size(12.0).color(theme::p().secondary));
-                        let s = ui.add(egui::Slider::new(&mut self.settings.cache_tracks, 0..=100).suffix(t!(" parça", " tracks")));
-                        if s.drag_stopped() || (s.changed() && !s.dragged()) {
-                            changed = true;
-                            crate::cache::prune(self.settings.cache_tracks as usize);
-                            self.cache_usage = None;
-                        }
-                    });
-                    row(ui, f, t!("Uyku zamanlayıcısı", "Sleep timer"), t!("Belirli bir süre sonra ya da parça bitince durdur.", "Stop after a while or when the track ends."), |ui| {
-                        self.sleep_button(ui);
-                    });
                 },
-            );
+            ),
+        ]
+    }
 
-            // ---- Uygulama
-            section(
-                ui,
-                f,
-                t!("Uygulama", "Application"),
-                &[
-                    (t!("Pencere kapanınca çalmaya devam et", "Keep music playing when the window closes"), ""),
-                    (t!("Bilgisayarla başlat", "Start with your computer"), ""),
-                    (t!("Medya tuşları", "Media keys"), ""),
-                    ("Discord", ""),
-                ],
-                |ui| {
-                    if self.desktop.has_tray() {
-                        row(ui, f, t!("Pencere kapanınca çalmaya devam et", "Keep music playing when the window closes"), t!("Kapat düğmesi RustCloud'u tepsiye gizler.", "The close button hides RustCloud in the tray."), |ui| {
-                            changed |= toggle(ui, &mut self.settings.keep_playing_on_close).changed();
-                        });
-                    }
-                    row(ui, f, t!("Bilgisayarla başlat", "Start with your computer"), t!("Oturum açınca RustCloud kendiliğinden açılsın.", "Open RustCloud when you sign in to your computer."), |ui| {
-                        let before = self.settings.autostart;
-                        egui::ComboBox::from_id_salt("autostart")
-                            .selected_text(autostart_label(self.settings.autostart))
-                            .show_ui(ui, |ui| {
-                                for m in [Autostart::Off, Autostart::Window, Autostart::Tray] {
-                                    ui.selectable_value(&mut self.settings.autostart, m, autostart_label(m));
-                                }
-                            });
-                        if self.settings.autostart != before {
-                            changed = true;
-                            if let Err(e) = crate::desktop::set_autostart(self.settings.autostart) {
-                                self.notify(tf!("Başlangıç ayarlanamadı: {}", "Couldn't set startup: {}", e), true);
-                            }
+    fn rows_app(&self) -> Vec<Row> {
+        let mut v = Vec::new();
+        if self.desktop.has_tray() {
+            v.push(switch(
+                t!(
+                    "Pencere kapanınca çalmaya devam et",
+                    "Keep music playing when the window closes"
+                ),
+                t!(
+                    "Kapat düğmesi RustCloud'u tepsiye gizler.",
+                    "The close button hides RustCloud in the tray."
+                ),
+                |s| &mut s.keep_playing_on_close,
+            ));
+        }
+        v.push(row(
+            t!("Bilgisayarla başlat", "Start with your computer"),
+            t!(
+                "Oturum açınca RustCloud kendiliğinden açılsın.",
+                "Open RustCloud when you sign in to your computer."
+            ),
+            |a, ui| {
+                let before = a.settings.autostart;
+                egui::ComboBox::from_id_salt("autostart")
+                    .selected_text(autostart_label(before))
+                    .show_ui(ui, |ui| {
+                        for m in [Autostart::Off, Autostart::Window, Autostart::Tray] {
+                            ui.selectable_value(&mut a.settings.autostart, m, autostart_label(m));
                         }
                     });
-                    row(ui, f, t!("Medya tuşları", "Media keys"), t!("Klavyedeki oynat/sonraki tuşları ve sistemin medya penceresi. Değişiklik yeniden başlatınca uygulanır.", "Keyboard play/next keys and the system media overlay. Applies after a restart."), |ui| {
-                        changed |= toggle(ui, &mut self.settings.media_keys).changed();
-                    });
-                    row(ui, f, "Discord", t!("Dinlediğin parçayı Discord profilinde göster.", "Show what you're listening to on your Discord profile."), |ui| {
-                        if Discord::available() && toggle(ui, &mut self.settings.discord).changed() {
-                            changed = true;
-                            if !self.settings.discord {
-                                self.discord.set(None);
-                                self.discord_key = None;
-                            }
-                        }
-                    });
-                },
-            );
-
-            // ---- Görünüm
-            let mut theme_changed = false;
-            section(
-                ui,
-                f,
-                t!("Görünüm", "Appearance"),
-                &[
-                    (t!("Tema", "Theme"), ""),
-                    (t!("Vurgu rengi", "Accent colour"), ""),
-                    (t!("Kapak rengini kullan", "Colour from album art"), ""),
-                    (t!("Kompakt parça listesi", "Compact track list"), ""),
-                    (t!("Kenar çubuğunda büyük kapak", "Large cover in the sidebar"), ""),
-                    (t!("Oynatıcı çubuğu görselleştiricisi", "Player bar visualizer"), ""),
-                    (t!("Dil", "Language"), ""),
-                ],
-                |ui| {
-                    row(ui, f, t!("Tema", "Theme"), t!("Açık, koyu ya da sistem görünümü.", "Light, dark or follow the system."), |ui| {
-                        egui::ComboBox::from_id_salt("theme").selected_text(theme_label(self.settings.theme)).show_ui(ui, |ui| {
-                            for t in [ThemePref::System, ThemePref::Dark, ThemePref::Light] {
-                                if ui.selectable_value(&mut self.settings.theme, t, theme_label(t)).changed() {
-                                    theme_changed = true;
-                                }
-                            }
-                        });
-                    });
-                    row(ui, f, t!("Vurgu rengi", "Accent colour"), t!("Düğmelerin ve vurguların rengi.", "Colour of buttons and highlights."), |ui| {
-                        for (tr, en, c) in ACCENTS.iter().rev() {
-                            let sel = self.settings.accent == theme::rgb_u32(*c);
-                            let (r, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                            ui.painter().circle_filled(r.center(), 11.0, *c);
-                            if sel {
-                                ui.painter().circle_stroke(r.center(), 12.5, Stroke::new(2.0_f32, p.text));
-                            }
-                            if resp.on_hover_text(if i18n::en() { *en } else { *tr }).clicked() {
-                                self.settings.accent = theme::rgb_u32(*c);
-                                theme_changed = true;
-                            }
-                        }
-                    });
-                    row(ui, f, t!("Kapak rengini kullan", "Colour from album art"), t!("Sayfa başlıkları kapağın rengini alsın.", "Page headers take the colour of the artwork."), |ui| {
-                        changed |= toggle(ui, &mut self.settings.art_color).changed();
-                    });
-                    row(ui, f, t!("Kompakt parça listesi", "Compact track list"), t!("Her parçayı kapaksız, tek satırda göster.", "Show each track on one line without a cover."), |ui| {
-                        changed |= toggle(ui, &mut self.settings.compact).changed();
-                    });
-                    row(ui, f, t!("Kenar çubuğunda büyük kapak", "Large cover in the sidebar"), t!("Çalan parçanın kapağı kitaplığın altında görünsün.", "Show the playing track's cover under your library."), |ui| {
-                        changed |= toggle(ui, &mut self.settings.sidebar_art).changed();
-                    });
-                    row(ui, f, t!("Oynatıcı çubuğu görselleştiricisi", "Player bar visualizer"), t!("Alt çubukta küçük spektrum ya da dalga.", "A small spectrum or waveform in the player bar."), |ui| {
-                        egui::ComboBox::from_id_salt("barviz").selected_text(viz_label(self.settings.bar_viz)).show_ui(ui, |ui| {
-                            for v in [BarViz::Off, BarViz::Spectrum, BarViz::Wave] {
-                                changed |= ui.selectable_value(&mut self.settings.bar_viz, v, viz_label(v)).changed();
-                            }
-                        });
-                    });
-                    row(ui, f, t!("Dil", "Language"), t!("Arayüz dili.", "Interface language."), |ui| {
-                        egui::ComboBox::from_id_salt("lang").selected_text(lang_label(self.settings.lang)).show_ui(ui, |ui| {
-                            for l in [LangPref::System, LangPref::Turkish, LangPref::English] {
-                                if ui.selectable_value(&mut self.settings.lang, l, lang_label(l)).changed() {
-                                    i18n::apply(l);
-                                    changed = true;
-                                }
-                            }
-                        });
-                    });
-                },
-            );
-            if theme_changed {
-                changed = true;
-                self.apply_theme();
-            }
-
-            // ---- Mini oynatıcı
-            section(ui, f, t!("Mini oynatıcı", "Mini player"), &[(t!("Her zaman üstte", "Always on top"), "")], |ui| {
-                row(ui, f, t!("Her zaman üstte", "Always on top"), t!("Mini oynatıcı diğer pencerelerin üstünde dursun.", "Keep the mini player above everything else."), |ui| {
-                    changed |= toggle(ui, &mut self.settings.mini_on_top).changed();
-                });
-                row(ui, f, t!("Mini oynatıcıyı göster", "Show the mini player"), "Ctrl+M", |ui| {
-                    if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
-                        self.set_mini(true);
-                    }
-                });
-            });
-
-            // ---- Efektler
-            section(
-                ui,
-                f,
-                t!("Efektler", "Effects"),
-                &[
-                    (t!("Hazır efektler", "Effect presets"), "slowed reverb nightcore 8d"),
-                    (t!("Tonu koru", "Keep pitch"), "tempo"),
-                    (t!("Yankı", "Reverb"), "reverb"),
-                    (t!("8D ses", "8D audio"), "8d"),
-                ],
-                |ui| {
-                    row(ui, f, t!("Hazır efektler", "Effect presets"), t!("Tek tıkla: normal, slowed + reverb, nightcore, 8D.", "One click: normal, slowed + reverb, nightcore, 8D."), |ui| {
-                        let now = self.fx_preset_now();
-                        for (k, name) in [(3u8, "8D"), (2, "Nightcore"), (1, "Slowed + reverb"), (0, t!("Normal", "Normal"))] {
-                            if widgets::pill(ui, name, now == Some(k)).clicked() {
-                                self.fx_preset(k);
-                            }
-                        }
-                    });
-                    row(ui, f, t!("Tonu koru", "Keep pitch"), t!("Açıkken hız yalnızca temposu değiştirir, ses incelip kalınlaşmaz. Kapalıyken plak gibi (nightcore/slowed).", "On: speed changes only the tempo, the pitch stays. Off: like a record (nightcore/slowed)."), |ui| {
-                        if toggle(ui, &mut self.settings.keep_pitch).changed() {
-                            self.apply_fx();
-                            changed = true;
-                        }
-                    });
-                    row(ui, f, t!("Yankı", "Reverb"), t!("Büyük bir odada çalıyormuş gibi. 0 = kapalı.", "Like playing in a big room. 0 = off."), |ui| {
-                        let mut room = self.settings.room;
-                        let r = ui.add(egui::Slider::new(&mut room, 0.0..=1.0).show_value(false).text(t!("oda", "room")));
-                        let mut mix = self.settings.reverb;
-                        let m = ui.add(egui::Slider::new(&mut mix, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
-                        if r.changed() || m.changed() {
-                            self.settings.reverb = mix;
-                            self.settings.room = room;
-                            self.apply_fx();
-                        }
-                        changed |= r.drag_stopped() || m.drag_stopped() || ((r.changed() || m.changed()) && !r.dragged() && !m.dragged());
-                    });
-                    row(ui, f, t!("8D ses", "8D audio"), t!("Ses kafanın etrafında döner; kulaklıkla dinle. Sağdaki ayar dönme hızı.", "The sound circles around your head; use headphones. The slider sets the speed."), |ui| {
-                        let mut rate = self.settings.pan8d_rate;
-                        let r = ui.add_enabled(
-                            self.settings.pan8d,
-                            egui::Slider::new(&mut rate, 0.03..=0.5).custom_formatter(|v, _| tf!("{:.0} sn/tur", "{:.0} s/turn", 1.0 / v)),
+                if a.settings.autostart != before {
+                    a.save_settings();
+                    if let Err(e) = crate::desktop::set_autostart(a.settings.autostart) {
+                        a.notify(
+                            tf!("Başlangıç ayarlanamadı: {}", "Couldn't set startup: {}", e),
+                            true,
                         );
-                        if r.changed() {
-                            self.settings.pan8d_rate = rate;
-                            self.apply_fx();
-                        }
-                        changed |= r.drag_stopped();
-                        if toggle(ui, &mut self.settings.pan8d).changed() {
-                            self.apply_fx();
-                            changed = true;
-                        }
-                    });
-                },
-            );
-
-            // ---- Ekolayzer
-            let mut eq_changed = false;
-            section(ui, f, t!("Ekolayzer", "Equalizer"), &[(t!("Ekolayzer", "Equalizer"), ""), (t!("Ön kazanç", "Preamp"), ""), (t!("Hazır ayar", "Preset"), "")], |ui| {
-                row(ui, f, t!("Ekolayzer", "Equalizer"), t!("10 bantlı ses ayarı.", "10-band tone control."), |ui| {
-                    eq_changed |= toggle(ui, &mut self.settings.eq.enabled).changed();
-                });
-                row(ui, f, t!("Hazır ayar", "Preset"), "", |ui| {
-                    let name = |i: usize| if i18n::en() { PRESETS[i].1 } else { PRESETS[i].0 };
-                    let cur = self.settings.eq_preset.min(PRESETS.len() - 1);
-                    egui::ComboBox::from_id_salt("eq_preset").selected_text(name(cur)).show_ui(ui, |ui| {
-                        for i in 0..PRESETS.len() {
-                            if ui.selectable_label(i == cur, name(i)).clicked() {
-                                self.settings.eq_preset = i;
-                                self.settings.eq.gains_db = PRESETS[i].2;
-                                eq_changed = true;
-                            }
-                        }
-                    });
-                });
-                row(ui, f, t!("Ön kazanç", "Preamp"), t!("Ekolayzer öncesi ses seviyesi.", "Level before the equalizer."), |ui| {
-                    eq_changed |= ui
-                        .add(egui::Slider::new(&mut self.settings.eq.preamp_db, -MAX_DB..=MAX_DB).suffix(" dB").fixed_decimals(1))
-                        .changed();
-                });
-                if matches(f, &[t!("Ekolayzer", "Equalizer"), t!("Bantlar", "Bands")]) {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 18.0;
-                        ui.spacing_mut().slider_width = 120.0;
-                        for (i, label) in BAND_LABELS.iter().enumerate() {
-                            ui.vertical(|ui| {
-                                ui.set_width(30.0);
-                                let s = egui::Slider::new(&mut self.settings.eq.gains_db[i], -MAX_DB..=MAX_DB).vertical().show_value(false);
-                                if ui.add(s).on_hover_text(format!("{:+.1} dB", self.settings.eq.gains_db[i])).changed() {
-                                    eq_changed = true;
-                                }
-                                ui.label(RichText::new(*label).size(11.0).color(p.secondary));
-                            });
-                        }
-                    });
-                    ui.add_space(12.0);
+                    }
                 }
-            });
-            if eq_changed {
-                self.eq.set(self.settings.eq);
-                changed = true;
-            }
-
-            // ---- Depolama
-            section(ui, f, t!("Depolama", "Storage"), &[(t!("Kapak önbelleği", "Artwork cache"), "")], |ui| {
-                let n = self.art_count();
-                row(ui, f, t!("Kapak önbelleği", "Artwork cache"), &tf!("Bellekte {} kapak", "{} covers in memory", n), |ui| {
-                    if widgets::pill(ui, t!("Temizle", "Clear"), false).clicked() {
-                        self.clear_art();
+            },
+        ));
+        v.push(switch(
+            t!("Medya tuşları", "Media keys"),
+            t!(
+                "Klavyedeki oynat/sonraki tuşları ve sistemin medya penceresi. Yeniden başlatınca uygulanır.",
+                "Keyboard play/next keys and the system media overlay. Applies after a restart."
+            ),
+            |s| &mut s.media_keys,
+        ));
+        if winext::SUPPORTED {
+            v.push(switch(
+                t!("Her yerden kısayollar", "Shortcuts everywhere"),
+                t!(
+                    "Oyundayken de çalışır: Ctrl+Alt+Boşluk, ←/→ parça, ↑/↓ ses, D listeye ekle, B beğen.",
+                    "Works in games too: Ctrl+Alt+Space, ←/→ track, ↑/↓ volume, D add to list, B like."
+                ),
+                |s| &mut s.hotkeys,
+            ));
+            v.push(switch(
+                t!("Çalarken ekran kapanmasın", "Keep the screen on while playing"),
+                "",
+                |s| &mut s.keep_awake,
+            ));
+        }
+        v.push(row(
+            "Discord",
+            t!(
+                "Dinlediğin parçayı Discord profilinde göster.",
+                "Show what you're listening to on your Discord profile."
+            ),
+            |a, ui| {
+                if Discord::available() && toggle(ui, &mut a.settings.discord).changed() {
+                    a.save_settings();
+                    if !a.settings.discord {
+                        a.discord.set(None);
+                        a.discord_key = None;
                     }
-                });
-            });
+                }
+            },
+        ));
+        v.push(row(
+            t!("Mini oynatıcı", "Mini player"),
+            t!(
+                "Küçük pencere (Ctrl+M); açıkken diğer pencerelerin üstünde dursun.",
+                "A small window (Ctrl+M); keep it above other windows."
+            ),
+            |a, ui| {
+                if toggle(ui, &mut a.settings.mini_on_top).changed() {
+                    a.save_settings();
+                }
+                if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
+                    a.set_mini(true);
+                }
+            },
+        ));
+        v
+    }
 
-            // ---- Last.fm
-            section(
-                ui,
-                f,
-                "Last.fm",
-                &[(t!("Last.fm'e işle", "Scrobble to Last.fm"), "scrobble"), (t!("API anahtarı", "API key"), "")],
-                |ui| {
-                    if !self.settings.lastfm_session.is_empty() {
-                        let user = self.settings.lastfm_user.clone();
-                        row(ui, f, &tf!("Bağlı: {}", "Connected: {}", user), t!("Yarısı ya da 4 dakikası dinlenen parçalar profiline işlenir.", "Tracks you play past half (or 4 minutes) are scrobbled."), |ui| {
-                            if widgets::pill(ui, t!("Bağlantıyı kes", "Disconnect"), false).clicked() {
-                                self.lastfm_disconnect();
-                            }
-                            if widgets::pill(ui, t!("Profili aç", "Open profile"), false).clicked() {
-                                self.ctx.open_url(egui::OpenUrl::new_tab(format!("https://www.last.fm/user/{user}")));
-                            }
-                            changed |= toggle(ui, &mut self.settings.lastfm_on).changed();
-                        });
-                    } else {
-                        row(ui, f, t!("API anahtarı", "API key"), t!("last.fm/api/account/create sayfasından ücretsiz bir API hesabı aç, iki anahtarı buraya yapıştır. Anahtarlar yalnızca bu bilgisayarda saklanır.", "Create a free API account at last.fm/api/account/create and paste both keys here. They're stored only on this computer."), |ui| {
-                            if widgets::pill(ui, t!("Anahtar al", "Get keys"), false).clicked() {
-                                self.ctx.open_url(egui::OpenUrl::new_tab("https://www.last.fm/api/account/create"));
-                            }
-                            ui.add(egui::TextEdit::singleline(&mut self.settings.lastfm_secret).password(true).hint_text(t!("Gizli anahtar", "Shared secret")).desired_width(150.0));
-                            ui.add(egui::TextEdit::singleline(&mut self.settings.lastfm_key).hint_text(t!("API anahtarı", "API key")).desired_width(150.0));
-                        });
-                        row(ui, f, t!("Last.fm'e işle", "Scrobble to Last.fm"), t!("Bağlan'a bas, tarayıcıda izin ver, sonra Onayladım'a bas.", "Press Connect, allow it in the browser, then press I've allowed it."), |ui| {
-                            if self.lastfm_busy {
-                                ui.spinner();
-                            } else if self.lastfm_token.is_some() {
-                                if widgets::pill(ui, t!("Onayladım", "I've allowed it"), true).clicked() {
-                                    self.lastfm_finish();
-                                }
-                            } else if widgets::pill(ui, t!("Bağlan", "Connect"), true).clicked() {
-                                self.lastfm_connect();
-                            }
-                        });
+    fn rows_connections(&self) -> Vec<Row> {
+        let mut v = Vec::new();
+        match &self.me {
+            Some(me) => v.push(row(
+                &tf!("SoundCloud: {}", "SoundCloud: {}", me.username),
+                &tf!(
+                    "{} takipçi · {} takip. Anahtar yalnızca bu bilgisayarda saklanır.",
+                    "{} followers · {} following. The token is stored only on this computer.",
+                    crate::util::fmt_count(me.followers_count.unwrap_or(0)),
+                    crate::util::fmt_count(me.followings_count.unwrap_or(0))
+                ),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Oturumu kapat", "Sign out"), false).clicked() {
+                        a.logout();
                     }
                 },
-            );
+            )),
+            None => v.push(row(
+                t!("SoundCloud hesabı (isteğe bağlı)", "SoundCloud account (optional)"),
+                t!("Bağlamadan her şey çalışır. Bağlarsan hesabındaki beğeniler, playlist'ler ve akış da gelir.", "Everything works without it. Connecting adds your account's likes, playlists and feed."),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Bağla", "Connect"), false).clicked() {
+                        a.login_open = true;
+                    }
+                },
+            )),
+        }
+        if self.settings.lastfm_session.is_empty() {
+            v.push(row(
+                t!("Last.fm API anahtarı", "Last.fm API key"),
+                t!(
+                    "last.fm/api/account/create sayfasından ücretsiz al, iki anahtarı yapıştır.",
+                    "Get one free at last.fm/api/account/create and paste both keys."
+                ),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Al", "Get"), false).clicked() {
+                        link(ui, "https://www.last.fm/api/account/create");
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut a.settings.lastfm_secret)
+                            .password(true)
+                            .margin(vec2(8.0, 6.0))
+                            .hint_text(t!("Gizli anahtar", "Shared secret"))
+                            .desired_width(110.0),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut a.settings.lastfm_key)
+                            .margin(vec2(8.0, 6.0))
+                            .hint_text(t!("API anahtarı", "API key"))
+                            .desired_width(110.0),
+                    );
+                },
+            ));
+            v.push(row(
+                t!("Last.fm'e işle (scrobble)", "Scrobble to Last.fm"),
+                t!(
+                    "Bağlan'a bas, tarayıcıda izin ver, sonra Onayladım'a bas.",
+                    "Press Connect, allow it in the browser, then press I've allowed it."
+                ),
+                |a, ui| {
+                    if a.lastfm_busy {
+                        ui.spinner();
+                    } else if a.lastfm_token.is_some() {
+                        if widgets::pill(ui, t!("Onayladım", "I've allowed it"), true).clicked() {
+                            a.lastfm_finish();
+                        }
+                    } else if widgets::pill(ui, t!("Bağlan", "Connect"), true).clicked() {
+                        a.lastfm_connect();
+                    }
+                },
+            ));
+        } else {
+            v.push(row(
+                &tf!("Last.fm: {}", "Last.fm: {}", self.settings.lastfm_user),
+                t!(
+                    "Yarısı ya da 4 dakikası dinlenen parçalar profiline işlenir (scrobble).",
+                    "Tracks you play past half (or 4 minutes) are scrobbled."
+                ),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Bağlantıyı kes", "Disconnect"), false).clicked() {
+                        a.lastfm_disconnect();
+                    }
+                    if widgets::pill(ui, t!("Profil", "Profile"), false).clicked() {
+                        link(
+                            ui,
+                            &format!("https://www.last.fm/user/{}", a.settings.lastfm_user),
+                        );
+                    }
+                    if toggle(ui, &mut a.settings.lastfm_on).changed() {
+                        a.save_settings();
+                    }
+                },
+            ));
+        }
+        let lb = self.settings.listenbrainz_user.clone();
+        v.push(if lb.is_empty() {
+            row(
+                "ListenBrainz",
+                t!(
+                    "listenbrainz.org/settings sayfasındaki anahtarını yapıştır (scrobble).",
+                    "Paste your token from listenbrainz.org/settings (scrobble)."
+                ),
+                |a, ui| {
+                    if a.lastfm_busy {
+                        ui.spinner();
+                    } else if widgets::pill(ui, t!("Bağlan", "Connect"), true).clicked() {
+                        a.listenbrainz_connect();
+                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut a.settings.listenbrainz_token)
+                            .password(true)
+                            .margin(vec2(8.0, 6.0))
+                            .hint_text(t!("Kullanıcı anahtarı", "User token"))
+                            .desired_width(190.0),
+                    );
+                },
+            )
+        } else {
+            row(
+                &tf!("ListenBrainz: {}", "ListenBrainz: {}", lb),
+                t!(
+                    "Dinlediklerin profiline işlenir (scrobble).",
+                    "Your listens are submitted (scrobble)."
+                ),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Bağlantıyı kes", "Disconnect"), false).clicked() {
+                        a.settings.listenbrainz_user.clear();
+                        a.settings.listenbrainz_token.clear();
+                        a.save_settings();
+                    }
+                    if toggle(ui, &mut a.settings.listenbrainz_on).changed() {
+                        a.save_settings();
+                    }
+                },
+            )
+        });
+        v.push(row(
+            t!("Birlikte dinle", "Listen together"),
+            t!(
+                "Aynı ağdaki ya da VPN'deki arkadaşlarınla aynı anda dinle.",
+                "Listen at the same moment with friends on your network or VPN."
+            ),
+            |a, ui| {
+                if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
+                    a.jam.open = true;
+                }
+            },
+        ));
+        v.push(row(
+            t!("Vekil sunucu (proxy)", "Proxy"),
+            t!(
+                "http://… ya da socks5://…; boş = doğrudan. Yeniden başlatınca uygulanır.",
+                "http://… or socks5://…; empty = direct. Applies after a restart."
+            ),
+            |a, ui| {
+                let e = ui.add(
+                    egui::TextEdit::singleline(&mut a.settings.proxy)
+                        .margin(vec2(8.0, 6.0))
+                        .hint_text("socks5://127.0.0.1:1080")
+                        .desired_width(230.0),
+                );
+                if e.lost_focus() {
+                    a.save_settings();
+                }
+            },
+        ));
+        v
+    }
 
-            // ---- Güncellemeler
-            section(ui, f, t!("Güncellemeler", "Updates"), &[(t!("Otomatik güncelleme denetimi", "Automatic update checks"), "")], |ui| {
-                row(ui, f, t!("Otomatik güncelleme denetimi", "Automatic update checks"), t!("Açılışta yeni sürüm var mı bak.", "Look for a new version at startup."), |ui| {
-                    changed |= toggle(ui, &mut self.settings.auto_update).changed();
-                });
-                let status = match &self.update {
-                    Some(_) => self.update_label().unwrap_or_default(),
-                    None if self.update_checking => t!("Denetleniyor…", "Checking…").to_owned(),
-                    None => tf!("RustCloud {}", "RustCloud {}", env!("APP_VERSION")),
-                };
-                row(ui, f, t!("Güncellemeleri denetle", "Check for updates"), &status, |ui| {
-                    if self.update.is_some() {
-                        let label = if self.update_ready.is_some() {
+    fn rows_about(&self) -> Vec<Row> {
+        let status = match &self.update {
+            Some(_) => self.update_label().unwrap_or_default(),
+            None if self.update_checking => t!("Denetleniyor…", "Checking…").to_owned(),
+            None => format!("RustCloud {}", env!("APP_VERSION")),
+        };
+        vec![
+            switch(
+                t!("Otomatik güncelleme denetimi", "Automatic update checks"),
+                t!(
+                    "Açılışta yeni sürüm var mı bak.",
+                    "Look for a new version at startup."
+                ),
+                |s| &mut s.auto_update,
+            ),
+            row(
+                t!("Güncellemeleri denetle", "Check for updates"),
+                &status,
+                |a, ui| {
+                    if a.update.is_some() {
+                        let label = if a.update_ready.is_some() {
                             t!("Yeniden başlat", "Restart")
                         } else {
                             t!("Güncelle", "Update")
                         };
-                        if self.update_progress.is_none() && widgets::pill(ui, label, true).clicked() {
-                            self.start_update();
+                        if a.update_progress.is_none() && widgets::pill(ui, label, true).clicked() {
+                            a.start_update();
                         }
                     }
                     if widgets::pill(ui, t!("Şimdi denetle", "Check now"), false).clicked() {
-                        self.check_update();
+                        a.check_update();
                     }
-                });
-            });
-
-            // ---- Hakkında
-            section(ui, f, t!("Hakkında", "About"), &[("RustCloud", "")], |ui| {
-                row(ui, f, &format!("RustCloud {}", env!("APP_VERSION")), t!("Resmi olmayan, hafif SoundCloud istemcisi. SoundCloud ile bağlantılı değildir.", "An unofficial, lightweight SoundCloud client. Not affiliated with SoundCloud."), |ui| {
-                    if widgets::pill(ui, t!("Kaynak kodu", "Source code"), false).clicked() {
-                        self.ctx.open_url(egui::OpenUrl::new_tab("https://github.com/pirtik-sketch/RustCloud"));
+                },
+            ),
+            row(
+                &format!("RustCloud {}", env!("APP_VERSION")),
+                t!(
+                    "Resmi olmayan, hafif SoundCloud istemcisi. SoundCloud ile bağlantılı değildir.",
+                    "An unofficial, lightweight SoundCloud client. Not affiliated with SoundCloud."
+                ),
+                |a, ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if widgets::pill(ui, t!("Kaynak kodu", "Source"), false).clicked() {
+                        link(ui, "https://github.com/pirtik-sketch/RustCloud");
                     }
                     if widgets::pill(ui, t!("Sürüm notları", "Release notes"), false).clicked() {
-                        self.ctx.open_url(egui::OpenUrl::new_tab("https://github.com/pirtik-sketch/RustCloud/releases"));
+                        link(ui, "https://github.com/pirtik-sketch/RustCloud/releases");
                     }
-                    if widgets::pill(ui, t!("Klavye kısayolları", "Keyboard shortcuts"), false).clicked() {
-                        self.shortcuts_open = true;
+                    if widgets::pill(ui, t!("Kısayollar", "Shortcuts"), false).clicked() {
+                        a.shortcuts_open = true;
                     }
-                });
-            });
-
-            if !f.is_empty() && !any_visible(f) {
-                ui.add_space(30.0);
-                ui.label(RichText::new(tf!("“{}” için ayar yok", "No settings for “{}”", self.settings_filter.trim())).font(theme::bold(18.0)).color(p.text));
-                ui.label(RichText::new(t!("Daha az kelime dene ya da yazımı kontrol et.", "Try fewer words, or check the spelling.")).color(p.secondary));
-            }
-            ui.add_space(40.0);
-        });
-        if changed {
-            self.save_settings();
-        }
+                },
+            ),
+        ]
     }
 
     pub(super) fn login_window(&mut self, ctx: &egui::Context) {
@@ -565,14 +1003,28 @@ impl App {
         }
         let p = theme::p();
         let mut open = true;
-        egui::Window::new(t!("SoundCloud hesabına giriş", "Sign in to SoundCloud"))
+        egui::Window::new(t!("SoundCloud hesabını bağla", "Connect your SoundCloud account"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .default_width(480.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(RichText::new(t!("Tarayıcındaki oturumu kullanarak giriş yaparsın:", "You sign in using the session from your browser:")).color(p.text));
+                ui.label(
+                    RichText::new(t!(
+                        "İsteğe bağlı: hesapsız da her şey çalışır. Bağlarsan beğenilerin, playlist'lerin ve akışın gelir.",
+                        "Optional: everything works without an account. Connecting brings your likes, playlists and feed."
+                    ))
+                    .color(p.text),
+                );
+                ui.label(
+                    RichText::new(t!(
+                        "Tarayıcındaki oturumla bağlanılır:",
+                        "It uses the session from your browser:"
+                    ))
+                    .size(13.0)
+                    .color(p.secondary),
+                );
                 ui.add_space(6.0);
                 const STEPS_TR: [&str; 5] = [
                     "1. Tarayıcıda soundcloud.com'a giriş yap.",
@@ -636,31 +1088,62 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                let rows: [(&str, &str, &str); 13] = [
+                const ROWS: [(&str, &str, &str); 22] = [
+                    (
+                        "Ctrl + K",
+                        "Komut paleti: her şeyi ara",
+                        "Command palette: find anything",
+                    ),
+                    (
+                        "Ctrl + D",
+                        "Çalanı listeme ekle",
+                        "Add the playing track to my list",
+                    ),
+                    ("Ctrl + H", "Çalanı beğen", "Like the playing track"),
+                    ("Ctrl + E", "Ekolayzer", "Equalizer"),
+                    ("Ctrl + T", "Şarkı sözleri", "Lyrics"),
+                    ("Ctrl + P", "Şimdi çalan ekranı", "Now playing screen"),
+                    ("F11", "Tam ekran", "Full screen"),
                     ("Space", "Oynat / duraklat", "Play / pause"),
                     ("← / →", "10 sn geri / ileri", "Seek 10 s back / forward"),
                     ("Ctrl + ← / →", "Önceki / sonraki parça", "Previous / next track"),
                     ("Ctrl + ↑ / ↓", "Sesi aç / kıs", "Volume up / down"),
                     ("Ctrl + S", "Karıştır", "Shuffle"),
                     ("Ctrl + R", "Tekrar modu", "Repeat mode"),
+                    ("Ctrl + B", "A-B tekrar: A, B, kapat", "A-B repeat: A, B, off"),
+                    ("Ctrl + Q", "Sıradaki", "Up next"),
                     ("Ctrl + M", "Mini oynatıcı", "Mini player"),
-                    ("Ctrl + Q", "Sıra paneli", "Queue panel"),
                     ("Ctrl + L / F", "Aramaya git", "Focus search"),
                     ("Ctrl + ,", "Ayarlar", "Settings"),
-                    ("Alt + ← / →", "Geri / ileri", "Back / forward"),
-                    ("Çift tık", "Parçayı çal", "Play track"),
+                    (
+                        "Alt + ← / →",
+                        "Geri / ileri (farenin yan tuşları da)",
+                        "Back / forward (mouse side buttons too)",
+                    ),
+                    ("F5", "Yenile", "Refresh"),
+                    ("Ctrl + + / −", "Arayüzü büyüt / küçült", "Zoom in / out"),
                     ("Sağ tık", "Parça menüsü", "Track menu"),
                 ];
-                egui::Grid::new("keys")
-                    .num_columns(2)
-                    .spacing(vec2(24.0, 8.0))
-                    .show(ui, |ui| {
-                        for (k, tr, en) in rows {
-                            ui.label(RichText::new(k).font(theme::bold(13.0)).color(p.text));
-                            ui.label(RichText::new(if i18n::en() { en } else { tr }).color(p.secondary));
-                            ui.end_row();
+                let half = ROWS.len().div_ceil(2);
+                ui.horizontal_top(|ui| {
+                    for (k, part) in ROWS.chunks(half).enumerate() {
+                        if k > 0 {
+                            ui.add_space(28.0);
                         }
-                    });
+                        egui::Grid::new(("keys", k))
+                            .num_columns(2)
+                            .spacing(vec2(20.0, 9.0))
+                            .show(ui, |ui| {
+                                for (key, tr, en) in part {
+                                    ui.label(RichText::new(*key).font(theme::bold(13.0)).color(p.text));
+                                    ui.label(
+                                        RichText::new(if i18n::en() { *en } else { *tr }).color(p.secondary),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    }
+                });
             });
         if !open {
             self.shortcuts_open = false;
@@ -668,80 +1151,21 @@ impl App {
     }
 }
 
-fn any_visible(f: &str) -> bool {
-    // bölüm başlıkları ve satır metinlerinin kababa listesi: arama sonucu boş mesajı için
-    let words = [
-        "hesap",
-        "account",
-        "oturum",
-        "session",
-        "oynatma",
-        "playback",
-        "otomatik",
-        "autoplay",
-        "uyku",
-        "sleep",
-        "uygulama",
-        "application",
-        "pencere",
-        "window",
-        "tepsi",
-        "tray",
-        "başlat",
-        "start",
-        "medya",
-        "media",
-        "discord",
-        "görünüm",
-        "appearance",
-        "tema",
-        "theme",
-        "vurgu",
-        "accent",
-        "kapak",
-        "cover",
-        "art",
-        "kompakt",
-        "compact",
-        "görselleştirici",
-        "visualizer",
-        "dil",
-        "language",
-        "mini",
-        "üstte",
-        "top",
-        "ekolayzer",
-        "equalizer",
-        "kazanç",
-        "preamp",
-        "hazır",
-        "preset",
-        "bant",
-        "band",
-        "depolama",
-        "storage",
-        "önbellek",
-        "cache",
-        "güncelleme",
-        "update",
-        "hakkında",
-        "about",
-        "kısayol",
-        "shortcut",
-        "kaynak",
-        "source",
-        "sürüm",
-        "version",
-        "rustcloud",
-    ];
-    words.iter().any(|w| w.contains(f) || f.contains(w))
-}
-
 fn theme_label(t: ThemePref) -> &'static str {
     match t {
         ThemePref::System => t!("Sistemi izle", "Follow system"),
         ThemePref::Dark => t!("Koyu", "Dark"),
         ThemePref::Light => t!("Açık", "Light"),
+    }
+}
+
+fn start_label(s: StartPage) -> &'static str {
+    match s {
+        StartPage::Home => t!("Ana Sayfa", "Home"),
+        StartPage::Feed => t!("Akış", "Feed"),
+        StartPage::Library => t!("Kitaplık", "Library"),
+        StartPage::Likes => t!("Beğeniler", "Likes"),
+        StartPage::Lists => t!("Listelerim", "My playlists"),
     }
 }
 

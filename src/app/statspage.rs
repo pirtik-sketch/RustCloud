@@ -21,119 +21,118 @@ impl App {
     pub(super) fn stats_page(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = theme::p();
         let s = self.stats_summary();
-        egui::ScrollArea::vertical()
-            .id_salt("stats")
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.add_space(24.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(t!("İstatistiklerin", "Your stats"))
-                            .font(theme::bold(26.0))
-                            .color(p.text),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if self.stats_clear_armed {
-                            t!("Emin misin? Tekrar bas", "Sure? Press again")
+        let sa = self.page_scroll("stats");
+        let out = sa.show(ui, |ui| {
+            ui.add_space(24.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(t!("İstatistiklerin", "Your stats"))
+                        .font(theme::bold(26.0))
+                        .color(p.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if self.stats_clear_armed {
+                        t!("Emin misin? Tekrar bas", "Sure? Press again")
+                    } else {
+                        t!("Kaydı sil", "Delete history")
+                    };
+                    if widgets::pill(ui, label, self.stats_clear_armed)
+                        .on_hover_text(t!(
+                            "Tüm dinleme kaydını siler; geri alınamaz",
+                            "Deletes the whole listening log; can't be undone"
+                        ))
+                        .clicked()
+                    {
+                        if self.stats_clear_armed {
+                            crate::stats::clear();
+                            self.stats_view = None;
+                            self.stats_clear_armed = false;
+                            self.notify(t!("Dinleme kaydı silindi", "Listening log deleted"), false);
                         } else {
-                            t!("Kaydı sil", "Delete history")
-                        };
-                        if widgets::pill(ui, label, self.stats_clear_armed)
-                            .on_hover_text(t!(
-                                "Tüm dinleme kaydını siler; geri alınamaz",
-                                "Deletes the whole listening log; can't be undone"
-                            ))
-                            .clicked()
-                        {
-                            if self.stats_clear_armed {
-                                crate::stats::clear();
-                                self.stats_view = None;
-                                self.stats_clear_armed = false;
-                                self.notify(t!("Dinleme kaydı silindi", "Listening log deleted"), false);
-                            } else {
-                                self.stats_clear_armed = true;
-                            }
+                            self.stats_clear_armed = true;
                         }
-                        for (k, name) in [
-                            (3u8, t!("Tüm zamanlar", "All time")),
-                            (2, t!("Bu yıl", "Past year")),
-                            (1, t!("30 gün", "30 days")),
-                            (0, t!("7 gün", "7 days")),
-                        ] {
-                            if widgets::pill(ui, name, self.stats_period == k).clicked() {
-                                self.stats_period = k;
-                            }
+                    }
+                    for (k, name) in [
+                        (3u8, t!("Tüm zamanlar", "All time")),
+                        (2, t!("Bu yıl", "Past year")),
+                        (1, t!("30 gün", "30 days")),
+                        (0, t!("7 gün", "7 days")),
+                    ] {
+                        if widgets::pill(ui, name, self.stats_period == k).clicked() {
+                            self.stats_period = k;
                         }
-                    });
+                    }
                 });
-                ui.add_space(6.0);
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(t!(
+                    "30 sn'den uzun dinlemeler sayılır; kayıt yalnızca bu bilgisayarda tutulur.",
+                    "Listens over 30 s count; the log stays on this computer."
+                ))
+                .size(13.0)
+                .color(p.secondary),
+            );
+            ui.add_space(20.0);
+
+            // büyük sayılar
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
+            let cw = (row.width() - 32.0) / 3.0;
+            for (k, (label, value)) in [
+                (t!("Dinleme süresi", "Listening time"), hours_text(s.total_ms)),
+                (t!("Dinleme", "Plays"), s.plays.to_string()),
+                (t!("Farklı sanatçı", "Artists"), s.artists.len().to_string()),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = Rect::from_min_size(
+                    pos2(row.left() + k as f32 * (cw + 16.0), row.top()),
+                    vec2(cw, row.height()),
+                );
+                let col = if k == 0 {
+                    theme::darken(p.accent, if p.dark { 0.45 } else { 0.9 })
+                } else {
+                    p.card
+                };
+                ui.painter().rect_filled(r, 6.0, col);
+                ui.painter().text(
+                    r.min + vec2(18.0, 16.0),
+                    Align2::LEFT_TOP,
+                    label,
+                    theme::bold(13.0),
+                    if k == 0 { Color32::WHITE } else { p.secondary },
+                );
+                ui.painter().text(
+                    r.min + vec2(18.0, 40.0),
+                    Align2::LEFT_TOP,
+                    value,
+                    theme::bold(30.0),
+                    if k == 0 { Color32::WHITE } else { p.text },
+                );
+            }
+            ui.add_space(28.0);
+            if s.plays == 0 {
                 ui.label(
                     RichText::new(t!(
-                        "30 sn'den uzun dinlemeler sayılır; kayıt yalnızca bu bilgisayarda tutulur.",
-                        "Listens over 30 s count; the log stays on this computer."
+                        "Bu aralıkta henüz kayıt yok. Biraz müzik dinle, burası dolsun.",
+                        "Nothing logged in this range yet. Play some music and come back."
                     ))
-                    .size(13.0)
+                    .size(15.0)
                     .color(p.secondary),
                 );
-                ui.add_space(20.0);
-
-                // büyük sayılar
-                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::hover());
-                let cw = (row.width() - 32.0) / 3.0;
-                for (k, (label, value)) in [
-                    (t!("Dinleme süresi", "Listening time"), hours_text(s.total_ms)),
-                    (t!("Dinleme", "Plays"), s.plays.to_string()),
-                    (t!("Farklı sanatçı", "Artists"), s.artists.len().to_string()),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let r = Rect::from_min_size(
-                        pos2(row.left() + k as f32 * (cw + 16.0), row.top()),
-                        vec2(cw, row.height()),
-                    );
-                    let col = if k == 0 {
-                        theme::darken(p.accent, if p.dark { 0.45 } else { 0.9 })
-                    } else {
-                        p.card
-                    };
-                    ui.painter().rect_filled(r, 6.0, col);
-                    ui.painter().text(
-                        r.min + vec2(18.0, 16.0),
-                        Align2::LEFT_TOP,
-                        label,
-                        theme::bold(13.0),
-                        if k == 0 { Color32::WHITE } else { p.secondary },
-                    );
-                    ui.painter().text(
-                        r.min + vec2(18.0, 40.0),
-                        Align2::LEFT_TOP,
-                        value,
-                        theme::bold(30.0),
-                        if k == 0 { Color32::WHITE } else { p.text },
-                    );
-                }
-                ui.add_space(28.0);
-                if s.plays == 0 {
-                    ui.label(
-                        RichText::new(t!(
-                            "Bu aralıkta henüz kayıt yok. Biraz müzik dinle, burası dolsun.",
-                            "Nothing logged in this range yet. Play some music and come back."
-                        ))
-                        .size(15.0)
-                        .color(p.secondary),
-                    );
-                    return;
-                }
-                let s2 = s.clone();
-                self.columns(
-                    ui,
-                    acts,
-                    |me, ui, acts| me.stats_main(ui, &s2, acts),
-                    |me, ui, _| me.stats_side(ui, &s2),
-                );
-                ui.add_space(40.0);
-            });
+                return;
+            }
+            let s2 = s.clone();
+            self.columns(
+                ui,
+                acts,
+                |me, ui, acts| me.stats_main(ui, &s2, acts),
+                |me, ui, _| me.stats_side(ui, &s2),
+            );
+            ui.add_space(40.0);
+        });
+        self.page.scroll = out.state.offset.y;
     }
 
     fn stats_main(&mut self, ui: &mut egui::Ui, s: &crate::stats::Summary, acts: &mut Vec<Act>) {

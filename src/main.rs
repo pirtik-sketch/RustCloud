@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod i18n;
+mod ambient;
 mod app;
 mod audio;
 mod cache;
@@ -14,8 +15,14 @@ mod eq;
 mod fonts;
 mod history;
 mod icons;
+mod import;
+mod jam;
 mod lastfm;
+mod listenbrainz;
 mod local;
+mod loudness;
+mod lyrics;
+mod net;
 mod player;
 mod probe;
 mod sc;
@@ -26,6 +33,7 @@ mod theme;
 mod updater;
 mod util;
 mod viz;
+mod winext;
 
 use eframe::egui;
 use std::io::Write;
@@ -95,7 +103,7 @@ fn install_crash_log() {
             .unwrap_or_else(|| std::env::temp_dir().join("rustcloud-crash.log"));
         let thread = std::thread::current().name().unwrap_or("isimsiz").to_owned();
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(f, "[{} thread={thread}] {info}", env!("CARGO_PKG_VERSION"));
+            let _ = writeln!(f, "[{} thread={thread}] {info}", env!("APP_VERSION"));
         }
         default_hook(info);
     }));
