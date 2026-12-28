@@ -46,7 +46,7 @@ fn inside(g: Glyph, x: f32, y: f32) -> bool {
         (0.0..=1.0).contains(&t) && (y - 0.5).abs() <= h * (1.0 - t)
     };
     let heart = |k: f32| {
-        let (u, v) = ((x - 0.5) * k, (0.46 - y) * k);
+        let (u, v) = ((x - 0.5) * k, (0.53 - y) * k);
         let a = u * u + v * v - 1.0;
         a * a * a - u * u * v * v * v <= 0.0
     };
@@ -57,8 +57,8 @@ fn inside(g: Glyph, x: f32, y: f32) -> bool {
         ex * ex + ey * ey <= w * w
     };
     match g {
-        Glyph::Heart => heart(2.7),
-        Glyph::HeartLine => heart(2.7) && !heart(3.5),
+        Glyph::Heart => heart(3.0),
+        Glyph::HeartLine => heart(3.0) && !heart(3.9),
         Glyph::Play => tri(0.26, 0.86, 0.34),
         Glyph::Pause => boxed(0.24, 0.18, 0.42, 0.82) || boxed(0.58, 0.18, 0.76, 0.82),
         Glyph::Prev => boxed(0.18, 0.22, 0.29, 0.78) || tri(0.82, 0.32, 0.28),

@@ -272,7 +272,7 @@ impl App {
             let x = full.right() - 20.0 - k as f32 * step;
             Rect::from_center_size(pos2(x, full.center().y), vec2(26.0, 26.0))
         };
-        let mut hit = |ui: &mut egui::Ui, k: usize, icon: Icon, on: bool, tip: &str| {
+        let hit = |ui: &mut egui::Ui, k: usize, icon: Icon, on: bool, tip: &str| {
             let c = if on { p.accent } else { p.text };
             widgets::hit_icon(ui, slot(k), ui.id().with(("pill_b", k)), icon, c, p.accent)
                 .on_hover_text(tip)

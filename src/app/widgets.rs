@@ -63,11 +63,6 @@ pub fn vgradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
     shaded(p, r, 0.0, |_, y| theme::mix(top, bottom, y));
 }
 
-/// Dikey gradyan, yuvarlak köşeli
-pub fn vgradient_round(p: &Painter, r: Rect, rad: f32, top: Color32, bottom: Color32) {
-    shaded(p, r, rad, |_, y| theme::mix(top, bottom, y));
-}
-
 /// Çapraz gradyan (sol üst → sağ alt); köşeler görünüme göre yuvarlanır
 pub fn dgradient(p: &Painter, r: Rect, a: Color32, b: Color32) {
     shaded(p, r, theme::r(0.0, 14.0), |x, y| theme::mix(a, b, (x + y) / 2.0));
