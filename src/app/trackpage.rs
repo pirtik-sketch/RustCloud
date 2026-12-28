@@ -265,6 +265,42 @@ impl App {
         }
     }
 
+    /// Setin bölümleri: tıklayınca oradan çalar; uzun listede ilk birkaçı
+    fn track_chapters(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Track,
+        l: &crate::chapters::Tracklist,
+        acts: &mut Vec<Act>,
+    ) {
+        const FIRST: usize = 8;
+        let p = theme::p();
+        ui.add_space(20.0);
+        ui.label(
+            RichText::new(tf!("{} bölüm", "{} chapters", l.items.len()))
+                .font(theme::bold(15.0))
+                .color(p.text),
+        );
+        ui.add_space(6.0);
+        let key = ui.id().with(("chapters_open", t.id));
+        let open = ui.data(|d| d.get_temp::<bool>(key).unwrap_or(false));
+        let max = if open { usize::MAX } else { FIRST };
+        ui.scope(|ui| self.chapter_rows(ui, t, l, max, acts));
+        if l.items.len() > FIRST {
+            let text = if open {
+                t!("Daha az göster", "Show less")
+            } else {
+                t!("Hepsini göster", "Show all")
+            };
+            let r = ui.add(
+                egui::Label::new(RichText::new(text).size(13.0).color(p.secondary)).sense(Sense::click()),
+            );
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                ui.data_mut(|d| d.insert_temp(key, !open));
+            }
+        }
+    }
+
     fn track_actions(&mut self, ui: &mut egui::Ui, t: &Track, acts: &mut Vec<Act>) {
         let p = theme::p();
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
@@ -472,6 +508,10 @@ impl App {
         if let Some(d) = t.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
             ui.add_space(14.0);
             ui.add(egui::Label::new(RichText::new(d).size(13.0).color(p.text)).wrap());
+        }
+        let text = t.description.as_deref().unwrap_or("");
+        if let Some(l) = crate::chapters::parse(text, t.duration_ms()).filter(|l| l.timed) {
+            self.track_chapters(ui, t, &l, acts);
         }
         ui.add_space(24.0);
 

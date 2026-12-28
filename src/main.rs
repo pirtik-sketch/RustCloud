@@ -7,6 +7,7 @@ mod ambient;
 mod app;
 mod audio;
 mod cache;
+mod chapters;
 mod continuer;
 mod desktop;
 mod discord;

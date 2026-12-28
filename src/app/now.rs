@@ -16,6 +16,8 @@ pub(super) enum NowTab {
     Queue,
     Related,
     Comments,
+    /// setin bölümleri
+    Set,
 }
 
 /// Parçaya bağlı, istendikçe yüklenen liste
@@ -73,7 +75,7 @@ impl App {
         let Some(id) = self.current_id() else { return };
         match self.now.tab {
             NowTab::Lyrics => self.ensure_lyrics(),
-            NowTab::Queue => {}
+            NowTab::Queue | NowTab::Set => {}
             NowTab::Related => {
                 if self.now.related.as_ref().map(|r| r.0) != Some(id) {
                     self.now.related = Some((id, Lazy::Loading));
@@ -329,7 +331,11 @@ impl App {
                 (NowTab::Queue, t!("Sıradaki", "Up next")),
                 (NowTab::Related, t!("Benzer", "Related")),
                 (NowTab::Comments, t!("Yorumlar", "Comments")),
+                (NowTab::Set, t!("Set", "Set")),
             ] {
+                if tab == NowTab::Set && self.now.tab != tab && !self.has_chapters() {
+                    continue;
+                }
                 if widgets::chip(ui, name, self.now.tab == tab).clicked() {
                     self.now.tab = tab;
                 }
@@ -339,6 +345,7 @@ impl App {
         match self.now.tab {
             NowTab::Lyrics => self.lyrics_view(ui, t),
             NowTab::Queue => self.queue_list(ui),
+            NowTab::Set => self.set_tab(ui, t, acts),
             NowTab::Related => {
                 let state = self.now.related.take();
                 egui::ScrollArea::vertical()

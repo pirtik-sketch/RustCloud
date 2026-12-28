@@ -67,6 +67,13 @@ impl App {
         let all = t!("Tümünü gör", "View all");
         self.home_top(ui, acts);
         self.quick_picks(ui, acts);
+        if self.settings.keep_places && !self.places.is_empty() {
+            self.section_head(ui, t!("Kaldığın yerden", "Pick up where you left off"), None);
+            let list: Vec<Track> = self.places.iter().take(20).map(|p| p.track.clone()).collect();
+            self.carousel(ui, "places", card, list.len(), |s, ui, r, i| {
+                s.track_card(ui, r, &list, i, acts)
+            });
+        }
 
         if !self.home_related.is_empty() {
             self.section_head(ui, t!("Sana göre", "Made for you"), None);

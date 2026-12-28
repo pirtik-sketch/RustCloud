@@ -123,6 +123,10 @@ pub struct Settings {
     /// karıştırırken benzer parçalar da araya girsin
     pub smart_shuffle: bool,
     pub hide_explicit: bool,
+    /// uzun kayıtlarda kalınan yerden sürdür
+    pub keep_places: bool,
+    /// alt çubuğun üstünden akan zamanlı yorumlar
+    pub flow_comments: bool,
     /// söz yazısı boyutu, punto
     pub lyrics_size: f32,
     pub listenbrainz_token: String,
@@ -191,6 +195,8 @@ impl Default for Settings {
             quick_list: None,
             smart_shuffle: false,
             hide_explicit: false,
+            keep_places: true,
+            flow_comments: true,
             lyrics_size: 26.0,
             listenbrainz_token: String::new(),
             listenbrainz_user: String::new(),

@@ -52,6 +52,7 @@ impl App {
                 );
                 self.bar_controls(ui, controls);
                 self.timeline(ui, progress, "progress", theme::r(16.0, 38.0));
+                self.flow_bubble(ctx, progress.shrink2(vec2(52.0, 0.0)));
                 self.bar_info(ui, info, wide);
                 self.bar_tools(ui, tools, wide);
             });
@@ -285,13 +286,9 @@ impl App {
                 p.text,
             );
         }
+        self.timeline_marks(ui.painter(), bar, dur);
         if let Some(pf) = hover.filter(|_| dur > 0) {
-            let g =
-                ui.painter()
-                    .layout_no_wrap(fmt_time((pf * dur as f32) as u64), theme::regular(11.0), p.text);
-            let tr = Rect::from_center_size(pos2(at(pf), bar.top() - 9.0), g.size() + vec2(10.0, 4.0));
-            ui.painter().rect_filled(tr, theme::r(2.0, 7.0), p.popup);
-            ui.painter().galley(tr.center() - g.size() / 2.0, g, p.text);
+            self.timeline_tip(ui.ctx(), bar, at(pf), (pf * dur as f32) as u64, dur);
         }
         if live {
             let key = egui::Id::new("loop_at");
@@ -440,12 +437,31 @@ impl App {
         let tx = art.right() + 12.0;
         let icons_w = n_icons * 28.0 + 4.0;
         let tw = (r.right() - tx - icons_w - 6.0).max(40.0);
+        // sette üçüncü satır: şu an çalan bölüm
+        let chapter = self.chapter_now().filter(|_| !p.classic).map(str::to_owned);
         // klasikte SoundCloud gibi sanatçı üstte; diğerlerinde başlık üstte ve kalın
         let (ty, ay) = if p.classic {
             (r.center().y + 1.0, r.center().y - 15.0)
         } else {
-            (r.center().y - 18.0, r.center().y + 2.0)
+            let up = if chapter.is_some() { 9.0 } else { 0.0 };
+            (r.center().y - 18.0 - up, r.center().y + 2.0 - up)
         };
+        if let Some(name) = chapter {
+            let g = one_line(ui, &name, theme::regular(12.0), p.accent, tw);
+            let cr = Rect::from_min_size(pos2(tx, r.center().y + 10.0), g.size());
+            ui.painter().galley(cr.min, g, p.accent);
+            if ui
+                .interact(cr, ui.id().with("bar_chapter"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(t!(
+                    "Setin bölümleri (Shift+← / →: atla)",
+                    "Chapters of this set (Shift+← / → to skip)"
+                ))
+                .clicked()
+            {
+                self.open_set();
+            }
+        }
         let ag = one_line(
             ui,
             t.artist(),
@@ -637,6 +653,15 @@ impl App {
                     (4, Icon::Repeat, t!("A-B tekrar (Ctrl+B)", "A-B repeat (Ctrl+B)")),
                     (5, Icon::Radio, t!("Bu parçadan radyo", "Radio from this track")),
                     (6, Icon::People, t!("Birlikte dinle", "Listen together")),
+                    (
+                        7,
+                        Icon::Comment,
+                        if self.settings.flow_comments {
+                            t!("Akan yorumları kapat", "Hide flowing comments")
+                        } else {
+                            t!("Akan yorumları aç", "Show flowing comments")
+                        },
+                    ),
                 ] {
                     if menu_row(ui, icon, text).clicked() {
                         pick = k;
@@ -690,6 +715,10 @@ impl App {
                 }
             }
             6 => self.jam.open = true,
+            7 => {
+                let on = !self.settings.flow_comments;
+                self.set_flow(on);
+            }
             _ => {}
         }
     }

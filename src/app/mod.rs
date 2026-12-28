@@ -22,6 +22,7 @@ mod playerbar;
 mod profile;
 mod queue_panel;
 mod quickadd;
+mod setmode;
 mod settings_page;
 mod shuffle;
 mod statspage;
@@ -128,6 +129,20 @@ enum Msg {
     NowRelated {
         id: u64,
         res: Res<Vec<Track>>,
+    },
+    /// çalan parçanın yorumları ve (uzun kayıtta) bölümleri
+    TrackInfo {
+        id: u64,
+        list: Option<crate::chapters::Tracklist>,
+        by: Option<String>,
+        comments: Res<Vec<Comment>>,
+    },
+    /// setteki bir şarkının SoundCloud karşılığı
+    ChapterFound {
+        id: u64,
+        i: usize,
+        title: String,
+        track: Option<Box<Track>>,
     },
     NowComments {
         id: u64,
@@ -251,6 +266,8 @@ enum NoticeAct {
     OpenWeb(Option<String>),
     /// silinen temayı geri koy
     RestoreTheme(Box<themes::MyTheme>),
+    /// kalınan yerden değil baştan çal
+    StartOver,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -572,6 +589,12 @@ pub struct App {
     art_inflight: usize,
 
     notice: Option<Notice>,
+    /// çalan parçanın bölümleri ve akan yorumları
+    set: setmode::SetInfo,
+    /// uzun kayıtlarda kalınan yerler, en son dinlenen başta
+    places: Vec<local::Place>,
+    place_saved: Instant,
+
     /// açık tema düzenleyicisi
     theme_editor: Option<themes_ui::ThemeEditor>,
     /// ayarlardaki "tema kodu yapıştır" kutusu
@@ -741,6 +764,9 @@ impl App {
             art_queue: VecDeque::new(),
             art_inflight: 0,
             notice: None,
+            set: setmode::SetInfo::default(),
+            places: local::load_places(),
+            place_saved: Instant::now(),
             theme_editor: None,
             theme_code: String::new(),
             rng,
@@ -1899,6 +1925,10 @@ impl App {
         let Some(track) = self.queue.get(i).cloned() else {
             return;
         };
+        self.remember_place();
+        if self.resume_pos.is_some_and(|(id, _)| id != track.id) {
+            self.resume_pos = None;
+        }
         self.cur = Some(i);
         self.loop_a = None;
         self.resume_dirty = true;
@@ -2307,11 +2337,14 @@ impl App {
                     match res {
                         Ok(clip) => {
                             self.player.load(gen, clip);
-                            // açılışta geri yüklenen parça: kaldığı saniyeye sar
-                            if let Some((id, ms)) = self.resume_pos.take() {
-                                if self.current_id() == Some(id) && ms > 3000 {
-                                    self.player.seek(Duration::from_millis(ms));
+                            // açılışta geri yüklenen ya da belirli bir andan istenen parça
+                            match self.resume_pos.take() {
+                                Some((id, ms)) if self.current_id() == Some(id) => {
+                                    if ms > 3000 {
+                                        self.player.seek(Duration::from_millis(ms));
+                                    }
                                 }
+                                _ => self.resume_place(),
                             }
                             if let Some(t) = self.current().cloned() {
                                 history::push(&mut self.history, t);
@@ -2454,6 +2487,13 @@ impl App {
                 Msg::NowComments { id, res } => {
                     self.now.comments = Some((id, lazy(res.map(|r| r.0))));
                 }
+                Msg::TrackInfo {
+                    id,
+                    list,
+                    by,
+                    comments,
+                } => self.track_info(id, list, by, comments),
+                Msg::ChapterFound { id, i, title, track } => self.chapter_found(id, i, title, track),
                 Msg::Smart { seed, res } => {
                     if let Ok(list) = res {
                         self.mix_in(seed, list);
@@ -2624,7 +2664,8 @@ impl App {
                         .flat_map(|e| [e.title.as_str(), e.subtitle.as_str()]),
                 )
                 .chain(self.lib_playlists.iter().map(|e| e.title.as_str()))
-                .chain(self.queue.iter().flat_map(|t| [t.title(), t.artist()])),
+                .chain(self.queue.iter().flat_map(|t| [t.title(), t.artist()]))
+                .chain(self.set.texts()),
         );
         self.pstat = self.player.status();
         if let Some(e) = self.player.take_error() {
@@ -2632,6 +2673,9 @@ impl App {
         }
         if let Some(g) = self.player.take_ended() {
             if g == self.gen && !self.loading {
+                if let Some(id) = self.current_id() {
+                    self.forget_place(id); // sonuna kadar dinlendi
+                }
                 if self.sleep == Sleep::EndOfTrack {
                     self.sleep = Sleep::Off;
                     self.notify(
@@ -2651,6 +2695,7 @@ impl App {
     /// Arka plandaki devam ettiriciyle durum paylaşımı
     fn sync_continuer(&mut self) {
         let mut adopt = None;
+        let mut ended = None;
         {
             let mut c = self.cont.shared.lock().unwrap();
             if c.advanced {
@@ -2660,6 +2705,7 @@ impl App {
                 }
             }
             if let Some((g, cur)) = adopt {
+                ended = self.cur.and_then(|c| self.queue.get(c)).map(|t| t.id);
                 self.gen = g;
                 self.cur = cur;
                 self.loading = false;
@@ -2701,6 +2747,13 @@ impl App {
                 self.fetch_wave(&t);
                 history::push(&mut self.history, t);
                 history::save(&self.history);
+            }
+            if let Some(id) = ended {
+                self.forget_place(id);
+            }
+            self.pstat = self.player.status();
+            if self.pos_ms() < 10_000 {
+                self.resume_place();
             }
         }
     }
@@ -2976,6 +3029,12 @@ impl App {
         if act(Modifiers::NONE, Key::Space) {
             self.toggle();
         }
+        // sette bölüm atla, bölüm yoksa yarım dakika sar
+        for (key, forward) in [(Key::ArrowRight, true), (Key::ArrowLeft, false)] {
+            if act(Modifiers::SHIFT, key) && !self.chapter_step(forward) {
+                self.seek_rel(if forward { 30_000 } else { -30_000 });
+            }
+        }
         for (key, delta) in [(Key::ArrowRight, 10_000), (Key::ArrowLeft, -10_000)] {
             if act(Modifiers::NONE, key) {
                 self.seek_rel(delta);
@@ -3062,6 +3121,7 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_resume_now();
+        self.remember_place();
         self.commit_listen();
     }
 
@@ -3097,6 +3157,7 @@ impl eframe::App for App {
         self.drain();
         self.sync_continuer();
         self.poll_player();
+        self.tick_set();
         self.jam_tick();
         self.handle_remote();
         self.take_dropped(ctx);

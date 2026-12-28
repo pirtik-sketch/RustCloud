@@ -74,6 +74,43 @@ pub struct Resume {
     pub pos_ms: u64,
 }
 
+/// Uzun bir kayıtta (set, miks, podcast) kalınan yer
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Place {
+    pub track: Track,
+    pub ms: u64,
+}
+
+/// Bu kadar uzun kayıtlarda kalınan yer hatırlanır
+pub const PLACE_MIN: u64 = 10 * 60_000;
+/// Hatırlanan en fazla kayıt
+const PLACES_MAX: usize = 100;
+/// Başta ve sonda bu kadarı sayılmaz
+const PLACE_HEAD: u64 = 60_000;
+const PLACE_TAIL: u64 = 90_000;
+
+/// Kalınan yeri listenin başına yaz; sona gelindiyse unut. Değiştiyse `true`
+pub fn keep_place(v: &mut Vec<Place>, t: &Track, ms: u64) -> bool {
+    let dur = t.duration_ms();
+    if dur < PLACE_MIN || ms < PLACE_HEAD {
+        return false;
+    }
+    if ms + PLACE_TAIL >= dur {
+        return forget_place(v, t.id);
+    }
+    v.retain(|p| p.track.id != t.id);
+    let track = t.clone();
+    v.insert(0, Place { track, ms });
+    v.truncate(PLACES_MAX);
+    true
+}
+
+pub fn forget_place(v: &mut Vec<Place>, id: u64) -> bool {
+    let n = v.len();
+    v.retain(|p| p.track.id != id);
+    v.len() != n
+}
+
 fn path(name: &str) -> Option<std::path::PathBuf> {
     crate::session::config_dir().map(|d| d.join(name))
 }
@@ -113,6 +150,14 @@ pub fn load_resume() -> Resume {
 
 pub fn save_resume(r: &Resume) {
     save_json("resume.json", r);
+}
+
+pub fn load_places() -> Vec<Place> {
+    load_json("places.json")
+}
+
+pub fn save_places(v: &[Place]) {
+    save_json("places.json", v);
 }
 
 pub fn load_likes() -> Vec<Track> {

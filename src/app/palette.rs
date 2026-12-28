@@ -52,6 +52,8 @@ enum Cmd {
     PlayList(u64),
     Search(String),
     Theme(String),
+    Chapter(bool),
+    Flow,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -245,6 +247,32 @@ impl App {
                 Cmd::Sleep(0),
             );
         }
+        if self.has_chapters() {
+            add(
+                Icon::Queue,
+                t!("Setin bölümleri", "Chapters of this set"),
+                "tracklist liste",
+                Cmd::Now(NowTab::Set),
+            );
+            add(
+                Icon::Next,
+                t!("Sonraki bölüm", "Next chapter"),
+                "set",
+                Cmd::Chapter(true),
+            );
+            add(
+                Icon::Prev,
+                t!("Önceki bölüm", "Previous chapter"),
+                "set",
+                Cmd::Chapter(false),
+            );
+        }
+        add(
+            Icon::Comment,
+            t!("Akan yorumlar: aç / kapat", "Flowing comments: on / off"),
+            "comment",
+            Cmd::Flow,
+        );
         add(
             Icon::Import,
             t!(
@@ -487,6 +515,8 @@ impl App {
                 | Cmd::Now(_)
                 | Cmd::Sound(_)
                 | Cmd::Theme(_)
+                | Cmd::Chapter(_)
+                | Cmd::Flow
         ) {
             self.close_now();
         }
@@ -575,6 +605,13 @@ impl App {
                 self.submit_search();
             }
             Cmd::Theme(look) => self.use_theme(&look),
+            Cmd::Chapter(forward) => {
+                self.chapter_step(forward);
+            }
+            Cmd::Flow => {
+                let on = !self.settings.flow_comments;
+                self.set_flow(on);
+            }
         }
     }
 }

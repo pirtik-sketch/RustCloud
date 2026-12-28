@@ -444,6 +444,21 @@ impl App {
                 t!("“E” işaretli parçalar listelerde, aramada ve sırada görünmez (sanatçı işaretlemişse).", "Tracks marked “E” stay out of lists, search and the queue (when the artist marked them)."),
                 |s| &mut s.hide_explicit,
             ),
+            switch(
+                t!("Setlerde kaldığın yer", "Remember my place in sets"),
+                t!("10 dakikadan uzun set, miks ve podcast'ler kaldığın yerden sürer.", "Sets, mixes and podcasts over 10 minutes pick up where you left off."),
+                |s| &mut s.keep_places,
+            ),
+            row(
+                t!("Akan yorumlar", "Flowing comments"),
+                t!("Zamanlı yorumlar, anı gelince dalga formunun üstünde belirir.", "Timed comments pop up above the waveform when their moment comes."),
+                |a, ui| {
+                    let mut on = a.settings.flow_comments;
+                    if toggle(ui, &mut on).changed() {
+                        a.set_flow(on);
+                    }
+                },
+            ),
             row(
                 t!("Uyku zamanlayıcısı", "Sleep timer"),
                 t!("Belirli bir süre sonra ya da parça bitince durdur.", "Stop after a while or when the track ends."),
@@ -1025,7 +1040,7 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                const ROWS: [(&str, &str, &str); 22] = [
+                const ROWS: [(&str, &str, &str); 23] = [
                     (
                         "Ctrl + K",
                         "Komut paleti: her şeyi ara",
@@ -1043,6 +1058,11 @@ impl App {
                     ("F11", "Tam ekran", "Full screen"),
                     ("Space", "Oynat / duraklat", "Play / pause"),
                     ("← / →", "10 sn geri / ileri", "Seek 10 s back / forward"),
+                    (
+                        "Shift + ← / →",
+                        "Sette bölüm atla, yoksa 30 sn",
+                        "Skip chapters in a set, else 30 s",
+                    ),
                     ("Ctrl + ← / →", "Önceki / sonraki parça", "Previous / next track"),
                     ("Ctrl + ↑ / ↓", "Sesi aç / kıs", "Volume up / down"),
                     ("Ctrl + S", "Karıştır", "Shuffle"),

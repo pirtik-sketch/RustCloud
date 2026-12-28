@@ -56,6 +56,10 @@ pub(super) enum Act {
     Url(String),
     OpenTrack(Track),
     PlayId(u64),
+    /// parçayı verilen andan (ms) çal
+    PlayFrom(Box<Track>, u64),
+    /// uzun kayıtta kalınan yeri unut
+    ForgetPlace(u64),
 }
 
 impl App {
@@ -124,6 +128,8 @@ impl App {
                 Act::Url(u) => self.ctx.open_url(egui::OpenUrl::new_tab(u)),
                 Act::OpenTrack(t) => self.open_track(t),
                 Act::PlayId(id) => self.play_by_id(id),
+                Act::PlayFrom(t, ms) => self.play_from(*t, ms),
+                Act::ForgetPlace(id) => self.forget_place(id),
                 Act::NewLocal(tracks) => {
                     self.local_dialog = Some(super::LocalDialog::New {
                         name: String::new(),
@@ -193,14 +199,17 @@ impl App {
             sa = sa.horizontal_scroll_offset(off);
         }
         let out = sa.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::r(22.0, 18.0);
-                for i in 0..n {
-                    let (r, _) = ui.allocate_exact_size(card, Sense::hover());
-                    if ui.is_rect_visible(r) {
-                        draw(self, ui, r, i);
+            // aynı parça iki rafın aynı sırasında olabilir: kimlikler rafa özel olsun
+            ui.push_id(sid, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::r(22.0, 18.0);
+                    for i in 0..n {
+                        let (r, _) = ui.allocate_exact_size(card, Sense::hover());
+                        if ui.is_rect_visible(r) {
+                            draw(self, ui, r, i);
+                        }
                     }
-                }
+                });
             });
         });
         let view = out.inner_rect;
@@ -267,6 +276,7 @@ impl App {
         }
         let tex = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
         widgets::art(ui, art, tex, t.id, 2.0, false);
+        self.place_line(ui.painter(), art, t);
         let is_cur = self.current_id() == Some(t.id);
         if hov || is_cur {
             ui.painter()
@@ -816,7 +826,8 @@ impl App {
             }
             let hist: Vec<Track> = self.history.iter().take(4).cloned().collect();
             for i in 0..hist.len() {
-                self.side_track(ui, &hist, i, acts);
+                // aynı parça beğenilerin aynı sırasında da olabilir
+                ui.push_id("hist", |ui| self.side_track(ui, &hist, i, acts));
             }
             ui.add_space(18.0);
         }
@@ -1345,6 +1356,13 @@ impl App {
                 ui,
                 t!("Bu listeden çıkar", "Remove from this playlist"),
                 Act::RemoveLocal(lid, t.id),
+            );
+        }
+        if self.place_frac(t).is_some() {
+            item(
+                ui,
+                t!("Kaldığım yeri unut", "Forget where I left off"),
+                Act::ForgetPlace(t.id),
             );
         }
         if self.is_offline(t.id) {

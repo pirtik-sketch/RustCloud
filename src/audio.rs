@@ -153,7 +153,8 @@ impl Dec {
     }
 
     /// Yeniden aç, hedefe kadar paketleri çözmeden atla, hedef paketin içinde hizala.
-    fn seek_to(&mut self, target: Duration) -> Result<(), String> {
+    /// `newer`: bu arada başka bir sarma istendiyse yarıda bırak (uzun kayıtta teker/sürükleme takılmasın)
+    fn seek_to(&mut self, target: Duration, newer: impl Fn() -> bool) -> Result<(), String> {
         let o = open(&self.data)?;
         self.format = o.format;
         self.decoder = o.decoder;
@@ -162,7 +163,12 @@ impl Dec {
         self.buf.clear();
         self.pos = 0;
         let target_s = target.as_secs_f64();
+        let mut skipped = 0u32;
         loop {
+            skipped += 1;
+            if skipped % 512 == 0 && newer() {
+                return Ok(());
+            }
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
                 Err(_) => return Ok(()), // hedef sondan sonra → parça biter
@@ -278,6 +284,8 @@ struct Chunk {
     /// çıkış karesi başına kaç ortam karesi (tempo)
     ratio: f32,
     data: Vec<f32>,
+    /// parça bitti (veri taşımaz)
+    end: bool,
 }
 
 /// Önden çözme tamponu: paket ~23 ms → 64 paket ≈ 1,5 sn
@@ -289,6 +297,14 @@ struct Ctl {
     epoch: AtomicU64,
     /// bu parçanın seviye eşitleme kazancı (f32 bitleri)
     gain: AtomicU32,
+    /// kaynak bırakıldı
+    closed: AtomicBool,
+}
+
+impl Ctl {
+    fn wants_seek(&self) -> bool {
+        self.seek.lock().unwrap().is_some()
+    }
 }
 
 pub struct SymSource {
@@ -305,6 +321,13 @@ pub struct SymSource {
     /// probe için: veri yoksa sessizlik yerine bekle
     blocking: bool,
     boosted: bool,
+    ended: bool,
+}
+
+impl Drop for SymSource {
+    fn drop(&mut self) {
+        self.ctl.closed.store(true, Relaxed);
+    }
 }
 
 /// SymSource'un konumunu dışarıdan okumak için (ses thread'i hız değişse de doğru konumu verir)
@@ -357,6 +380,7 @@ impl SymSource {
             seek: Mutex::new(None),
             epoch: AtomicU64::new(0),
             gain: AtomicU32::new(gain.to_bits()),
+            closed: AtomicBool::new(false),
         });
         let c2 = ctl.clone();
         std::thread::Builder::new()
@@ -375,6 +399,7 @@ impl SymSource {
             since_store: 0,
             blocking,
             boosted: false,
+            ended: false,
         };
         // ilk parçayı burada (ses thread'i dışında) bekle: başlangıçta boşluk olmasın
         match src.rx.recv_timeout(Duration::from_millis(1500)) {
@@ -447,20 +472,42 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
     // Dec::new ilk paketi zaten çözdü; tamponda bekliyor
     let mut have = !dec.buf.is_empty();
     loop {
-        if let Some((ep, to)) = ctl.seek.lock().unwrap().take() {
+        // kilit yalnızca isteği alırken tutulur: uzun bir sarma sürerken yenisi beklemesin
+        let wanted = ctl.seek.lock().unwrap().take();
+        if let Some((ep, to)) = wanted {
             epoch = ep;
             stretch.reset();
             resample.reset();
             stretching = false;
-            if dec.seek_to(to).is_err() {
+            if dec.seek_to(to, || ctl.wants_seek()).is_err() {
                 return;
+            }
+            if ctl.wants_seek() {
+                continue;
             }
             // seek_to hedef paketi çözdü; pos hedefe hizalı
             media = (to.as_secs_f64() * dec.rate as f64) as u64;
             have = !dec.buf.is_empty();
         }
         if !have && !dec.refill() {
-            return; // parça bitti: kanal kapanır, kaynak None döner
+            // parça bitti. Önden çözülen son ~1,5 sn çalınırken geri sarılabilir: kaynak bırakılana dek bekle
+            let last = Chunk {
+                epoch,
+                media_start: media,
+                ratio: 1.0,
+                data: Vec::new(),
+                end: true,
+            };
+            if tx.send(last).is_err() {
+                return;
+            }
+            while !ctl.wants_seek() {
+                if ctl.closed.load(Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            continue;
         }
         have = false;
         let raw = &dec.buf[dec.pos..];
@@ -504,6 +551,7 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             media_start: media,
             ratio,
             data,
+            end: false,
         };
         media += in_frames;
         if tx.send(chunk).is_err() {
@@ -587,6 +635,9 @@ impl Iterator for SymSource {
             self.boosted = true;
             boost_audio_callback();
         }
+        if self.ended {
+            return None;
+        }
         let epoch = self.ctl.epoch.load(Relaxed);
         loop {
             if let Some(c) = &self.chunk {
@@ -612,6 +663,10 @@ impl Iterator for SymSource {
                 self.rx.try_recv()
             };
             match got {
+                Ok(c) if c.epoch == epoch && c.end => {
+                    self.ended = true;
+                    return None;
+                }
                 Ok(c) if c.epoch == epoch => {
                     self.chunk = Some(c);
                     self.idx = 0;
