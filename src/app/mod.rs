@@ -591,6 +591,10 @@ pub struct App {
 
     notice: Option<Notice>,
     karaoke: Option<karaoke::Karaoke>,
+    /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
+    out_device: Option<Arc<str>>,
+    /// cihaz bilinmeden önce ekolayzer elle değiştirildi
+    eq_touched: bool,
     /// çalan parçanın bölümleri ve akan yorumları
     set: setmode::SetInfo,
     /// uzun kayıtlarda kalınan yerler, en son dinlenen başta
@@ -767,6 +771,8 @@ impl App {
             art_inflight: 0,
             notice: None,
             karaoke: None,
+            out_device: None,
+            eq_touched: false,
             set: setmode::SetInfo::default(),
             places: local::load_places(),
             place_saved: Instant::now(),
@@ -867,6 +873,9 @@ impl App {
         self.settings.volume = self.volume;
         self.settings.shuffle = self.shuffle;
         self.settings.repeat = self.repeat.to_u8();
+        if let Some(d) = self.out_device.clone().filter(|_| self.settings.eq_per_device) {
+            self.settings.keep_eq(&d);
+        }
         settings::save(&self.settings);
     }
 
@@ -2673,6 +2682,7 @@ impl App {
                 .chain(self.set.texts()),
         );
         self.pstat = self.player.status();
+        self.sync_eq_device();
         if let Some(e) = self.player.take_error() {
             self.notify(e, true);
         }

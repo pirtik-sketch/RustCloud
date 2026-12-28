@@ -85,7 +85,44 @@ impl App {
     }
 
     fn eq_changed(&mut self) {
+        self.eq_touched = true;
         self.eq.set(self.settings.eq);
+    }
+
+    /// Ses başka bir çıkışa geçtiyse (kulaklık takıldı gibi) oranın ekolayzerini yükle
+    pub(super) fn sync_eq_device(&mut self) {
+        let Some(name) = self.pstat.device.clone() else {
+            return;
+        };
+        if self.out_device.as_ref() == Some(&name) {
+            return;
+        }
+        let touched = self.out_device.is_none() && self.eq_touched;
+        self.out_device = Some(name.clone());
+        if !self.settings.eq_per_device {
+            return;
+        }
+        match self.settings.eq_of(&name).filter(|_| !touched) {
+            Some(eq) if eq == self.settings.eq => {}
+            Some(eq) => {
+                self.settings.eq = eq;
+                self.eq_changed();
+                self.save_settings();
+                self.notify(tf!("Ekolayzer: {}", "Equalizer: {}", name), false);
+            }
+            // yeni çıkış: şimdiki ayarla başlar, değiştirince ona özel kalır
+            None => self.save_settings(),
+        }
+    }
+
+    fn set_eq_per_device(&mut self, on: bool) {
+        self.settings.eq_per_device = on;
+        let saved = self.out_device.clone().and_then(|d| self.settings.eq_of(&d));
+        if let (true, Some(eq)) = (on, saved) {
+            self.settings.eq = eq;
+            self.eq_changed();
+        }
+        self.save_settings();
     }
 
     /// Hazır ya da kullanıcı ayarını uygula; ekolayzer kapalıysa açar
@@ -174,6 +211,30 @@ impl App {
                     "Yükseltilen bantlar kadar genel sesi kısar",
                     "Lowers the overall level by as much as the bands are boosted"
                 ));
+            });
+        });
+        ui.add_space(4.0);
+        widgets::hrow(ui, 30.0, |ui| {
+            ui.label(
+                RichText::new(t!("Her çıkışa ayrı ekolayzer", "Separate equalizer per output"))
+                    .size(13.0)
+                    .color(p.text),
+            )
+            .on_hover_text(t!(
+                "Kulaklık, hoparlör, araba… Çıkış değişince kendi ayarı kendiliğinden gelir",
+                "Headphones, speakers, car… Each output's own setting comes back by itself"
+            ));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let mut on = self.settings.eq_per_device;
+                if widgets::toggle(ui, &mut on).changed() {
+                    self.set_eq_per_device(on);
+                }
+                if let Some(d) = self.out_device.clone().filter(|_| on) {
+                    let w = (ui.available_width() - 10.0).max(40.0);
+                    let g = widgets::one_line(ui, &d, theme::regular(12.0), p.secondary, w);
+                    ui.add_space(4.0);
+                    ui.label(g);
+                }
             });
         });
         ui.add_space(8.0);

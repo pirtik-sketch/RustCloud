@@ -49,6 +49,14 @@ pub struct EqPreset {
     pub gains_db: [f32; 10],
 }
 
+/// Bir ses çıkışına (kulaklık, hoparlör…) özel ekolayzer
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceEq {
+    pub device: String,
+    pub eq: EqConfig,
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -104,6 +112,9 @@ pub struct Settings {
     /// ses çıkış cihazının adı; boş = sistem varsayılanı
     pub output_device: String,
     pub eq_user: Vec<EqPreset>,
+    /// her ses çıkışı kendi ekolayzerini hatırlasın
+    pub eq_per_device: bool,
+    pub eq_devices: Vec<DeviceEq>,
     /// tema adı (themes.rs) ya da "my:<kimlik>"
     pub look: String,
     pub my_themes: Vec<MyTheme>,
@@ -186,6 +197,8 @@ impl Default for Settings {
             vocal_cut: 0.0,
             output_device: String::new(),
             eq_user: Vec::new(),
+            eq_per_device: false,
+            eq_devices: Vec::new(),
             look: themes::DEFAULT.into(),
             my_themes: Vec::new(),
             glow: true,
@@ -239,6 +252,23 @@ pub fn load() -> Settings {
 }
 
 impl Settings {
+    /// Bu çıkış için saklanan ekolayzer
+    pub fn eq_of(&self, device: &str) -> Option<EqConfig> {
+        self.eq_devices.iter().find(|d| d.device == device).map(|d| d.eq)
+    }
+
+    /// Şu anki ekolayzeri bu çıkışınki olarak sakla
+    pub fn keep_eq(&mut self, device: &str) {
+        let eq = self.eq;
+        match self.eq_devices.iter_mut().find(|d| d.device == device) {
+            Some(d) => d.eq = eq,
+            None => self.eq_devices.push(DeviceEq {
+                device: device.to_owned(),
+                eq,
+            }),
+        }
+    }
+
     /// Elle düzenlenmiş ya da bozuk değerleri güvenli aralığa çeker
     fn sanitize(&mut self) {
         let fix = |v: &mut f32, lo: f32, hi: f32, def: f32| {

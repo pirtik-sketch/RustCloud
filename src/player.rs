@@ -88,6 +88,8 @@ pub struct Status {
     pub queued_locked: bool,
     /// A-B tekrar aralığı
     pub ab: Loop,
+    /// sesin gittiği cihazın adı (çıkış henüz açılmadıysa None)
+    pub device: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -258,6 +260,8 @@ struct Output {
     handle: OutputStreamHandle,
     /// varsayılan izlenirken açıldığı andaki varsayılan cihazın adı
     default_name: Option<String>,
+    /// gerçekten kullanılan cihaz
+    name: Option<Arc<str>>,
 }
 
 /// Çalan parça: sink + konum sayacı
@@ -378,6 +382,7 @@ impl Engine {
 
     fn open_output(&self) -> Result<Output, String> {
         let default_name = default_device_name();
+        let mut name = default_name.as_deref().map(Arc::from);
         let opened = if self.device.is_empty() {
             OutputStream::try_default()
         } else {
@@ -386,7 +391,10 @@ impl Engine {
                 .ok()
                 .and_then(|mut it| it.find(|d| d.name().is_ok_and(|n| n == self.device)));
             match found {
-                Some(d) => OutputStream::try_from_device(&d),
+                Some(d) => {
+                    name = Some(Arc::from(self.device.as_str()));
+                    OutputStream::try_from_device(&d)
+                }
                 None => OutputStream::try_default(), // seçilen cihaz takılı değil
             }
         };
@@ -395,6 +403,7 @@ impl Engine {
                 _stream: stream,
                 handle,
                 default_name,
+                name,
             })
             .map_err(|e| {
                 tf!(
@@ -835,6 +844,7 @@ impl Engine {
             let mut sh = self.shared.lock().unwrap();
             sh.status.gen = self.gen;
             sh.status.ab = self.ab;
+            sh.status.device = self.out.as_ref().and_then(|o| o.name.clone());
             sh.status.queued = self.queued.as_ref().map(|q| q.gen);
             sh.status.queued_locked = self.queued.as_ref().is_some_and(Queued::appended);
             match &self.cur {
