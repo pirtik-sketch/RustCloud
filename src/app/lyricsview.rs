@@ -120,7 +120,7 @@ impl App {
             LyrState::Ready(s) => {
                 if let Some(l) = &s.lyrics {
                     self.lyrics_lines(ui, area, s, l);
-                    self.lyrics_tools(ui, area, t, s.clone(), l);
+                    self.lyrics_tools(ui, area, t, s, l);
                 }
             }
         }
@@ -303,7 +303,7 @@ impl App {
     }
 
     /// Altta: zaman kaydırma, yazı boyutu, elle arama (imleç paneldeyken)
-    fn lyrics_tools(&mut self, ui: &mut egui::Ui, area: Rect, t: &Track, mut s: Stored, l: &Lyrics) {
+    fn lyrics_tools(&mut self, ui: &mut egui::Ui, area: Rect, t: &Track, s: &Stored, l: &Lyrics) {
         let p = theme::p();
         if !ui.rect_contains_pointer(area) {
             return;
@@ -316,6 +316,16 @@ impl App {
         );
         let ui = &mut child;
         ui.spacing_mut().item_spacing.x = 4.0;
+        if l.synced
+            && widgets::chip(ui, "Karaoke", false)
+                .on_hover_text(t!(
+                    "Bütün ekranda sözler, vokal kısık",
+                    "Full-screen lyrics with the vocals turned down"
+                ))
+                .clicked()
+        {
+            self.open_karaoke();
+        }
         if widgets::chip(ui, t!("Yanlış mı? Ara", "Wrong? Search"), false).clicked() {
             self.open_lyrics_search(t);
         }
@@ -329,38 +339,7 @@ impl App {
             }
         }
         if l.synced {
-            let mut step = 0;
-            if widgets::chip(ui, "+", false)
-                .on_hover_text(t!(
-                    "Sözler geç kalıyorsa: 0,25 sn öne al",
-                    "Lyrics late? 0.25 s earlier"
-                ))
-                .clicked()
-            {
-                step = 250;
-            }
-            let label = format!("{:+.2}", s.offset_ms as f32 / 1000.0);
-            if widgets::chip(ui, &label, false)
-                .on_hover_text(t!(
-                    "Zaman kaydırma · tıkla: sıfırla",
-                    "Timing offset · click to reset"
-                ))
-                .clicked()
-            {
-                step = -s.offset_ms;
-            }
-            if widgets::chip(ui, "−", false)
-                .on_hover_text(t!(
-                    "Sözler erkense: 0,25 sn geciktir",
-                    "Lyrics early? 0.25 s later"
-                ))
-                .clicked()
-            {
-                step = -250;
-            }
-            if step != 0 {
-                s.offset_ms += step;
-                lyrics::write(t.id, &s);
+            if let Some(s) = offset_chips(ui, t.id, s) {
                 self.lyr.state = LyrState::Ready(s);
             }
         } else {
@@ -473,8 +452,54 @@ impl App {
     }
 }
 
+/// Sözleri öne al / geciktir düğmeleri (sağdan sola dizilir). Değişen kayıt diske yazılıp döner.
+pub(super) fn offset_chips(ui: &mut egui::Ui, id: u64, s: &Stored) -> Option<Stored> {
+    let mut step = 0;
+    if widgets::chip(ui, "+", false)
+        .on_hover_text(t!(
+            "Sözler geç kalıyorsa: 0,25 sn öne al",
+            "Lyrics late? 0.25 s earlier"
+        ))
+        .clicked()
+    {
+        step = 250;
+    }
+    let label = format!("{:+.2}", s.offset_ms as f32 / 1000.0);
+    if widgets::chip(ui, &label, false)
+        .on_hover_text(t!(
+            "Zaman kaydırma · tıkla: sıfırla",
+            "Timing offset · click to reset"
+        ))
+        .clicked()
+    {
+        step = -s.offset_ms;
+    }
+    if widgets::chip(ui, "−", false)
+        .on_hover_text(t!(
+            "Sözler erkense: 0,25 sn geciktir",
+            "Lyrics early? 0.25 s later"
+        ))
+        .clicked()
+    {
+        step = -250;
+    }
+    if step == 0 {
+        return None;
+    }
+    let mut s = s.clone();
+    s.offset_ms += step;
+    lyrics::write(id, &s);
+    Some(s)
+}
+
 /// Satırın söylenen kısmını parlak çiz: kırpma alanı harf sayısına göre ilerler
-fn sweep(ui: &egui::Ui, r: Rect, g: &std::sync::Arc<egui::Galley>, progress: f32, c: egui::Color32) {
+pub(super) fn sweep(
+    ui: &egui::Ui,
+    r: Rect,
+    g: &std::sync::Arc<egui::Galley>,
+    progress: f32,
+    c: egui::Color32,
+) {
     let total: usize = g.rows.iter().map(|x| x.glyphs.len()).sum();
     let mut left = progress.clamp(0.0, 1.0) * total as f32;
     for row in &g.rows {

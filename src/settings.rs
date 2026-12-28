@@ -127,6 +127,8 @@ pub struct Settings {
     pub keep_places: bool,
     /// alt çubuğun üstünden akan zamanlı yorumlar
     pub flow_comments: bool,
+    /// karaokede vokalin ne kadarı kısılsın, 0..1
+    pub karaoke_cut: f32,
     /// söz yazısı boyutu, punto
     pub lyrics_size: f32,
     pub listenbrainz_token: String,
@@ -197,6 +199,7 @@ impl Default for Settings {
             hide_explicit: false,
             keep_places: true,
             flow_comments: true,
+            karaoke_cut: 1.0,
             lyrics_size: 26.0,
             listenbrainz_token: String::new(),
             listenbrainz_user: String::new(),
@@ -247,6 +250,7 @@ impl Settings {
         fix(&mut self.room, 0.0, 1.0, 0.6);
         fix(&mut self.pitch, -12.0, 12.0, 0.0);
         fix(&mut self.vocal_cut, 0.0, 1.0, 0.0);
+        fix(&mut self.karaoke_cut, 0.0, 1.0, 1.0);
         fix(&mut self.zoom, 0.7, 2.0, 1.0);
         fix(&mut self.lyrics_size, 16.0, 48.0, 26.0);
         if self.pan8d_rate <= 0.0 {

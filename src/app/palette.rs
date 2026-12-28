@@ -54,6 +54,7 @@ enum Cmd {
     Theme(String),
     Chapter(bool),
     Flow,
+    Karaoke,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -247,6 +248,7 @@ impl App {
                 Cmd::Sleep(0),
             );
         }
+        add(Icon::Mic, "Karaoke", "sarki soyle sing vokal", Cmd::Karaoke);
         if self.has_chapters() {
             add(
                 Icon::Queue,
@@ -517,6 +519,7 @@ impl App {
                 | Cmd::Theme(_)
                 | Cmd::Chapter(_)
                 | Cmd::Flow
+                | Cmd::Karaoke
         ) {
             self.close_now();
         }
@@ -608,6 +611,7 @@ impl App {
             Cmd::Chapter(forward) => {
                 self.chapter_step(forward);
             }
+            Cmd::Karaoke => self.open_karaoke(),
             Cmd::Flow => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

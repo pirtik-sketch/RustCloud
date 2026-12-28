@@ -652,6 +652,7 @@ impl App {
                     ),
                     (4, Icon::Repeat, t!("A-B tekrar (Ctrl+B)", "A-B repeat (Ctrl+B)")),
                     (5, Icon::Radio, t!("Bu parçadan radyo", "Radio from this track")),
+                    (8, Icon::Mic, t!("Karaoke", "Karaoke")),
                     (6, Icon::People, t!("Birlikte dinle", "Listen together")),
                     (
                         7,
@@ -715,6 +716,7 @@ impl App {
                 }
             }
             6 => self.jam.open = true,
+            8 => self.open_karaoke(),
             7 => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

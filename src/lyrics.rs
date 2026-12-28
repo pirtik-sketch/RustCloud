@@ -200,38 +200,55 @@ pub fn current_line(lines: &[Line], ms: i64) -> Option<usize> {
     n.checked_sub(1)
 }
 
+/// Son kelime en çok bu kadar uzar (ardı enstrümantalse sonraki satıra kadar sürmesin)
+const LAST_WORD: i64 = 2500;
+
+fn next_start(lines: &[Line], i: usize) -> i64 {
+    lines
+        .get(i + 1)
+        .map_or(lines[i].ms as i64 + 5000, |n| n.ms as i64)
+}
+
+/// Satırın söylenip bittiği an, ms (kelime damgası yoksa tahmini)
+pub fn line_end(lines: &[Line], i: usize) -> i64 {
+    let Some(l) = lines.get(i) else { return 0 };
+    let start = l.ms as i64;
+    let next = next_start(lines, i);
+    if l.words.len() > 1 {
+        let last = l.words.last().map_or(start, |w| w.ms as i64);
+        return next.min(last + LAST_WORD).max(last + 1);
+    }
+    // satır arası uzun boşluklarda (enstrümantal) sona kadar yayma: söyleme hızı ~14 harf/sn kabul
+    let chars = l.text.chars().count() as i64;
+    let sung = (chars * 1000 / 14).clamp(900, 9000);
+    start + (next - start).clamp(1, sung)
+}
+
 /// Satırın ne kadarı söylendi, 0..1. Kelime damgası varsa ona göre, yoksa satır süresine yayılarak (tahmini).
 pub fn line_progress(lines: &[Line], i: usize, ms: i64) -> f32 {
     let Some(l) = lines.get(i) else { return 0.0 };
     let start = l.ms as i64;
-    let next = lines.get(i + 1).map_or(start + 5000, |n| n.ms as i64);
     if ms <= start {
         return 0.0;
     }
+    let stop = line_end(lines, i);
     if l.words.len() > 1 {
         let total: usize = l.words.iter().map(|w| w.text.chars().count()).sum();
         let mut done = 0usize;
         for (k, w) in l.words.iter().enumerate() {
             let n = w.text.chars().count();
-            let end = l
-                .words
-                .get(k + 1)
-                .map_or(next, |x| x.ms as i64)
-                .max(w.ms as i64 + 1);
+            let from = w.ms as i64;
+            let end = l.words.get(k + 1).map_or(stop, |x| x.ms as i64).max(from + 1);
             if ms >= end {
                 done += n;
                 continue;
             }
-            let f = ((ms - w.ms as i64).max(0) as f32 / (end - w.ms as i64) as f32).clamp(0.0, 1.0);
+            let f = ((ms - from).max(0) as f32 / (end - from) as f32).clamp(0.0, 1.0);
             return (done as f32 + f * n as f32) / total.max(1) as f32;
         }
         return 1.0;
     }
-    // satır arası uzun boşluklarda (enstrümantal) sona kadar yayma: söyleme hızı ~14 harf/sn kabul
-    let chars = l.text.chars().count() as i64;
-    let sung = (chars * 1000 / 14).clamp(900, 9000);
-    let dur = (next - start).clamp(1, sung.max(1)).max(1);
-    ((ms - start) as f32 / dur as f32).clamp(0.0, 1.0)
+    ((ms - start) as f32 / (stop - start) as f32).clamp(0.0, 1.0)
 }
 
 // ---------------------------------------------------------------- ad temizleme ve eşleştirme

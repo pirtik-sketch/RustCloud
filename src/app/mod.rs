@@ -8,6 +8,7 @@ mod feed;
 mod header;
 mod home;
 mod importer;
+mod karaoke;
 mod library;
 mod listpage;
 mod local_dialog;
@@ -589,6 +590,7 @@ pub struct App {
     art_inflight: usize,
 
     notice: Option<Notice>,
+    karaoke: Option<karaoke::Karaoke>,
     /// çalan parçanın bölümleri ve akan yorumları
     set: setmode::SetInfo,
     /// uzun kayıtlarda kalınan yerler, en son dinlenen başta
@@ -764,6 +766,7 @@ impl App {
             art_queue: VecDeque::new(),
             art_inflight: 0,
             notice: None,
+            karaoke: None,
             set: setmode::SetInfo::default(),
             places: local::load_places(),
             place_saved: Instant::now(),
@@ -945,7 +948,9 @@ impl App {
         self.player.set_reverb(s.reverb, s.room);
         self.player.set_pan8d(if s.pan8d { s.pan8d_rate } else { 0.0 });
         self.player.set_pitch(s.pitch);
-        self.player.set_vocal_cut(s.vocal_cut);
+        // karaokede vokal kısma ayardan bağımsız
+        self.player
+            .set_vocal_cut(self.karaoke.as_ref().map_or(s.vocal_cut, |k| k.cut));
         self.player.set_normalize(s.normalize);
         self.player.set_skip_silence(s.skip_silence);
     }
@@ -2865,6 +2870,7 @@ impl App {
         if on == self.mini {
             return;
         }
+        self.close_karaoke();
         let ctx = self.ctx.clone();
         if on {
             if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
@@ -2937,6 +2943,10 @@ impl App {
         }
         if self.palette.is_some() {
             return; // oklar ve Enter palete ait
+        }
+        if self.karaoke.is_some() && !typing && act(Modifiers::NONE, Key::Escape) {
+            self.close_karaoke();
+            return;
         }
         if act(CMD, Key::M) {
             let on = !self.mini;
@@ -3104,6 +3114,7 @@ impl App {
         self.page.view == View::Visualizer
             || self.mini
             || self.now.open
+            || self.karaoke.is_some()
             || self.sound == Some(eqpanel::SoundTab::Eq)
             || self.settings.bar_viz != crate::settings::BarViz::Off
     }
@@ -3193,6 +3204,10 @@ impl eframe::App for App {
         self.paint_backdrop(ctx, self.now.open && !self.mini);
         if self.mini {
             self.mini_view(ctx);
+        } else if self.karaoke.is_some() {
+            self.karaoke_view(ctx);
+            self.toast(ctx);
+            self.palette_window(ctx);
         } else {
             // panel sırası önemli: üst çubuk → alt çubuk → orta
             if !self.now.open {

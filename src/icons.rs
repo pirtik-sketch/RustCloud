@@ -60,6 +60,10 @@ pub enum Icon {
     Link,
     Bolt,
     Info,
+    /// mikrofon: karaoke
+    Mic,
+    /// köşe hapı
+    Pill,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -521,6 +525,31 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                     stroke,
                 ));
             }
+        }
+        Icon::Mic => {
+            let body = Rect::from_min_max(
+                pos2(r.center().x - w * 0.19, r.top()),
+                pos2(r.center().x + w * 0.19, r.top() + h * 0.62),
+            );
+            p.rect_filled(body, w * 0.19, c);
+            let (cx, cy) = (r.center().x, r.top() + h * 0.42);
+            let arc = (0..=12)
+                .map(|k| {
+                    let a = std::f32::consts::PI * k as f32 / 12.0;
+                    pos2(cx + a.cos() * w * 0.36, cy + a.sin() * h * 0.37)
+                })
+                .collect();
+            p.add(Shape::line(arc, stroke));
+            p.line_segment([pos2(cx, cy + h * 0.37), pos2(cx, r.bottom())], stroke);
+            p.line_segment(
+                [pos2(cx - w * 0.2, r.bottom()), pos2(cx + w * 0.2, r.bottom())],
+                stroke,
+            );
+        }
+        Icon::Pill => {
+            let body = Rect::from_center_size(r.center(), vec2(w * 1.1, h * 0.52));
+            p.rect_stroke(body, h * 0.26, stroke);
+            p.circle_filled(pos2(body.left() + h * 0.27, body.center().y), h * 0.12, c);
         }
         Icon::HeartLine => {
             let mut pts = Vec::with_capacity(40);

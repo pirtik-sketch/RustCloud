@@ -51,6 +51,7 @@ impl App {
     }
 
     pub(super) fn close_now(&mut self) {
+        self.close_karaoke();
         self.now.open = false;
         self.set_fullscreen(false);
     }
@@ -183,6 +184,15 @@ impl App {
             {
                 let on = !self.now.fullscreen;
                 self.set_fullscreen(on);
+            }
+            if icons::button(ui, Icon::Mic, 32.0, false)
+                .on_hover_text(t!(
+                    "Karaoke: bütün ekranda sözler, vokal kısık",
+                    "Karaoke: full-screen lyrics with the vocals turned down"
+                ))
+                .clicked()
+            {
+                self.open_karaoke();
             }
             if icons::button(ui, Icon::Expand, 32.0, self.now.cover_only)
                 .on_hover_text(t!("Yalnızca kapak", "Artwork only"))
