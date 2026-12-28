@@ -220,21 +220,24 @@ impl Mix {
     }
 }
 
+/// (parça, dosya boyu, sonu mu): aynı parçanın başka kalitedeki dosyasında vuruşlar birkaç on ms kayabilir
+type Key = (u64, usize, bool);
+
 /// Son çözümlenen uçlar: sıra değişince çalan parçanın sonu yeniden çözülmesin
-static KNOWN: Mutex<Vec<(u64, bool, Edge)>> = Mutex::new(Vec::new());
+static KNOWN: Mutex<Vec<(Key, Edge)>> = Mutex::new(Vec::new());
 
 /// `tail`: parçanın süresi verilirse sonu, verilmezse başı çözümlenir
 pub fn edge_of(clip: &Clip, tail: Option<f64>) -> Option<Edge> {
-    let key = (clip.id, tail.is_some());
-    let known = |v: &Vec<(u64, bool, Edge)>| v.iter().find(|x| (x.0, x.1) == key).map(|x| x.2);
-    if let Some(e) = known(&KNOWN.lock().unwrap()) {
-        return Some(e);
+    let key = (clip.id, clip.data.len(), tail.is_some());
+    let known = KNOWN.lock().unwrap().iter().find(|x| x.0 == key).map(|x| x.1);
+    if known.is_some() {
+        return known;
     }
     let from = tail.map_or(0.0, |total| (total - SPAN).max(0.0));
     let (mono, rate, at) = crate::audio::decode_part(&clip.data, from, SPAN + 5.0)?;
     let e = edge(&mono, rate, at);
     let mut v = KNOWN.lock().unwrap();
-    v.push((clip.id, tail.is_some(), e));
+    v.push((key, e));
     let extra = v.len().saturating_sub(8);
     v.drain(..extra);
     Some(e)
