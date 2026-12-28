@@ -71,7 +71,8 @@ fn box_pass(px: &[[f32; 3]], n: usize, r: i32, horizontal: bool) -> Vec<[f32; 3]
     out
 }
 
-fn hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+/// (ton, doygunluk, parlaklık), hepsi 0..1
+pub fn hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
     let d = mx - mn;
     let h = if d <= 1e-6 {
@@ -146,6 +147,58 @@ pub fn vivid(rgba: &[u8], w: usize, h: usize) -> Option<Color32> {
     Some(rgb(hue, s, 0.96))
 }
 
+/// Temanın köşelerden yayılan ışıkları: (u, v) noktasının rengi (0..1). `strength`: ışıkların zemine karışma oranı.
+/// `phase` ilerledikçe ışık kümeleri yavaşça gezinir.
+pub fn glow_at(base: Color32, glow: &[Color32; 3], u: f32, v: f32, phase: f32, strength: f32) -> Color32 {
+    // (merkez x, merkez y, yarıçap, ağırlık)
+    const SPOTS: [(f32, f32, f32, f32); 3] = [
+        (0.06, -0.05, 0.62, 1.0),
+        (0.98, 0.10, 0.58, 0.85),
+        (0.62, 1.10, 0.60, 0.75),
+    ];
+    let mut c = [base.r() as f32, base.g() as f32, base.b() as f32];
+    for (n, (g, (x, y, rad, w))) in glow.iter().zip(SPOTS).enumerate() {
+        let k = n as f32;
+        let dx = u - x - 0.06 * (phase * 0.09 + k * 2.1).sin();
+        let dy = v - y - 0.06 * (phase * 0.07 + k * 1.3).cos();
+        let t = (-(dx * dx + dy * dy) / (rad * rad) * 2.2).exp() * w * strength;
+        for (a, b) in c.iter_mut().zip([g.r(), g.g(), g.b()]) {
+            *a += (b as f32 - *a) * t;
+        }
+    }
+    Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+}
+
+/// Işıkları pencerenin tamamına yay
+pub fn paint_glow(p: &Painter, r: Rect, base: Color32, glow: &[Color32; 3], phase: f32, strength: f32) {
+    const NX: usize = 18;
+    const NY: usize = 12;
+    let mut mesh = egui::Mesh::default();
+    for j in 0..=NY {
+        for i in 0..=NX {
+            let (u, v) = (i as f32 / NX as f32, j as f32 / NY as f32);
+            mesh.colored_vertex(
+                pos2(r.left() + u * r.width(), r.top() + v * r.height()),
+                glow_at(base, glow, u, v, phase, strength),
+            );
+        }
+    }
+    grid_triangles(&mut mesh, NX as u32, NY as u32);
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// (nx+1)×(ny+1) köşeli ızgarayı üçgenlere böl
+fn grid_triangles(mesh: &mut egui::Mesh, nx: u32, ny: u32) {
+    let row = nx + 1;
+    for j in 0..ny {
+        for i in 0..nx {
+            let k = j * row + i;
+            mesh.add_triangle(k, k + 1, k + row);
+            mesh.add_triangle(k + 1, k + row + 1, k + row);
+        }
+    }
+}
+
 /// Bulanık kapağı `r` alanına çizer. `phase` saniye cinsinden süzülme zamanı (sabitse hareketsiz),
 /// `pulse` 0..1 müziğin itmesi, `alpha` 0..1 geçiş saydamlığı.
 pub fn paint(p: &Painter, r: Rect, tex: TextureId, phase: f32, pulse: f32, alpha: f32) {
@@ -176,14 +229,7 @@ pub fn paint(p: &Painter, r: Rect, tex: TextureId, phase: f32, pulse: f32, alpha
             });
         }
     }
-    let row = NX as u32 + 1;
-    for j in 0..NY as u32 {
-        for i in 0..NX as u32 {
-            let k = j * row + i;
-            mesh.add_triangle(k, k + 1, k + row);
-            mesh.add_triangle(k + 1, k + row + 1, k + row);
-        }
-    }
+    grid_triangles(&mut mesh, NX as u32, NY as u32);
     p.add(egui::Shape::mesh(mesh));
 }
 

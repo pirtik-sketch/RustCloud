@@ -533,6 +533,7 @@ impl App {
             NoticeAct::Pick(t) => self.open_picker(*t),
             NoticeAct::OpenList(id) => self.open_local(id),
             NoticeAct::OpenWeb(url) => self.open_on_soundcloud(url, t!("İşlem", "do this")),
+            NoticeAct::RestoreTheme(m) => self.restore_theme(*m),
         }
     }
 

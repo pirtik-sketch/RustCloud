@@ -51,6 +51,7 @@ enum Cmd {
     OpenList(u64),
     PlayList(u64),
     Search(String),
+    Theme(String),
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -291,6 +292,14 @@ impl App {
             "",
             Cmd::Shortcuts,
         );
+        for (look, name) in self.theme_names() {
+            v.push((
+                Icon::Palette,
+                tf!("Tema: {}", "Theme: {}", name),
+                "renk görünüm colour",
+                Cmd::Theme(look),
+            ));
+        }
         for l in &self.locals {
             v.push((
                 Icon::Library,
@@ -477,6 +486,7 @@ impl App {
                 | Cmd::Repeat
                 | Cmd::Now(_)
                 | Cmd::Sound(_)
+                | Cmd::Theme(_)
         ) {
             self.close_now();
         }
@@ -564,6 +574,7 @@ impl App {
                 self.query = q;
                 self.submit_search();
             }
+            Cmd::Theme(look) => self.use_theme(&look),
         }
     }
 }

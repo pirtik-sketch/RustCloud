@@ -119,7 +119,8 @@ impl App {
                 pos2(text_right - gl.size().x - 16.0, r.top() + 56.0),
                 gl.size() + vec2(16.0, 8.0),
             );
-            ui.painter().rect_filled(gr, 12.0, Color32::from_white_alpha(40));
+            ui.painter()
+                .rect_filled(gr, 12.0, theme::film(Color32::WHITE, 40));
             ui.painter().galley(gr.min + vec2(8.0, 4.0), gl, Color32::WHITE);
             if ui
                 .interact(gr, ui.id().with("tp_genre"), Sense::click())

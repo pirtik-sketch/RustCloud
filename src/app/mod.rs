@@ -25,6 +25,7 @@ mod quickadd;
 mod settings_page;
 mod shuffle;
 mod statspage;
+mod themes_ui;
 mod together;
 mod trackpage;
 mod widgets;
@@ -43,7 +44,8 @@ use crate::sc::{
 };
 use crate::session;
 use crate::settings::{self, Settings, StartPage, ThemePref};
-use crate::theme;
+use crate::theme::{self, Behind};
+use crate::themes;
 use crate::util::{normalize_token, pick_next};
 use crate::viz::Tap;
 use eframe::egui::{self, Color32, TextureId};
@@ -247,6 +249,8 @@ enum NoticeAct {
     OpenList(u64),
     /// SoundCloud sayfasını tarayıcıda aç
     OpenWeb(Option<String>),
+    /// silinen temayı geri koy
+    RestoreTheme(Box<themes::MyTheme>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -568,6 +572,10 @@ pub struct App {
     art_inflight: usize,
 
     notice: Option<Notice>,
+    /// açık tema düzenleyicisi
+    theme_editor: Option<themes_ui::ThemeEditor>,
+    /// ayarlardaki "tema kodu yapıştır" kutusu
+    theme_code: String,
     rng: u64,
     frame: u64,
 }
@@ -733,6 +741,8 @@ impl App {
             art_queue: VecDeque::new(),
             art_inflight: 0,
             notice: None,
+            theme_editor: None,
+            theme_code: String::new(),
             rng,
             frame: 0,
         };
@@ -832,18 +842,32 @@ impl App {
     }
 
     fn apply_theme(&mut self) {
-        let dark = match self.settings.theme {
+        let chosen = themes::choose(&self.settings.look, &self.settings.my_themes, self.wants_dark());
+        let accent = match self.backdrop.accent() {
+            Some(c) if self.settings.accent_art => Some(c),
+            _ => Some(self.settings.accent)
+                .filter(|a| *a != 0)
+                .map(theme::from_u32),
+        };
+        let behind = if self.settings.ambient && self.backdrop.visible() {
+            Behind::Cover
+        } else if self.settings.glow {
+            Behind::Glow
+        } else {
+            Behind::Flat
+        };
+        let pal = theme::build(&chosen, accent, behind);
+        theme::set(&self.ctx, pal);
+        self.desktop.paint_title_bar(&pal);
+    }
+
+    /// Koyu/açık seçimi (sistemi izliyorsa sistemin hali)
+    fn wants_dark(&self) -> bool {
+        match self.settings.theme {
             ThemePref::Dark => true,
             ThemePref::Light => false,
             ThemePref::System => self.system_dark.unwrap_or(true),
-        };
-        let accent = match self.backdrop.accent() {
-            Some(c) if self.settings.accent_art => c,
-            _ => theme::from_u32(self.settings.accent),
-        };
-        let ambient = self.settings.ambient && self.backdrop.visible();
-        theme::set(&self.ctx, self.settings.look, dark, accent, ambient);
-        self.desktop.paint_title_bar();
+        }
     }
 
     /// Yeni sürümü uygulama içinden indir ve yerleştir; indirme adresi yoksa sayfayı aç
@@ -1109,6 +1133,11 @@ impl App {
         self.close_now();
         if q.contains("soundcloud.com/") {
             self.open_link(q, String::new(), None);
+            return;
+        }
+        // bir arkadaşın gönderdiği tema kodu
+        if self.add_theme_code(&q) {
+            self.query.clear();
             return;
         }
         // başka servisin bağlantısı: içe aktarma penceresi (tek şarkıysa da orada bulunur)
@@ -3023,9 +3052,8 @@ impl App {
     /// Yalnızca arka plan müzikle oynuyor: daha seyrek kare yeter, pencere arkadayken (oyunda vb.) durur
     fn backdrop_moves(&self) -> bool {
         self.settings.ambient_motion
-            && self.settings.ambient
+            && (self.settings.ambient && self.backdrop.visible() || self.settings.glow)
             && self.was_focused
-            && self.backdrop.visible()
             && !theme::p().classic
             && self.is_playing()
     }
@@ -3072,6 +3100,7 @@ impl eframe::App for App {
         self.jam_tick();
         self.handle_remote();
         self.take_dropped(ctx);
+        theme::tick(ctx);
         self.keys(ctx);
         self.handle_side_buttons();
         self.tick_sleep();
@@ -3124,6 +3153,7 @@ impl eframe::App for App {
             self.login_window(ctx);
             self.shortcuts_window(ctx);
             self.local_dialog_window(ctx);
+            self.theme_editor_window(ctx);
             self.importer_window(ctx);
             self.jam_window(ctx);
             self.palette_window(ctx);

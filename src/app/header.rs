@@ -438,7 +438,7 @@ fn logo(p: &egui::Painter, r: Rect, color: egui::Color32) {
     );
 }
 
-/// Üst çubuk sekmesi: seçiliyse beyaz yazı + altta beyaz çizgi
+/// Üst çubuk sekmesi: seçiliyse parlak yazı + altta çizgi (yumuşak temalarda vurgu renginde)
 fn tab(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
     let p = theme::p();
     let galley = ui
@@ -446,15 +446,17 @@ fn tab(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
         .layout_no_wrap(label.to_owned(), theme::bold(14.0), p.header_text);
     let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 48.0), Sense::click());
     if active {
+        let light_bar = theme::luma(theme::over(p.bg, p.header)) > 128.0;
+        let shade = if light_bar { 14 } else { 70 };
         ui.painter()
-            .rect_filled(r, 0.0, egui::Color32::from_black_alpha(70));
+            .rect_filled(r, 0.0, egui::Color32::from_black_alpha(shade));
         ui.painter().rect_filled(
             Rect::from_min_max(
                 pos2(r.left() + 6.0, r.bottom() - 2.0),
                 pos2(r.right() - 6.0, r.bottom()),
             ),
             0.0,
-            p.header_text,
+            if p.classic { p.header_text } else { p.accent },
         );
     }
     let color = if active || resp.hovered() {

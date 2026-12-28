@@ -309,7 +309,7 @@ pub(super) fn genre_tiles(ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         widgets::dgradient(ui.painter(), r, theme::darken(base, 0.6), base);
         if resp.hovered() {
             ui.painter()
-                .rect_filled(r, theme::r(0.0, 14.0), Color32::from_white_alpha(18));
+                .rect_filled(r, theme::r(0.0, 14.0), theme::film(Color32::WHITE, 18));
         }
         ui.painter().text(
             r.left_bottom() + vec2(14.0, -14.0),

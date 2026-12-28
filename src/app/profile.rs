@@ -14,12 +14,13 @@ use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense};
 
 const BANNER_H: f32 = 260.0;
 
-const TABS: [ProfileTab; 6] = [
+const TABS: [ProfileTab; 7] = [
     ProfileTab::All,
     ProfileTab::Popular,
     ProfileTab::Tracks,
     ProfileTab::Albums,
     ProfileTab::Playlists,
+    ProfileTab::Likes,
     ProfileTab::Reposts,
 ];
 
@@ -30,6 +31,7 @@ fn tab_name(t: ProfileTab) -> &'static str {
         ProfileTab::Tracks => t!("Parçalar", "Tracks"),
         ProfileTab::Albums => t!("Albümler", "Albums"),
         ProfileTab::Playlists => t!("Playlist'ler", "Playlists"),
+        ProfileTab::Likes => t!("Beğeniler", "Likes"),
         ProfileTab::Reposts => t!("Repostlar", "Reposts"),
     }
 }
@@ -360,6 +362,7 @@ impl App {
                 ProfileTab::Albums => t!("Albüm yok.", "No albums."),
                 ProfileTab::Playlists => t!("Playlist yok.", "No playlists."),
                 ProfileTab::Reposts => t!("Repost yok.", "No reposts."),
+                ProfileTab::Likes => t!("Beğenisi yok ya da gizli.", "No likes, or they're hidden."),
                 _ => t!("Henüz parça yok.", "No tracks yet."),
             };
             ui.label(RichText::new(msg).size(15.0).color(p.secondary));
@@ -442,6 +445,22 @@ impl App {
                 .clicked()
             {
                 acts.push(Act::Url(url.clone()));
+            }
+        }
+        // son beğendikleri; başlık Beğeniler sekmesini açar
+        if !prof.recent_likes.is_empty() {
+            ui.add_space(22.0);
+            let title = if prof.likes > 0 {
+                tf!("{} BEĞENİ", "{} LIKES", fmt_count(prof.likes))
+            } else {
+                t!("BEĞENDİKLERİ", "LIKES").to_owned()
+            };
+            let all = Some(t!("Tümünü gör", "View all")).filter(|_| self.page.prof_tab != ProfileTab::Likes);
+            if super::pages::side_head(ui, &title, all) {
+                acts.push(Act::ProfTab(ProfileTab::Likes));
+            }
+            for i in 0..prof.recent_likes.len() {
+                self.side_track(ui, &prof.recent_likes, i, acts);
             }
         }
     }

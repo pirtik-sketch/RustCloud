@@ -3,7 +3,8 @@
 
 use super::{App, Msg};
 use crate::ambient;
-use crate::theme::{self, Look};
+use crate::theme;
+use crate::themes;
 use eframe::egui::{self, Color32};
 use std::time::{Duration, Instant};
 
@@ -48,7 +49,7 @@ impl Backdrop {
 impl App {
     /// Çalan parçanın kapağını iste (değiştiyse)
     pub(super) fn sync_backdrop(&mut self) {
-        let on = (self.settings.ambient && self.settings.look != Look::Classic)
+        let on = (self.settings.ambient && self.settings.look != themes::CLASSIC)
             || self.settings.accent_art
             || self.now.open;
         let want = if on {
@@ -110,7 +111,11 @@ impl App {
         let r = ctx.screen_rect();
         let painter = ctx.layer_painter(egui::LayerId::background());
         painter.rect_filled(r, 0.0, p.bg);
-        if !self.backdrop.visible() || !(self.settings.ambient || strong) || (p.classic && !strong) {
+        if p.classic && !strong {
+            return;
+        }
+        let cover = self.backdrop.visible() && (self.settings.ambient || strong);
+        if !cover && !self.settings.glow {
             return;
         }
         let now = Instant::now();
@@ -131,32 +136,44 @@ impl App {
             b.phase += dt;
         }
         b.pulse += (beat - b.pulse) * (dt * 6.0).min(1.0);
+        if !cover {
+            let k = theme::glow_strength(p.dark) + b.pulse * 0.08;
+            ambient::paint_glow(&painter, r, p.bg, &p.glow, b.phase, k);
+            return;
+        }
+        // kapak temanın ışıklarının üstüne yarı saydam biner: renk kapaktan, hava temadan gelir
+        let k = if strong {
+            1.0
+        } else {
+            ambient::paint_glow(
+                &painter,
+                r,
+                p.bg,
+                &p.glow,
+                b.phase,
+                theme::glow_strength(p.dark) * 1.6,
+            );
+            0.55
+        };
         let t = b.fade();
         if let Some(prev) = &b.prev {
             if t < 1.0 {
-                ambient::paint(&painter, r, prev.id(), b.phase, b.pulse, 1.0);
+                let a = k * (1.0 - t) / (1.0 - k * t);
+                ambient::paint(&painter, r, prev.id(), b.phase, b.pulse, a);
             }
         }
         if let Some(cur) = &b.cur {
-            let alpha = if b.prev.is_some() || t >= 1.0 {
-                t
-            } else {
-                t.max(0.05)
-            };
-            ambient::paint(&painter, r, cur.id(), b.phase, b.pulse, alpha);
+            ambient::paint(&painter, r, cur.id(), b.phase, b.pulse, k * t);
         }
         if t >= 1.0 {
             b.prev = None;
         }
         // yazılar okunur kalsın diye üstüne zemin renginde perde
-        let veil = |a: u8| {
-            let c = p.bg;
-            Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
-        };
+        let veil = |a: u8| theme::film(p.bg, a);
         let (top, bottom) = match (p.dark, strong) {
-            (true, false) => (128, 206),
+            (true, false) => (112, 196),
             (true, true) => (84, 158),
-            (false, false) => (196, 236),
+            (false, false) => (176, 226),
             (false, true) => (150, 200),
         };
         super::widgets::vgradient(&painter, r, veil(top), veil(bottom));

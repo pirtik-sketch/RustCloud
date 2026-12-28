@@ -1196,7 +1196,7 @@ pub(super) fn wave_idle() -> Color32 {
     let p = theme::p();
     match (p.dark, p.classic) {
         (true, true) => Color32::from_gray(110),
-        (true, false) => Color32::from_white_alpha(92),
+        (true, false) => theme::film(Color32::WHITE, 92),
         (false, true) => Color32::from_gray(150),
         (false, false) => Color32::from_black_alpha(84),
     }
@@ -1260,7 +1260,7 @@ pub(super) fn small_btn(
     resp
 }
 
-fn side_head(ui: &mut egui::Ui, title: &str, link: Option<&str>) -> bool {
+pub(super) fn side_head(ui: &mut egui::Ui, title: &str, link: Option<&str>) -> bool {
     let p = theme::p();
     let mut clicked = false;
     ui.horizontal(|ui| {

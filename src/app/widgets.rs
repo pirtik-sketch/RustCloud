@@ -38,7 +38,7 @@ fn round_outline(r: Rect, rad: f32) -> Vec<egui::Pos2> {
 }
 
 /// Yuvarlak köşeli alanı konuma göre renklendirerek doldurur
-fn shaded(p: &Painter, r: Rect, rad: f32, color: impl Fn(f32, f32) -> Color32) {
+pub fn shaded(p: &Painter, r: Rect, rad: f32, color: impl Fn(f32, f32) -> Color32) {
     let at = |q: egui::Pos2| {
         color(
             ((q.x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0),

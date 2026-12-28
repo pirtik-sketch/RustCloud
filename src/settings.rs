@@ -2,7 +2,7 @@
 
 use crate::eq::EqConfig;
 use crate::i18n::LangPref;
-use crate::theme::Look;
+use crate::themes::{self, MyTheme};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
@@ -57,6 +57,7 @@ pub struct Settings {
     pub discord: bool,
     pub volume: f32,
     pub theme: ThemePref,
+    /// vurgu rengi; 0 = temanın kendi rengi
     pub accent: u32,
     pub art_color: bool,
     pub compact: bool,
@@ -103,7 +104,11 @@ pub struct Settings {
     /// ses çıkış cihazının adı; boş = sistem varsayılanı
     pub output_device: String,
     pub eq_user: Vec<EqPreset>,
-    pub look: Look,
+    /// tema adı (themes.rs) ya da "my:<kimlik>"
+    pub look: String,
+    pub my_themes: Vec<MyTheme>,
+    /// arkada kapak yokken temanın ışıkları
+    pub glow: bool,
     /// arka planda çalan parçanın bulanık kapağı
     pub ambient: bool,
     /// arka plan yavaşça süzülsün, müzikle nefes alsın
@@ -141,7 +146,7 @@ impl Default for Settings {
             discord: true,
             volume: 0.8,
             theme: ThemePref::System,
-            accent: crate::theme::rgb_u32(crate::theme::ORANGE),
+            accent: 0,
             art_color: true,
             compact: false,
             bar_viz: BarViz::Off,
@@ -175,7 +180,9 @@ impl Default for Settings {
             vocal_cut: 0.0,
             output_device: String::new(),
             eq_user: Vec::new(),
-            look: Look::Cloud,
+            look: themes::DEFAULT.into(),
+            my_themes: Vec::new(),
+            glow: true,
             ambient: true,
             ambient_motion: true,
             accent_art: false,
@@ -269,7 +276,7 @@ mod tests {
         s.sanitize();
         assert_eq!((s.volume, s.speed, s.crossfade), (1.0, 1.25, 12));
         assert_eq!(s.lang, LangPref::Turkish);
-        assert_eq!((s.look, s.zoom, s.ambient), (Look::Cloud, 1.0, true));
+        assert_eq!((s.look.as_str(), s.zoom, s.ambient), ("cloud", 1.0, true));
         s.zoom = f32::NAN;
         s.pan8d_rate = -4.0;
         s.sanitize();
@@ -280,7 +287,7 @@ mod tests {
     fn round_trip() {
         let mut s = Settings {
             quick_list: Some(4),
-            look: Look::Wine,
+            look: "wine".into(),
             start_page: StartPage::Lists,
             ..Settings::default()
         };

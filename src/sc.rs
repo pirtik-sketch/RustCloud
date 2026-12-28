@@ -335,10 +335,13 @@ pub struct Profile {
     pub followers: u64,
     pub followings: u64,
     pub tracks: u64,
+    pub likes: u64,
     pub permalink_url: Option<String>,
     /// (başlık, adres) — profildeki bağlantılar
     pub links: Vec<(String, String)>,
     pub spotlight: Vec<Track>,
+    /// son beğendikleri (sağ sütunda birkaçı gösterilir)
+    pub recent_likes: Vec<Track>,
 }
 
 /// Profil sekmeleri
@@ -349,6 +352,7 @@ pub enum ProfileTab {
     Tracks,
     Albums,
     Playlists,
+    Likes,
     Reposts,
 }
 
@@ -961,7 +965,15 @@ impl Sc {
         }
     }
 
-    /// Profil bilgisi + bağlantılar + öne çıkanlar (ikisi isteğe bağlı: hata verirse boş kalır)
+    /// Birinin beğendiği parçalar, en yenisi başta
+    fn liked_tracks(&self, id: u64) -> Res<LibPage> {
+        Self::with_fallback(
+            self.track_page(&format!("{API_URL}/users/{id}/track_likes"), true),
+            || self.track_page(&format!("{API_URL}/users/{id}/likes"), true),
+        )
+    }
+
+    /// Profil bilgisi + bağlantılar, öne çıkanlar, son beğeniler (üçü isteğe bağlı: hata verirse boş kalır)
     pub fn profile(&self, id: u64) -> Res<Profile> {
         let v: Value = self.api(&format!("{API_URL}/users/{id}"), &[])?;
         let s = |k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
@@ -1008,6 +1020,10 @@ impl Sc {
             Ok(LibPage::Tracks(t, _)) => t,
             _ => Vec::new(),
         };
+        let recent_likes = match self.liked_tracks(id) {
+            Ok(LibPage::Tracks(t, _)) => t.into_iter().take(3).collect(),
+            _ => Vec::new(),
+        };
         Ok(Profile {
             username: s("username"),
             full_name: s("full_name"),
@@ -1021,9 +1037,11 @@ impl Sc {
             followers: n("followers_count"),
             followings: n("followings_count"),
             tracks: n("track_count"),
+            likes: n("likes_count"),
             permalink_url: v["permalink_url"].as_str().map(str::to_owned),
             links,
             spotlight,
+            recent_likes,
         })
     }
 
@@ -1053,6 +1071,7 @@ impl Sc {
         match tab {
             ProfileTab::All | ProfileTab::Tracks => self.track_page(&u(&format!("/users/{id}/tracks")), true),
             ProfileTab::Popular => self.track_page(&u(&format!("/users/{id}/toptracks")), true),
+            ProfileTab::Likes => self.liked_tracks(id),
             ProfileTab::Reposts => self.track_page(&u(&format!("/stream/users/{id}/reposts")), true),
             ProfileTab::Albums => self.entry_page(&u(&format!("/users/{id}/albums")), true),
             ProfileTab::Playlists => Self::with_fallback(

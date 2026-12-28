@@ -113,18 +113,13 @@ impl Desktop {
     }
 
     /// Windows 11: başlık çubuğu uygulamanın üst çubuğuyla aynı renk olsun
-    pub fn paint_title_bar(&self) {
-        let p = crate::theme::p();
+    pub fn paint_title_bar(&self, p: &crate::theme::Palette) {
         let rgb = |c: eframe::egui::Color32| [c.r(), c.g(), c.b()];
-        // üst çubuk saydam olabilir: zeminle karıştırılmış opak hali
-        let bg = if p.header.a() == 255 {
-            p.header
-        } else {
-            crate::theme::mix(p.bg, eframe::egui::Color32::BLACK, p.header.a() as f32 / 255.0)
-        };
+        // üst çubuk saydam olabilir: zeminin üstündeki hali
+        let bg = crate::theme::over(p.bg, p.header);
         crate::winext::paint_title_bar(
             self.hwnd.load(Ordering::Relaxed),
-            true,
+            crate::theme::luma(bg) < 128.0,
             rgb(bg),
             rgb(p.header_text),
         );
@@ -144,7 +139,7 @@ impl Desktop {
         }
         self.initialized = true;
         self.hwnd.store(window_handle(frame), Ordering::Relaxed);
-        self.paint_title_bar();
+        self.paint_title_bar(&crate::theme::p());
         if media_keys {
             self.controls = media_controls(
                 self.hwnd.load(Ordering::Relaxed),

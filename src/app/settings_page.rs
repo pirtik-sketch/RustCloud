@@ -7,11 +7,10 @@ use super::App;
 use crate::discord::Discord;
 use crate::i18n::{self, LangPref};
 use crate::settings::{Autostart, BarViz, StartPage, ThemePref};
-use crate::theme::{self, Look, ACCENTS};
+use crate::theme::{self, ACCENTS};
+use crate::themes;
 use crate::winext;
-use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, Frame, Layout, Margin, Rect, RichText, Sense, Stroke,
-};
+use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Stroke};
 
 type Control = Box<dyn FnOnce(&mut App, &mut egui::Ui)>;
 
@@ -191,15 +190,15 @@ impl App {
     }
 
     fn rows_look(&self) -> Vec<Row> {
-        let classic = self.settings.look == Look::Classic;
+        let classic = self.settings.look == themes::CLASSIC;
         let mut v = vec![
             wide(
                 t!("Tema", "Theme"),
                 t!(
-                    "Düzen hep SoundCloud'unki; değişen yalnızca renkler ve köşeler. “Klasik” eski düz görünümdür.",
-                    "The layout is always SoundCloud's; only colours and corners change. “Classic” is the old flat look."
+                    "Düzen hep SoundCloud'unki, değişen renkler ve köşeler. Her temanın koyu ve açık hali var.",
+                    "The layout is always SoundCloud's; colours and corners change. Every theme comes in dark and light."
                 ),
-                |a, ui| a.look_cards(ui),
+                |a, ui| a.theme_gallery(ui),
             ),
             row(
                 t!("Koyu / açık", "Dark / light"),
@@ -233,15 +232,26 @@ impl App {
         ];
         if !classic {
             v.push(row(
-                t!("Arka planda kapak", "Cover in the background"),
+                t!("Arka plan", "Background"),
                 t!(
-                    "Çalan parçanın bulanık kapağı pencerenin arkasında süzülür.",
-                    "The playing track's blurred cover drifts behind the window."
+                    "Çalan parçanın bulanık kapağı, temanın ışıkları ya da düz renk.",
+                    "The playing track's blurred cover, the theme's own glow, or a flat colour."
                 ),
                 |a, ui| {
-                    if toggle(ui, &mut a.settings.ambient).changed() {
-                        a.apply_theme();
-                        a.save_settings();
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // sağdan sola dizilir
+                    for (name, cover, glow) in [
+                        (t!("Düz", "Flat"), false, false),
+                        (t!("Tema ışığı", "Theme glow"), false, true),
+                        (t!("Kapak", "Cover"), true, true),
+                    ] {
+                        let s = &mut a.settings;
+                        let on = s.ambient == cover && (cover || s.glow == glow);
+                        if widgets::chip(ui, name, on).clicked() {
+                            (s.ambient, s.glow) = (cover, glow);
+                            a.apply_theme();
+                            a.save_settings();
+                        }
                     }
                 },
             ));
@@ -341,90 +351,11 @@ impl App {
         v
     }
 
-    /// Tema kartları: küçük önizleme + ad
-    fn look_cards(&mut self, ui: &mut egui::Ui) {
-        let p = theme::p();
-        let gap = 10.0;
-        let cols = if ui.available_width() > 640.0 { 6.0 } else { 3.0 };
-        let w = (ui.available_width() - gap * (cols - 1.0)) / cols;
-        let rows = (Look::ALL.len() as f32 / cols).ceil();
-        let (area, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), rows * (96.0 + gap)), Sense::hover());
-        for (i, look) in Look::ALL.into_iter().enumerate() {
-            let (c, r) = (i as f32 % cols, (i as f32 / cols).floor());
-            let card = Rect::from_min_size(area.min + vec2(c * (w + gap), r * (96.0 + gap)), vec2(w, 96.0));
-            let resp = ui
-                .interact(card, ui.id().with(("look", i)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let sel = self.settings.look == look;
-            let rad = if look == Look::Classic { 2.0 } else { 10.0 };
-            let mini = Rect::from_min_size(card.min, vec2(w, 68.0));
-            let base = look.base();
-            let pt = ui.painter();
-            if look == Look::Classic || look == Look::Amoled {
-                pt.rect_filled(mini, rad, base);
-            } else {
-                let glow = theme::mix(base, p.accent, 0.45);
-                widgets::vgradient_round(pt, mini, rad, glow, base);
-            }
-            // küçücük bir RustCloud: iki kapak, bir satır, alt çubuk
-            let ink = Color32::from_white_alpha(46);
-            for k in 0..3 {
-                let q = Rect::from_min_size(mini.min + vec2(10.0 + k as f32 * 24.0, 12.0), vec2(19.0, 19.0));
-                pt.rect_filled(q, rad * 0.3, ink);
-            }
-            let bar = Rect::from_min_max(pos2(mini.left(), mini.bottom() - 15.0), mini.max);
-            pt.rect_filled(
-                bar,
-                egui::Rounding {
-                    sw: rad,
-                    se: rad,
-                    ..egui::Rounding::ZERO
-                },
-                Color32::from_black_alpha(110),
-            );
-            pt.circle_filled(pos2(bar.left() + 13.0, bar.center().y), 4.0, p.accent);
-            let line = Rect::from_min_max(
-                pos2(bar.left() + 24.0, bar.center().y - 1.0),
-                pos2(bar.right() - 10.0, bar.center().y + 1.0),
-            );
-            pt.rect_filled(line, 1.0, ink);
-            pt.rect_filled(
-                Rect::from_min_size(line.min, vec2(line.width() * 0.45, 2.0)),
-                1.0,
-                p.accent,
-            );
-            if sel || resp.hovered() {
-                pt.rect_stroke(
-                    mini.expand(2.0),
-                    rad + 2.0,
-                    Stroke::new(2.0_f32, if sel { p.accent } else { p.faint }),
-                );
-            }
-            pt.text(
-                pos2(card.center().x, card.bottom() - 9.0),
-                Align2::CENTER_CENTER,
-                look.name(),
-                if sel {
-                    theme::bold(12.0)
-                } else {
-                    theme::regular(12.0)
-                },
-                if sel { p.text } else { p.secondary },
-            );
-            if resp.clicked() {
-                self.settings.look = look;
-                self.apply_theme();
-                self.save_settings();
-            }
-        }
-    }
-
     fn accent_row(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
         ui.spacing_mut().item_spacing.x = 6.0;
         // istediğin renk
-        let mut c = theme::from_u32(self.settings.accent);
+        let mut c = p.accent;
         if ui
             .color_edit_button_srgba(&mut c)
             .on_hover_text(t!("Başka renk seç", "Pick any colour"))
@@ -451,6 +382,12 @@ impl App {
                 self.apply_theme();
                 self.save_settings();
             }
+        }
+        let own = self.settings.accent == 0;
+        if widgets::chip(ui, t!("Temanınki", "Theme's own"), own).clicked() && !own {
+            self.settings.accent = 0;
+            self.apply_theme();
+            self.save_settings();
         }
     }
 

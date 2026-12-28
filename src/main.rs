@@ -30,6 +30,7 @@ mod session;
 mod settings;
 mod stats;
 mod theme;
+mod themes;
 mod updater;
 mod util;
 mod viz;

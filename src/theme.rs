@@ -1,54 +1,21 @@
-//! Rust, theme.rs, renk paleti (görünüm + koyu/açık + vurgu rengi), köşe yuvarlaklığı ve kalın yazı tipi
+//! Rust, theme.rs, ekrandaki renkler (tema + koyu/açık + vurgu rengi), yumuşak tema geçişi, köşe yuvarlaklığı ve
+//! kalın yazı tipi. Temaların renk tabloları themes.rs'te.
 
+use crate::themes::{Chosen, Tones};
 use eframe::egui::{self, Color32, FontFamily, FontId, Stroke};
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
 
-/// Hazır görünümler. `Classic` SoundCloud'un düz, köşeli hali; diğerleri aynı düzeni yumuşatır.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Look {
-    Cloud,
-    Classic,
-    Amoled,
-    Midnight,
-    Forest,
-    Wine,
-}
-
-impl Look {
-    pub const ALL: [Look; 6] = [
-        Look::Cloud,
-        Look::Classic,
-        Look::Amoled,
-        Look::Midnight,
-        Look::Forest,
-        Look::Wine,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Look::Cloud => t!("Bulut", "Cloud"),
-            Look::Classic => t!("Klasik SoundCloud", "Classic SoundCloud"),
-            Look::Amoled => t!("Zifiri", "AMOLED black"),
-            Look::Midnight => t!("Gece mavisi", "Midnight"),
-            Look::Forest => t!("Orman", "Forest"),
-            Look::Wine => t!("Vişne", "Cherry"),
-        }
-    }
-
-    /// Koyu zemin rengi
-    pub fn base(self) -> Color32 {
-        match self {
-            Look::Cloud => Color32::from_rgb(17, 17, 20),
-            Look::Classic => Color32::from_rgb(18, 18, 18),
-            Look::Amoled => Color32::BLACK,
-            Look::Midnight => Color32::from_rgb(12, 17, 32),
-            Look::Forest => Color32::from_rgb(12, 23, 19),
-            Look::Wine => Color32::from_rgb(28, 12, 20),
-        }
-    }
+/// Sayfanın arkasında ne var
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Behind {
+    /// düz zemin
+    Flat,
+    /// temanın köşelerden yayılan ışıkları
+    Glow,
+    /// çalan parçanın bulanık kapağı
+    Cover,
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +45,8 @@ pub struct Palette {
     pub outline: Color32,
     pub accent: Color32,
     pub on_accent: Color32,
+    /// temanın arka plan ışıkları
+    pub glow: [Color32; 3],
 }
 
 const fn classic_dark(accent: Color32) -> Palette {
@@ -101,6 +70,7 @@ const fn classic_dark(accent: Color32) -> Palette {
         outline: Color32::from_rgb(48, 48, 48),
         accent,
         on_accent: Color32::from_rgb(255, 255, 255),
+        glow: [Color32::from_rgb(18, 18, 18); 3],
     }
 }
 
@@ -120,77 +90,127 @@ const fn classic_light(accent: Color32) -> Palette {
         popup: Color32::from_rgb(255, 255, 255),
         bar: Color32::from_rgb(242, 242, 242),
         text: Color32::from_rgb(34, 34, 34),
-        secondary: Color32::from_rgb(118, 118, 118),
+        secondary: Color32::from_rgb(112, 112, 112),
         faint: Color32::from_rgb(190, 190, 190),
         outline: Color32::from_rgb(229, 229, 229),
         accent,
         on_accent: Color32::from_rgb(255, 255, 255),
+        glow: [Color32::from_rgb(255, 255, 255); 3],
     }
 }
 
-/// Yumuşak görünümler: yüzeyler zeminin üstünde ince saydam katmanlardır, böylece arkadaki kapak rengi süzülür
-fn soft(look: Look, dark: bool, accent: Color32, ambient: bool) -> Palette {
-    let on_accent = if luma(accent) > 170.0 {
-        Color32::from_rgb(20, 20, 20)
-    } else {
-        Color32::WHITE
-    };
-    if !dark {
-        let ink = |a: u8| Color32::from_black_alpha(a);
-        return Palette {
-            classic: false,
-            page: if ambient {
-                Color32::TRANSPARENT
-            } else {
-                Color32::from_rgb(250, 250, 251)
-            },
-            header: Color32::from_rgba_unmultiplied(38, 38, 42, if ambient { 232 } else { 255 }),
-            card: ink(9),
-            surface: ink(16),
-            surface_hi: ink(28),
-            outline: ink(24),
-            bar: if ambient {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 205)
-            } else {
-                Color32::WHITE
-            },
-            header_field: Color32::from_rgb(236, 236, 238),
-            secondary: Color32::from_rgb(98, 98, 104),
-            faint: Color32::from_rgb(165, 165, 172),
-            on_accent,
-            ..classic_light(accent)
-        };
-    }
-    let base = look.base();
-    let glow = |a: u8| Color32::from_white_alpha(a);
-    // zifiri siyahta katmanlar biraz daha belirgin olmalı
-    let k = if look == Look::Amoled { 4 } else { 0 };
-    Palette {
+/// Yumuşak temalar. Zemin düzken yüzeyler temanın kendi renkleridir; arkada ışık ya da kapak varken yazı renginden ince
+/// saydam katmanlara dönüşür, böylece alttaki renk süzülür ama tema tonunu korur.
+fn soft(dark: bool, tones: &Tones, accent: Option<Color32>, behind: Behind) -> Palette {
+    let [bg, panel, card, raised, popup, text, sub, faint, own_accent, g1, g2, g3] = tones.map(from_u32);
+    let accent = accent.unwrap_or(own_accent);
+    let hi = mix(raised, text, if dark { 0.13 } else { 0.09 });
+    let base = Palette {
+        dark,
         classic: false,
-        bg: base,
-        page: if ambient { Color32::TRANSPARENT } else { base },
-        header: if ambient {
-            Color32::from_black_alpha(86)
-        } else {
-            mix(base, Color32::BLACK, 0.35)
-        },
-        header_sub: Color32::from_rgb(178, 178, 184),
-        header_field: glow(24 + k),
-        card: glow(11 + k),
-        surface: glow(19 + k),
-        surface_hi: glow(34 + k),
-        popup: mix(base, Color32::from_rgb(120, 120, 134), 0.16),
-        bar: if ambient {
-            Color32::from_black_alpha(128)
-        } else {
-            mix(base, Color32::WHITE, 0.045)
-        },
-        secondary: Color32::from_rgb(172, 172, 180),
-        faint: Color32::from_rgb(108, 108, 118),
-        outline: glow(24 + k),
-        on_accent,
-        ..classic_dark(accent)
+        bg,
+        page: bg,
+        header: panel,
+        header_text: text,
+        header_sub: sub,
+        header_field: raised,
+        card,
+        surface: raised,
+        surface_hi: hi,
+        popup,
+        bar: panel,
+        text,
+        secondary: sub,
+        faint,
+        outline: mix(raised, text, 0.08),
+        accent,
+        on_accent: ink_on(accent),
+        glow: [g1, g2, g3],
+    };
+    if behind == Behind::Flat {
+        return base;
     }
+    let cover = behind == Behind::Cover;
+    if dark {
+        Palette {
+            page: Color32::TRANSPARENT,
+            header: film(panel, if cover { 116 } else { 150 }),
+            header_field: film(text, 26),
+            card: film(text, 14),
+            surface: film(text, 25),
+            surface_hi: film(text, 44),
+            bar: film(panel, if cover { 158 } else { 190 }),
+            outline: film(text, 26),
+            ..base
+        }
+    } else {
+        Palette {
+            page: Color32::TRANSPARENT,
+            header: film(panel, 205),
+            header_field: film(text, 18),
+            card: film(popup, 150),
+            surface: film(text, 17),
+            surface_hi: film(text, 32),
+            bar: film(panel, 214),
+            outline: film(text, 24),
+            ..base
+        }
+    }
+}
+
+/// Arka plan ışıklarının zemine karışma oranı
+pub fn glow_strength(dark: bool) -> f32 {
+    if dark {
+        0.30
+    } else {
+        0.55
+    }
+}
+
+/// Dolu bir düğmenin üstündeki yazı: renk açıksa koyu, koyuysa beyaz
+fn ink_on(c: Color32) -> Color32 {
+    if contrast(c, Color32::WHITE) >= 2.6 {
+        Color32::WHITE
+    } else {
+        Color32::from_rgb(20, 20, 24)
+    }
+}
+
+pub fn build(c: &Chosen, accent: Option<Color32>, behind: Behind) -> Palette {
+    match (c.classic, c.dark) {
+        (true, true) => classic_dark(accent.unwrap_or(ORANGE)),
+        (true, false) => classic_light(accent.unwrap_or(ORANGE)),
+        _ => soft(c.dark, &c.tones, accent, behind),
+    }
+}
+
+/// İki rengin karşıtlığı (WCAG, 1..21)
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let rel = |c: Color32| {
+        let f = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    };
+    let (x, y) = (rel(a), rel(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Saydam bir rengin opak bir zemin üstündeki hali
+pub fn over(bottom: Color32, top: Color32) -> Color32 {
+    let k = 255 - top.a() as u16;
+    // Color32 alfa ile çarpılmış saklanır
+    let c = |b: u8, t: u8| (t as u16 + (b as u16 * k + 127) / 255).min(255) as u8;
+    Color32::from_rgb(
+        c(bottom.r(), top.r()),
+        c(bottom.g(), top.g()),
+        c(bottom.b(), top.b()),
+    )
 }
 
 /// Algılanan parlaklık, 0..255
@@ -214,27 +234,79 @@ pub const ACCENTS: [(&str, &str, Color32); 6] = [
 pub const SCROLL_GUTTER: f32 = 10.0;
 
 static PALETTE: RwLock<Palette> = RwLock::new(classic_dark(ORANGE));
+/// Süren tema geçişi (eski renkler, yeni renkler, başlangıç)
+static CHANGE: Mutex<Option<(Palette, Palette, Instant)>> = Mutex::new(None);
+static READY: AtomicBool = AtomicBool::new(false);
 static HAS_BOLD: AtomicBool = AtomicBool::new(false);
+const CHANGE_TIME: Duration = Duration::from_millis(220);
 
 pub fn p() -> Palette {
     *PALETTE.read().unwrap()
 }
 
-/// `ambient`: sayfanın arkasında bulanık kapak çizilecek (klasik görünümde yok sayılır)
-pub fn set(ctx: &egui::Context, look: Look, is_dark: bool, accent: Color32, ambient: bool) {
-    let pal = match (look, is_dark) {
-        (Look::Classic, true) => classic_dark(accent),
-        (Look::Classic, false) => classic_light(accent),
-        _ => soft(look, is_dark, accent, ambient),
-    };
-    *PALETTE.write().unwrap() = pal;
+/// Yeni renklere geç. Uygulama açılırken hemen, sonra kısa bir yumuşak geçişle (`tick`).
+pub fn set(ctx: &egui::Context, to: Palette) {
+    let is_dark = to.dark;
+    let from = p();
+    if READY.swap(true, Ordering::Relaxed) {
+        *CHANGE.lock().unwrap() = Some((from, to, Instant::now()));
+        ctx.request_repaint();
+    } else {
+        *PALETTE.write().unwrap() = to;
+    }
     // egui 0.29 sistem temasını kendisi izleyip stili değiştirebilir; bizim paletimiz geçerli olsun
     ctx.set_theme(if is_dark {
         egui::ThemePreference::Dark
     } else {
         egui::ThemePreference::Light
     });
-    apply_visuals(ctx, &pal);
+    apply_visuals(ctx, &p());
+}
+
+/// Tema geçişini ilerlet (her karede); sürüyorsa `true`
+pub fn tick(ctx: &egui::Context) -> bool {
+    let mut change = CHANGE.lock().unwrap();
+    let Some((from, to, start)) = change.as_ref() else {
+        return false;
+    };
+    let t = (start.elapsed().as_secs_f32() / CHANGE_TIME.as_secs_f32()).min(1.0);
+    let now = blend(from, to, t * t * (3.0 - 2.0 * t));
+    if t >= 1.0 {
+        *change = None;
+    }
+    *PALETTE.write().unwrap() = now;
+    apply_visuals(ctx, &now);
+    ctx.request_repaint();
+    true
+}
+
+fn blend(a: &Palette, b: &Palette, t: f32) -> Palette {
+    if t >= 1.0 {
+        return *b;
+    }
+    let m = |x: Color32, y: Color32| mix(x, y, t);
+    Palette {
+        dark: b.dark,
+        classic: b.classic,
+        bg: m(a.bg, b.bg),
+        page: m(a.page, b.page),
+        header: m(a.header, b.header),
+        header_text: m(a.header_text, b.header_text),
+        header_sub: m(a.header_sub, b.header_sub),
+        header_field: m(a.header_field, b.header_field),
+        card: m(a.card, b.card),
+        surface: m(a.surface, b.surface),
+        surface_hi: m(a.surface_hi, b.surface_hi),
+        popup: m(a.popup, b.popup),
+        bar: m(a.bar, b.bar),
+        text: m(a.text, b.text),
+        secondary: m(a.secondary, b.secondary),
+        faint: m(a.faint, b.faint),
+        outline: m(a.outline, b.outline),
+        accent: m(a.accent, b.accent),
+        on_accent: m(a.on_accent, b.on_accent),
+        glow: std::array::from_fn(|k| m(a.glow[k], b.glow[k])),
+    }
 }
 
 /// Köşe yuvarlaklığı: klasik görünümde `flat`, diğerlerinde `soft`
@@ -353,6 +425,13 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
+/// Bir rengin saydam katmanı. egui ekranda gamma uzayında karıştırır; `from_white_alpha` ve `from_rgba_unmultiplied`
+/// ise doğrusal uzayda çarpar, o yüzden düşük alfada istenenden çok daha parlak (sütlü) çıkar. Burada düz çarpılır.
+pub fn film(c: Color32, a: u8) -> Color32 {
+    let m = |v: u8| ((v as u16 * a as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(m(c.r()), m(c.g()), m(c.b()), a)
+}
+
 /// Rengi `t` (0..1) kadar opak yap
 pub fn fade(c: Color32, t: f32) -> Color32 {
     c.gamma_multiply(t.clamp(0.0, 1.0))
@@ -371,6 +450,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn film_lands_between_the_two_colours() {
+        let bg = Color32::from_rgb(20, 20, 30);
+        assert_eq!(film(Color32::WHITE, 255), Color32::WHITE);
+        assert_eq!(film(Color32::WHITE, 0), Color32::TRANSPARENT);
+        assert_eq!(over(bg, film(Color32::WHITE, 0)), bg);
+        for a in [14u8, 25, 44, 120] {
+            let want = mix(bg, Color32::WHITE, a as f32 / 255.0);
+            let got = over(bg, film(Color32::WHITE, a));
+            assert!(
+                (want.r() as i32 - got.r() as i32).abs() <= 1,
+                "{a}: {want:?} {got:?}"
+            );
+        }
+    }
+
+    #[test]
     fn mix_keeps_alpha() {
         assert_eq!(mix(Color32::BLACK, Color32::WHITE, 0.0), Color32::BLACK);
         assert_eq!(mix(Color32::BLACK, Color32::WHITE, 1.0), Color32::WHITE);
@@ -380,25 +475,29 @@ mod tests {
     }
 
     #[test]
-    fn popups_are_opaque_and_text_readable_in_every_look() {
-        for look in Look::ALL {
+    fn popups_are_opaque_and_film_layers_stay_readable() {
+        for t in &crate::themes::THEMES {
             for dark in [true, false] {
-                for ambient in [true, false] {
-                    let pal = match (look, dark) {
-                        (Look::Classic, true) => classic_dark(ORANGE),
-                        (Look::Classic, false) => classic_light(ORANGE),
-                        _ => soft(look, dark, ORANGE, ambient),
+                let c = crate::themes::choose(t.id, &[], dark);
+                for behind in [Behind::Flat, Behind::Glow, Behind::Cover] {
+                    let pal = build(&c, None, behind);
+                    assert_eq!((pal.popup.a(), pal.bg.a()), (255, 255), "{}", t.id);
+                    // saydam katman zeminin üstüne binince yazı hâlâ okunuyor mu
+                    let over = |top: Color32| {
+                        let k = 1.0 - top.a() as f32 / 255.0;
+                        let f = |t: u8, b: u8| (t as f32 + b as f32 * k).min(255.0) as u8;
+                        Color32::from_rgb(
+                            f(top.r(), pal.bg.r()),
+                            f(top.g(), pal.bg.g()),
+                            f(top.b(), pal.bg.b()),
+                        )
                     };
-                    assert_eq!(pal.popup.a(), 255, "{look:?}");
-                    assert_eq!(pal.bg.a(), 255, "{look:?}");
-                    assert!(
-                        (luma(pal.text) - luma(pal.popup)).abs() > 150.0,
-                        "{look:?} {dark}"
-                    );
-                    assert!(
-                        (luma(pal.secondary) - luma(pal.popup)).abs() > 80.0,
-                        "{look:?} {dark}"
-                    );
+                    for layer in [pal.card, pal.surface, pal.bar] {
+                        let got = contrast(pal.text, over(layer));
+                        assert!(got > 5.5, "{} {dark} {behind:?}: {got:.1}", t.id);
+                    }
+                    let got = contrast(pal.header_text, over(pal.header));
+                    assert!(got > 5.5, "{} {dark} {behind:?} üst çubuk: {got:.1}", t.id);
                 }
             }
         }
@@ -406,8 +505,14 @@ mod tests {
 
     #[test]
     fn text_on_bright_accent_is_dark() {
-        let yellow = Color32::from_rgb(255, 200, 40);
-        assert!(luma(soft(Look::Cloud, true, yellow, true).on_accent) < 60.0);
-        assert_eq!(soft(Look::Cloud, true, ORANGE, true).on_accent, Color32::WHITE);
+        assert!(luma(ink_on(Color32::from_rgb(255, 200, 40))) < 60.0);
+        assert_eq!(ink_on(ORANGE), Color32::WHITE);
+    }
+
+    #[test]
+    fn change_ends_on_the_new_colours() {
+        let (a, b) = (classic_dark(ORANGE), classic_light(ORANGE));
+        assert_eq!(blend(&a, &b, 1.0).bg, b.bg);
+        assert_eq!(blend(&a, &b, 0.0).bg, a.bg);
     }
 }
