@@ -196,7 +196,7 @@ impl App {
                             go = widgets::accent_button(ui, t!("Şarkıları bul", "Find the songs")).clicked()
                                 && !im.input.trim().is_empty();
                             ui.label(
-                                RichText::new(t!("Hesap gerekmez; hiçbir şey yüklenmez.", "No account needed; nothing is uploaded."))
+                                RichText::new(t!("Hesap gerekmez; şarkı adları SoundCloud'da aranır.", "No account needed; the song names are searched on SoundCloud."))
                                     .size(12.0)
                                     .color(p.secondary),
                             );

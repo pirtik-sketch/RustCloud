@@ -3018,7 +3018,16 @@ impl App {
             || self.now.open
             || self.sound == Some(eqpanel::SoundTab::Eq)
             || self.settings.bar_viz != crate::settings::BarViz::Off
-            || (self.settings.ambient_motion && self.settings.ambient && !theme::p().classic)
+    }
+
+    /// Yalnızca arka plan müzikle oynuyor: daha seyrek kare yeter, pencere arkadayken (oyunda vb.) durur
+    fn backdrop_moves(&self) -> bool {
+        self.settings.ambient_motion
+            && self.settings.ambient
+            && self.was_focused
+            && self.backdrop.visible()
+            && !theme::p().classic
+            && self.is_playing()
     }
 }
 
@@ -3086,7 +3095,8 @@ impl eframe::App for App {
             self.notice = None;
         }
         let viz = self.viz_visible() && self.is_playing();
-        if viz {
+        let drift = !viz && self.backdrop_moves();
+        if viz || drift {
             self.update_viz();
         }
 
@@ -3156,6 +3166,8 @@ impl eframe::App for App {
 
         if viz || self.backdrop.fading() {
             ctx.request_repaint_after(Duration::from_millis(33));
+        } else if drift {
+            ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.loading
             || self.searching
             || self.login_busy

@@ -20,7 +20,9 @@ const PUBLISH_EVERY: Duration = Duration::from_secs(4);
 enum Role {
     Host {
         host: Host,
-        code: String,
+        /// (ağ adı, kod): yerel ağ ve açık VPN'ler için ayrı kod
+        codes: Vec<(&'static str, String)>,
+        shown: usize,
         last: State,
         sent: Instant,
     },
@@ -97,15 +99,18 @@ impl App {
         match Host::start(&self.jam_name(), notify) {
             Ok(host) => {
                 host.set_allow_add(self.settings.jam_guests_add);
-                let ip = jam::local_ip().unwrap_or(std::net::Ipv4Addr::LOCALHOST);
-                let code = host.code(ip);
+                let codes = jam::addresses()
+                    .into_iter()
+                    .map(|(net, ip)| (net, host.code(ip)))
+                    .collect();
                 self.jam.people = vec![self.jam_name()];
                 self.jam.err = None;
                 self.jam.role = Some(Role::Host {
                     host,
-                    code,
+                    codes,
+                    shown: 0,
                     last: State::default(),
-                    sent: Instant::now() - PUBLISH_EVERY,
+                    sent: Instant::now(),
                 });
             }
             Err(e) => self.jam.err = Some(e),
@@ -352,7 +357,7 @@ impl App {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(430.0);
-                match &self.jam.role {
+                match &mut self.jam.role {
                     None => {
                         ui.label(
                             RichText::new(t!(
@@ -392,12 +397,25 @@ impl App {
                             join = widgets::pill(ui, t!("Katıl", "Join"), true).clicked() || enter;
                         });
                     }
-                    Some(Role::Host { code, .. }) => {
+                    Some(Role::Host { codes, shown, .. }) => {
                         ui.label(
                             RichText::new(t!("Bu kodu arkadaşlarına gönder:", "Send this code to your friends:"))
                                 .color(p.secondary),
                         );
                         ui.add_space(6.0);
+                        if codes.len() > 1 {
+                            widgets::hrow(ui, 32.0, |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                for (i, (net, _)) in codes.iter().enumerate() {
+                                    let name = if net.is_empty() { t!("Aynı Wi-Fi", "Same Wi-Fi") } else { net };
+                                    if widgets::chip(ui, name, *shown == i).clicked() {
+                                        *shown = i;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                        }
+                        let code = codes.get(*shown).map_or("", |c| c.1.as_str());
                         let (r, resp) = ui.allocate_exact_size(vec2(430.0, 58.0), Sense::click());
                         ui.painter()
                             .rect_filled(r, 12.0, if resp.hovered() { p.surface_hi } else { p.surface });
@@ -413,13 +431,13 @@ impl App {
                             .on_hover_text(t!("Tıkla: kopyala", "Click to copy"))
                             .clicked()
                         {
-                            copy = Some(code.clone());
+                            copy = Some(code.to_owned());
                         }
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(t!(
-                                "Windows ilk seferde ağ izni sorarsa izin ver. VPN kullanıyorsanız kod VPN açıkken oluşturulmuş olmalı.",
-                                "If Windows asks for network permission the first time, allow it. If you use a VPN, start the room while it's on."
+                                "Windows ilk seferde ağ izni sorarsa izin ver. Arkadaşın başka bir yerdeyse ikiniz de aynı VPN'e bağlanın, odayı VPN açıkken aç.",
+                                "If Windows asks for network permission the first time, allow it. If your friend is elsewhere, both join the same VPN and start the room while it's on."
                             ))
                             .size(12.0)
                             .color(p.secondary),

@@ -114,7 +114,7 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let moving = self.settings.ambient_motion && self.is_playing();
+        let moving = self.backdrop_moves() || (strong && self.settings.ambient_motion && self.is_playing());
         let beat = if moving {
             let n = self.viz_bands.len().clamp(1, 8);
             self.viz_bands.iter().take(n).sum::<f32>() / n as f32

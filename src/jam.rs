@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,8 @@ const MAX_LINE: u64 = 4096;
 /// Bu kadar süre hiç veri gelmezse bağlantı kopmuş sayılır (ping 4 sn'de bir)
 const DEAD: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(4);
+/// Henüz kodunu göstermemiş bağlantı sayısı sınırı
+const MAX_WAITING: usize = 8;
 /// Bir konuk bu aralıktan sık parça ekleyemez
 const ADD_EVERY: Duration = Duration::from_secs(2);
 
@@ -152,14 +154,38 @@ pub fn decode(code: &str) -> Option<(Ipv4Addr, u16, u32)> {
     Some((ip, (body >> 24) as u16, (body & 0xFF_FFFF) as u32))
 }
 
-/// Bu bilgisayarın yerel ağ adresi (paket göndermez; yalnızca yönlendirme tablosuna bakar)
-pub fn local_ip() -> Option<Ipv4Addr> {
+/// `to` adresine hangi ağ bağdaştırıcısından gidileceği (paket göndermez; yalnızca yönlendirme tablosuna bakar)
+fn route(to: Ipv4Addr) -> Option<Ipv4Addr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("8.8.8.8:80").ok()?;
+    s.connect((to, 80)).ok()?;
     match s.local_addr().ok()?.ip() {
         IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
         _ => None,
     }
+}
+
+/// Konukların bağlanabileceği adreslerimiz: yerel ağ ve açıksa bilinen VPN'ler (ad boşsa yerel ağ)
+pub fn addresses() -> Vec<(&'static str, Ipv4Addr)> {
+    const VPNS: [(&str, Ipv4Addr, u32); 3] = [
+        // (ad, ağdaki bir adres, ağ maskesi)
+        ("Radmin VPN", Ipv4Addr::new(26, 0, 0, 1), 0xFF00_0000),
+        ("Hamachi", Ipv4Addr::new(25, 0, 0, 1), 0xFF00_0000),
+        ("Tailscale", Ipv4Addr::new(100, 100, 100, 100), 0xFFC0_0000),
+    ];
+    let mut v: Vec<(&'static str, Ipv4Addr)> = Vec::new();
+    if let Some(ip) = route(Ipv4Addr::new(8, 8, 8, 8)) {
+        v.push(("", ip));
+    }
+    for (name, probe, mask) in VPNS {
+        let ours = route(probe).filter(|ip| u32::from(*ip) & mask == u32::from(probe) & mask);
+        if let Some(ip) = ours.filter(|ip| v.iter().all(|x| x.1 != *ip)) {
+            v.push((name, ip));
+        }
+    }
+    if v.is_empty() {
+        v.push(("", Ipv4Addr::LOCALHOST));
+    }
+    v
 }
 
 // ---------------------------------------------------------------- satır okuma/yazma
@@ -206,6 +232,7 @@ struct HostShared {
     key: u32,
     stop: AtomicBool,
     allow_add: AtomicBool,
+    waiting: AtomicUsize,
     seats: Mutex<Vec<Seat>>,
     last: Mutex<Option<Wire>>,
     notify: Notify,
@@ -256,6 +283,7 @@ impl Host {
             key: (rng >> 20) as u32 & 0xFF_FFFF,
             stop: AtomicBool::new(false),
             allow_add: AtomicBool::new(true),
+            waiting: AtomicUsize::new(0),
             seats: Mutex::new(Vec::new()),
             last: Mutex::new(None),
             notify,
@@ -309,6 +337,10 @@ fn accept_loop(l: TcpListener, sh: Arc<HostShared>) {
     while !sh.stop.load(Relaxed) {
         match l.accept() {
             Ok((stream, _)) => {
+                if sh.waiting.load(Relaxed) >= MAX_WAITING {
+                    continue;
+                }
+                sh.waiting.fetch_add(1, Relaxed);
                 let _ = stream.set_nonblocking(false);
                 let (sh, id) = (sh.clone(), next_id);
                 next_id += 1;
@@ -321,11 +353,12 @@ fn accept_loop(l: TcpListener, sh: Arc<HostShared>) {
     }
 }
 
-fn serve(stream: TcpStream, id: u64, sh: Arc<HostShared>) {
+/// Bağlananın kodunu denetle; geçerliyse (adı, okuyucu, yazıcı)
+fn admit(stream: TcpStream, sh: &HostShared) -> Option<(String, BufReader<TcpStream>, TcpStream)> {
     prepare(&stream);
-    let Ok(mut out) = stream.try_clone() else { return };
+    let mut out = stream.try_clone().ok()?;
     let mut r = BufReader::new(stream);
-    let name = match recv(&mut r) {
+    match recv(&mut r) {
         Ok(Wire::Hello { v, name, key }) => {
             let why = if key != sh.key {
                 // yanlış anahtarları yavaşlat: 24 bitlik kod denenerek bulunamasın
@@ -343,11 +376,19 @@ fn serve(stream: TcpStream, id: u64, sh: Arc<HostShared>) {
             };
             if let Some(w) = why {
                 let _ = send(&mut out, &Wire::Refused { why: w.into() });
-                return;
+                return None;
             }
-            clip_name(&name)
+            Some((clip_name(&name), r, out))
         }
-        _ => return,
+        _ => None,
+    }
+}
+
+fn serve(stream: TcpStream, id: u64, sh: Arc<HostShared>) {
+    let guest = admit(stream, &sh);
+    sh.waiting.fetch_sub(1, Relaxed);
+    let Some((name, mut r, mut out)) = guest else {
+        return;
     };
     let hello = Wire::Welcome {
         host: sh.name.clone(),

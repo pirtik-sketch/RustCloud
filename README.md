@@ -62,7 +62,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Last.fm and ListenBrainz scrobbling, Discord "Listening to" status, listening stats kept on your computer
 - HTTP or SOCKS5 proxy, sleep timer, in-app updates
 - Picks up where you left off: the last queue and position come back on start
-- Low resource usage: the UI redraws only when something changes, artwork is fetched small and caches are capped
+- Low resource usage: artwork is fetched small, caches are capped, and the moving background pauses while the window is in the back (or turn it off in Settings)
 
 ### Shortcuts
 
