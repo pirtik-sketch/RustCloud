@@ -343,7 +343,7 @@ pub fn clean_title(title: &str) -> String {
         out.push_str(&group); // kapanmamış parantez: metni kaybetme
     }
     // parantezsiz "ft. X" kuyruğu
-    let low = out.to_lowercase();
+    let low = out.to_ascii_lowercase(); // bayt konumları aynı kalır
     for k in [" ft. ", " ft ", " feat. ", " feat ", " prod. ", " prod by "] {
         if let Some(i) = low.find(k) {
             if i > 0 && out.is_char_boundary(i) {
@@ -478,11 +478,9 @@ fn find(sc: &Sc, t: &Track) -> Res<Option<Lyrics>> {
             ("track_name", title.as_str()),
             ("duration", dur.as_str()),
         ];
-        if let Some(l) = sc
-            .get_json(&format!("{API}/get"), &params)?
-            .as_ref()
-            .and_then(from_api)
-        {
+        // burada hata olursa vazgeçme: aşağıdaki arama yine bulabilir (ağ yoksa o da hata verir)
+        let exact = sc.get_json(&format!("{API}/get"), &params).ok().flatten();
+        if let Some(l) = exact.as_ref().and_then(from_api) {
             if l.synced || l.instrumental {
                 return Ok(Some(l));
             }
