@@ -1,6 +1,6 @@
 [package]
 name = "rustcloud"
-version = "0.10.2"
+version = "0.10.3"
 edition = "2021"
 description = "Lightweight native SoundCloud client (no webview)"
 license = "MIT"

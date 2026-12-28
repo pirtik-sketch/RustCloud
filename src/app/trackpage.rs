@@ -163,18 +163,11 @@ impl App {
         ui.painter()
             .rect_filled(br, theme::r(0.0, 6.0), Color32::from_black_alpha(225));
         ui.painter().galley(br.min + vec2(7.0, 5.0), g, Color32::WHITE);
-        if !t.is_playable() || t.is_preview() {
-            let note = if t.is_drm_only() {
-                "DRM".to_owned()
-            } else if t.is_preview() {
-                t!("önizleme", "preview").to_owned()
-            } else {
-                t!("çalınamaz", "not playable").to_owned()
-            };
+        if let Some(note) = t.note() {
             black_box(
                 ui,
                 pos2(tx, br.bottom() + 6.0),
-                note,
+                note.to_owned(),
                 theme::regular(12.0),
                 Color32::from_gray(200),
             );

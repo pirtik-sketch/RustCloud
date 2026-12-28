@@ -216,6 +216,10 @@ impl Track {
 
     /// Go+ parçaları: sadece ~30 sn önizleme çalınabilir.
     pub fn is_preview(&self) -> bool {
+        // yalnızca şifreli yayınlanan parçanın açık bir önizlemesi de yoktur; "30 sn" bilgisi onu anlatmaz
+        if self.is_drm_only() {
+            return false;
+        }
         let t = self.transcodings();
         self.policy.as_deref() == Some("SNIP") || (!t.is_empty() && t.iter().all(|x| x.snipped == Some(true)))
     }
@@ -228,7 +232,13 @@ impl Track {
                 .find_map(|t| t.duration)
                 .unwrap_or(30_000);
         }
-        self.duration.or(self.full_duration).unwrap_or(0)
+        // Go+ parçasında `duration` üye olmayana açılan kısa süredir, gerçek uzunluk `full_duration`
+        let known = if self.is_drm_only() {
+            self.full_duration.or(self.duration)
+        } else {
+            self.duration.or(self.full_duration)
+        };
+        known.unwrap_or(0)
     }
 
     /// size: "t67x67", "t300x300" … (sndcdn boyut son ekleri)
@@ -266,6 +276,19 @@ impl Track {
         !t.is_empty() && t.iter().all(|x| x.protocol().contains("encrypted"))
     }
 
+    /// Uygulamada çalınamayan ya da kısa çalınan parçanın adının yanındaki not
+    pub fn note(&self) -> Option<&'static str> {
+        if self.is_drm_only() {
+            Some(t!("yalnızca SoundCloud'da", "only on SoundCloud"))
+        } else if !self.is_playable() {
+            Some(t!("çalınamaz", "not playable"))
+        } else if self.is_preview() {
+            Some(t!("önizleme", "preview"))
+        } else {
+            None
+        }
+    }
+
     pub fn is_explicit(&self) -> bool {
         self.publisher_metadata
             .as_ref()
@@ -277,7 +300,7 @@ impl Track {
         self.downloadable == Some(true) && self.has_downloads_left != Some(false)
     }
 
-    fn transcoding_summary(&self) -> String {
+    pub fn transcoding_summary(&self) -> String {
         self.transcodings()
             .iter()
             .map(|t| format!("{}/{}", t.protocol(), t.mime()))
@@ -1290,6 +1313,35 @@ impl Sc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Yalnızca şifreli yayınlanan parça: çalınamaz ama kendini "30 sn'lik önizleme" diye göstermez
+    #[test]
+    fn encrypted_tracks_show_their_real_length() {
+        let track = |streams: &[(&str, bool)]| -> Track {
+            let media: Vec<Value> = streams
+                .iter()
+                .map(|(protocol, snipped)| {
+                    serde_json::json!({"url": "https://x/y", "preset": "aac_160k", "duration": 30000, "snipped": snipped,
+                        "format": {"protocol": protocol, "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}})
+                })
+                .collect();
+            serde_json::from_value(serde_json::json!({"id": 1, "title": "a", "duration": 30000,
+                "full_duration": 215000, "policy": "SNIP", "media": {"transcodings": media}}))
+            .unwrap()
+        };
+        crate::i18n::apply(crate::i18n::LangPref::Turkish);
+        let locked = track(&[("ctr-encrypted-hls", true), ("cbc-encrypted-hls", true)]);
+        assert!(locked.is_drm_only() && !locked.is_playable() && !locked.is_preview());
+        assert_eq!(locked.duration_ms(), 215_000);
+        assert_eq!(locked.note(), Some("yalnızca SoundCloud'da"));
+        // açık bir önizlemesi olan Go+ parçası eskisi gibi: 30 sn çalar
+        let preview = track(&[("ctr-encrypted-hls", true), ("hls", true)]);
+        assert!(preview.is_playable() && preview.is_preview());
+        assert_eq!(
+            (preview.duration_ms(), preview.note()),
+            (30_000, Some("önizleme"))
+        );
+    }
 
     #[test]
     fn discover_shelves_are_read_defensively() {

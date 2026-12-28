@@ -106,7 +106,7 @@ Likes and follows made in the app stay on your computer. SoundCloud's bot protec
 
 ## Limitations
 
-- SoundCloud serves some tracks only as DRM-encrypted streams. These show up dimmed and marked "DRM · çalınamaz" (not playable).
+- SoundCloud serves some tracks only as DRM-encrypted streams. These stay in your lists, dimmed and marked "only on SoundCloud"; click one to open it in your browser.
 - Tracks are downloaded into memory before playback, so multi-hour mixes can use hundreds of MB of RAM.
 - Lyrics come from a community database, so many tracks have none, and live or remixed versions may need a manual search.
 - Auto DJ works best with music that has a steady beat; live drummers and syncopated intros can fool it.

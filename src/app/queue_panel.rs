@@ -86,7 +86,7 @@ impl App {
                 if !self.queue.is_empty()
                     && widgets::chip(ui, t!("Listeye kaydet", "Save as playlist"), false).clicked()
                 {
-                    let tracks: Vec<Track> = self.queue.iter().filter(|t| t.is_playable()).cloned().collect();
+                    let tracks = self.queue.to_vec();
                     self.local_dialog = Some(super::LocalDialog::New {
                         name: String::new(),
                         tracks,

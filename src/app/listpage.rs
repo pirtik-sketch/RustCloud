@@ -329,7 +329,8 @@ impl App {
                 acts.push(Act::DeleteLocal(lid));
             }
         } else {
-            if !playable.is_empty()
+            // çalınamayanlar da kaydedilir: listeden sessizce eksilmesinler
+            if !self.page.tracks.is_empty()
                 && btn(
                     ui,
                     &mut x,
@@ -344,7 +345,7 @@ impl App {
                 ))
                 .clicked()
             {
-                acts.push(Act::NewLocal(playable.clone()));
+                acts.push(Act::NewLocal(self.page.tracks.clone()));
             }
             if btn(
                 ui,
@@ -472,15 +473,7 @@ impl App {
         } else {
             p.text
         };
-        let note = if t.is_drm_only() {
-            "DRM"
-        } else if !t.is_playable() {
-            t!("çalınamaz", "not playable")
-        } else if t.is_preview() {
-            t!("önizleme", "preview")
-        } else {
-            ""
-        };
+        let note = t.note().unwrap_or_default();
         if p.classic || compact {
             if t.is_explicit() {
                 x += widgets::explicit_badge(ui.painter(), pos2(x, cy));

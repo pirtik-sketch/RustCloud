@@ -7,7 +7,7 @@ use super::widgets::{self, one_line};
 use super::App;
 use crate::icons::{self, Icon};
 use crate::local::Artist;
-use crate::sc::{Entry, ProfileTab, Track};
+use crate::sc::{Entry, ProfileTab};
 use crate::theme;
 use crate::util::fmt_count;
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Sense};
@@ -271,13 +271,7 @@ impl App {
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
         let link = self.page.link.clone();
-        let tracks: Vec<Track> = self
-            .page
-            .tracks
-            .iter()
-            .filter(|t| t.is_playable())
-            .cloned()
-            .collect();
+        let tracks = self.page.tracks.clone();
         egui::popup_below_widget(ui, popup, &more, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             ui.set_min_width(230.0);
             // dar pencerede gizlenen sekmeler de burada
@@ -295,7 +289,7 @@ impl App {
                     .button(t!("Görünen parçaları sıraya ekle", "Add shown tracks to queue"))
                     .clicked()
                 {
-                    for t in &tracks {
+                    for t in tracks.iter().filter(|t| t.is_playable()) {
                         acts.push(Act::AddQueue(t.clone()));
                     }
                 }

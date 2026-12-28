@@ -53,6 +53,10 @@ fn main() -> eframe::Result<()> {
     if args.get(1).map(String::as_str) == Some("--probe-write") {
         std::process::exit(probe::run_write());
     }
+    if args.get(1).map(String::as_str) == Some("--probe-track") {
+        let what = args.get(2).map(String::as_str).unwrap_or_default();
+        std::process::exit(probe::run_track(what));
+    }
     if args.get(1).map(String::as_str) == Some("--probe") {
         let query = args.get(2).map(String::as_str).unwrap_or("lofi");
         std::process::exit(probe::run(query));

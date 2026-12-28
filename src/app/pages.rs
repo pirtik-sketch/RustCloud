@@ -646,17 +646,8 @@ impl App {
             p.faint
         };
         let mut title = t.title().to_owned();
-        if !t.is_playable() {
-            title = format!(
-                "{title}  ·  {}",
-                if t.is_drm_only() {
-                    "DRM"
-                } else {
-                    t!("çalınamaz", "not playable")
-                }
-            );
-        } else if t.is_preview() {
-            title = format!("{title}  ·  {}", t!("önizleme", "preview"));
+        if let Some(note) = t.note() {
+            title = format!("{title}  ·  {note}");
         }
         let mut tx = x + 52.0;
         if t.is_explicit() {

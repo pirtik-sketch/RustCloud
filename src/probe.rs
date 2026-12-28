@@ -4,7 +4,7 @@
 use crate::audio::{Fx, SymSource};
 use crate::dj;
 use crate::player::{panic_text, Clip};
-use crate::sc::Sc;
+use crate::sc::{Sc, Track};
 use rodio::Source;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU32};
@@ -83,40 +83,9 @@ pub fn run(query: &str) -> i32 {
     let mut ok = 0;
     let mut clips: Vec<Clip> = Vec::new();
     for t in playable.iter().take(3) {
-        let tc = t.pick_transcoding().expect("is_playable kontrol edildi");
-        println!(
-            "\n#{} '{}' — {} / {:?} / {} ms",
-            t.id,
-            t.title(),
-            tc.protocol(),
-            tc.preset,
-            t.duration_ms()
-        );
-        let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
-        let bytes = match sc.fetch_audio(t, &progress, &cancel) {
-            Ok(b) => b,
-            Err(e) => {
-                println!("  İNDİRME HATASI: {e}");
-                continue;
-            }
-        };
-        let head: Vec<String> = bytes.iter().take(12).map(|b| format!("{b:02x}")).collect();
-        println!(
-            "  indirildi: {} bayt, ilk baytlar {}",
-            bytes.len(),
-            head.join(" ")
-        );
-
-        clips.push(Clip::new(t.id, bytes.clone(), t.duration_ms()));
-
-        match panic::catch_unwind(AssertUnwindSafe(|| decode_check(bytes, t.duration_ms()))) {
-            Ok(Ok(report)) => {
-                println!("  ÇÖZME OK: {report}");
-                ok += 1;
-            }
-            Ok(Err(e)) => println!("  ÇÖZME HATASI: {e}"),
-            Err(p) => println!("  ÇÖZÜCÜ PANIC: {}", panic_text(&p)),
-        }
+        let (clip, good) = check(&sc, t);
+        clips.extend(clip);
+        ok += usize::from(good);
     }
     if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| dj_check(&clips))) {
         println!("DJ PANIC: {}", panic_text(&p));
@@ -126,6 +95,84 @@ pub fn run(query: &str) -> i32 {
     } else {
         1
     }
+}
+
+/// Parçayı indir, çöz, sar → (inen ses, sorunsuz mu)
+fn check(sc: &Sc, t: &Track) -> (Option<Clip>, bool) {
+    let Some(tc) = t.pick_transcoding() else {
+        return (None, false);
+    };
+    println!(
+        "\n#{} '{}' — {} / {:?} / {} ms",
+        t.id,
+        t.title(),
+        tc.protocol(),
+        tc.preset,
+        t.duration_ms()
+    );
+    let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
+    let bytes = match sc.fetch_audio(t, &progress, &cancel) {
+        Ok(b) => b,
+        Err(e) => {
+            println!("  İNDİRME HATASI: {e}");
+            return (None, false);
+        }
+    };
+    let head: Vec<String> = bytes.iter().take(12).map(|b| format!("{b:02x}")).collect();
+    println!(
+        "  indirildi: {} bayt, ilk baytlar {}",
+        bytes.len(),
+        head.join(" ")
+    );
+    let clip = Clip::new(t.id, bytes.clone(), t.duration_ms());
+    let good = match panic::catch_unwind(AssertUnwindSafe(|| decode_check(bytes, t.duration_ms()))) {
+        Ok(Ok(report)) => {
+            println!("  ÇÖZME OK: {report}");
+            true
+        }
+        Ok(Err(e)) => {
+            println!("  ÇÖZME HATASI: {e}");
+            false
+        }
+        Err(p) => {
+            println!("  ÇÖZÜCÜ PANIC: {}", panic_text(&p));
+            false
+        }
+    };
+    (Some(clip), good)
+}
+
+/// `RustCloud --probe-track <parça no ya da link>`: tek parçanın hangi yayınları var, uygulamada çalıyor mu.
+/// Çıkış kodu: 0 = çaldı, 1 = çalınamıyor, 2 = parça bulunamadı
+pub fn run_track(what: &str) -> i32 {
+    let sc = Sc::new();
+    let found = match what.parse::<u64>() {
+        Ok(id) => sc.track_by_id(id),
+        Err(_) => sc.resolve(what).and_then(|(_, list)| {
+            let first = list.into_iter().next();
+            first.ok_or_else(|| "bağlantıda parça yok".to_owned())
+        }),
+    };
+    let t = match found {
+        Ok(t) => t,
+        Err(e) => {
+            println!("PARÇA HATASI: {e}");
+            return 2;
+        }
+    };
+    println!(
+        "#{} '{}' ({}), {:.0} sn\n  yayınlar: {}",
+        t.id,
+        t.title(),
+        t.artist(),
+        t.duration_ms() as f64 / 1000.0,
+        t.transcoding_summary()
+    );
+    if !t.is_playable() {
+        println!("  uygulamada çalınamaz: {}", t.note().unwrap_or_default());
+        return 1;
+    }
+    i32::from(!check(&sc, &t).1)
 }
 
 /// İndirilen parçaların uçları ve aralarındaki geçiş planı (yalnızca hesap; yeni istek yapmaz)

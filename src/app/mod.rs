@@ -281,6 +281,8 @@ enum NoticeAct {
     OpenList(u64),
     /// SoundCloud sayfasını tarayıcıda aç
     OpenWeb(Option<String>),
+    /// uygulamada çalınamayan parçayı tarayıcıda dinle
+    Listen(Option<String>),
     /// silinen temayı geri koy
     RestoreTheme(Box<themes::MyTheme>),
     /// kalınan yerden değil baştan çal
@@ -2017,18 +2019,26 @@ impl App {
         if t.is_playable() {
             return true;
         }
-        let msg = if t.is_drm_only() {
-            t!(
-                "Bu parça DRM korumalı, çalınamıyor",
-                "This track is DRM-protected and can't be played"
-            )
+        if t.is_drm_only() {
+            self.notify_with(
+                t!(
+                    "SoundCloud bu parçayı şifreli yayınlıyor, yalnızca kendi sitesinde çalıyor",
+                    "SoundCloud streams this track encrypted; it only plays on their site"
+                ),
+                vec![(
+                    t!("SoundCloud'da aç", "Open on SoundCloud"),
+                    NoticeAct::Listen(t.permalink_url.clone()),
+                )],
+            );
         } else {
-            t!(
-                "Bu parçanın çalınabilir bir formatı yok",
-                "This track has no playable format"
-            )
-        };
-        self.notify(msg, true);
+            self.notify(
+                t!(
+                    "Bu parçanın çalınabilir bir formatı yok",
+                    "This track has no playable format"
+                ),
+                true,
+            );
+        }
         false
     }
 
