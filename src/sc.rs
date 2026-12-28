@@ -1,8 +1,8 @@
 //! Rust, sc.rs, SoundCloud api-v2 istemcisi (web player'ın API'si) — ureq + std thread, tokio yok
 
 use crate::util::{
-    downsample_max, find_client_id, fmt_count, join_url, master_variant, parse_media_playlist, script_urls,
-    stream_score, strip_query_param,
+    downsample_max, find_client_id, fmt_count, join_url, master_variant, parse_drm_playlist,
+    parse_media_playlist, script_urls, stream_score, strip_query_param,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1169,6 +1169,8 @@ impl Sc {
         #[derive(Deserialize)]
         struct StreamUrl {
             url: String,
+            #[serde(default, rename = "licenseAuthToken")]
+            license_token: Option<String>,
         }
         let mut params: Vec<(&str, &str)> = Vec::new();
         if let Some(auth) = t.track_authorization.as_deref() {
@@ -1176,7 +1178,16 @@ impl Sc {
         }
         let stream: StreamUrl = self.api(&tc.url, &params)?;
 
-        let bytes = if tc.protocol() == "progressive" {
+        let bytes = if tc.protocol() == "ctr-encrypted-hls" {
+            let token = stream.license_token.as_deref().ok_or_else(|| {
+                tf!(
+                    "DRM akışı lisans anahtarı içermiyor",
+                    "the DRM stream came without a license token"
+                )
+                .to_string()
+            })?;
+            self.download_drm_hls(&stream.url, token, progress, cancel)?
+        } else if tc.protocol() == "progressive" {
             self.download_progressive(&stream.url, progress, cancel)?
         } else {
             self.download_hls(&stream.url, progress, cancel)?
@@ -1232,6 +1243,35 @@ impl Sc {
     }
 
     /// Segmentleri sırayı koruyarak HLS_WORKERS thread ile indirir.
+    /// Widevine şifreli (ctr-encrypted-hls) playlist'i indirir, lisansa başvurur, CENC örneklerini çözer.
+    fn download_drm_hls(
+        &self,
+        url: &str,
+        token: &str,
+        progress: &AtomicU32,
+        cancel: &AtomicBool,
+    ) -> Res<Vec<u8>> {
+        let mut playlist_url = url.to_owned();
+        let mut text = self.get_text(&playlist_url)?;
+        if let Some(variant) = master_variant(&text) {
+            playlist_url = join_url(&playlist_url, &variant);
+            text = self.get_text(&playlist_url)?;
+        }
+        let pl = parse_drm_playlist(&text)?;
+        let mut urls = Vec::with_capacity(pl.segments.len() + 1);
+        if let Some(init) = &pl.init {
+            urls.push(join_url(&playlist_url, init));
+        }
+        urls.extend(pl.segments.iter().map(|s| join_url(&playlist_url, s)));
+        let parts = self.fetch_parallel(&urls, progress, cancel)?;
+        let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
+        for part in parts {
+            out.extend_from_slice(&part);
+        }
+        crate::widevine::decrypt_stream(&mut out, &pl.key_id, &pl.pssh, token, &self.agent)?;
+        Ok(out)
+    }
+
     fn fetch_parallel(
         &self,
         urls: &[String],

@@ -8,6 +8,7 @@ mod app;
 mod audio;
 mod beat;
 mod cache;
+mod cenc;
 mod chapters;
 mod continuer;
 mod desktop;
@@ -40,6 +41,7 @@ mod themes;
 mod updater;
 mod util;
 mod viz;
+mod widevine;
 mod winext;
 
 use eframe::egui;

@@ -103,11 +103,104 @@ pub fn parse_media_playlist(text: &str) -> Result<MediaPlaylist, String> {
     Ok(MediaPlaylist { init, segments })
 }
 
-/// Transcoding seçimi: AAC HLS > progressive MP3 > HLS MP3. Şifreli ve Opus elenir.
+/// Widevine (ctr-encrypted-hls) playlist'i: init, segmentler, PSSH kutusu ve anahtar kimliği.
+pub struct DrmPlaylist {
+    pub init: Option<String>,
+    pub segments: Vec<String>,
+    pub pssh: Vec<u8>,
+    pub key_id: Vec<u8>,
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("geçersiz base64".into()),
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let d = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+    if d.is_empty() || d.len() % 2 != 0 {
+        return None;
+    }
+    (0..d.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&d[i..i + 2], 16).ok())
+        .collect()
+}
+
+/// `ctr-encrypted-hls` playlist'i: Widevine EXT-X-KEY satırından PSSH ve KEYID'yi çıkarır.
+pub fn parse_drm_playlist(text: &str) -> Result<DrmPlaylist, String> {
+    if !text.trim_start().starts_with("#EXTM3U") {
+        return Err("HLS playlist değil".into());
+    }
+    let mut init = None;
+    let mut segments = Vec::new();
+    let mut pssh: Option<Vec<u8>> = None;
+    let mut key_id = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(rest) = line.strip_prefix("#EXT-X-KEY:") {
+            let format = attr(rest, "KEYFORMAT").unwrap_or_default();
+            if format.eq_ignore_ascii_case("urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed") {
+                let uri = attr(rest, "URI").ok_or("Widevine anahtar URI yok")?;
+                let (_, b64) = uri.split_once(";base64,").ok_or("Widevine PSSH data-uri değil")?;
+                let decoded = b64_decode(b64.trim())?;
+                if pssh.is_none() {
+                    pssh = Some(decoded);
+                }
+                if let Some(k) = rest
+                    .split(',')
+                    .find_map(|p| p.trim().strip_prefix("KEYID="))
+                    .and_then(|k| hex_bytes(k.trim_matches('"')))
+                {
+                    if k.len() == 16 {
+                        key_id = k;
+                    }
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
+            init = attr(rest, "URI");
+        } else if !line.starts_with('#') {
+            segments.push(line.to_owned());
+        }
+    }
+    let pssh = pssh.ok_or("playlist Widevine anahtarı içermiyor")?;
+    if segments.is_empty() {
+        return Err("HLS playlist'te segment yok".into());
+    }
+    Ok(DrmPlaylist {
+        init,
+        segments,
+        pssh,
+        key_id,
+    })
+}
+
+/// Transcoding seçimi: AAC HLS > progressive MP3 > HLS MP3 > şifreli AAC. Opus elenir.
 pub fn stream_score(protocol: &str, mime: &str, preset: &str, snipped: bool) -> Option<i32> {
     let protocol = protocol.to_ascii_lowercase();
     let mime = mime.to_ascii_lowercase();
-    if protocol.contains("encrypted") || mime.contains("ogg") || mime.contains("opus") {
+    if protocol.contains("encrypted") && protocol != "ctr-encrypted-hls" {
+        return None;
+    }
+    if mime.contains("ogg") || mime.contains("opus") {
         return None;
     }
     let aac = mime.contains("mp4") || mime.contains("aac");
@@ -115,6 +208,7 @@ pub fn stream_score(protocol: &str, mime: &str, preset: &str, snipped: bool) -> 
     let mut score = match protocol.as_str() {
         "hls" if aac => 30,
         "progressive" if mp3 => 28,
+        "ctr-encrypted-hls" if aac => 24,
         "hls" if mp3 => 20,
         "progressive" => 10,
         _ => return None,
@@ -560,8 +654,10 @@ mod tests {
         let mp3p = stream_score("progressive", "audio/mpeg", "mp3_1_0", false).unwrap();
         let mp3h = stream_score("hls", "audio/mpeg", "mp3_1_0", false).unwrap();
         assert!(aac > mp3p && mp3p > mp3h);
+        let drm = stream_score("ctr-encrypted-hls", "audio/mp4", "aac_160k", false).unwrap();
+        assert!(drm < aac && drm > mp3h);
         assert_eq!(
-            stream_score("ctr-encrypted-hls", "audio/mp4", "aac_160k", false),
+            stream_score("cbc-encrypted-hls", "audio/mp4", "aac_160k", false),
             None
         );
         assert_eq!(
