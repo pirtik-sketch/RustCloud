@@ -286,6 +286,7 @@ impl App {
                 p.text,
             );
         }
+        self.dj_mark(ui.painter(), bar, dur);
         self.timeline_marks(ui.painter(), bar, dur);
         if let Some(pf) = hover.filter(|_| dur > 0) {
             self.timeline_tip(ui.ctx(), bar, at(pf), (pf * dur as f32) as u64, dur);

@@ -4,6 +4,7 @@
 //! - Pan8d: "8D" — sesi kafanın etrafında gezdiren eşit güçlü otomatik pan
 //! - Resampler: Stretch ile birlikte tempoyu bozmadan ton (transpoze) değiştirir
 //! - VocalCut: ortadaki (iki kanalda aynı) vokali kısar, bas ve tizleri korur
+//! - Blend: otomatik DJ geçişinde bir parçanın payı (hacim eğrisi ve bas değişimi)
 //! - soft_limit: 0 dB'yi aşan sesi çıtırdatmadan yumuşatır
 //! Hepsi interleaved f32 örneklerle çalışır.
 
@@ -69,6 +70,21 @@ impl Stretch {
         self.base + (self.input.len() / self.ch) as u64
     }
 
+    /// Sıradaki çıktı karesinin girdideki yeri (son `reset`ten beri, kare)
+    pub fn pos(&self) -> u64 {
+        self.ana as u64
+    }
+
+    /// Uzatmayı bitir: kalan girdiyi, son pencerenin doğal devamı olarak olduğu gibi ver. Ardından ham sesle
+    /// sürdürülürse ek yeri duyulmaz. Verilen ilk karenin girdideki yerini döndürür.
+    pub fn finish(&mut self, out: &mut Vec<f32>) -> u64 {
+        let from = self.prev.map_or(self.base, |p| p + self.hs as u64);
+        let skip = (from - self.base) as usize * self.ch;
+        out.extend_from_slice(self.input.get(skip..).unwrap_or_default());
+        self.reset();
+        from
+    }
+
     /// mutlak karedeki mono değer
     fn mono(&self, frame: u64) -> f32 {
         let i = (frame - self.base) as usize * self.ch;
@@ -77,6 +93,14 @@ impl Stretch {
             s += self.input[i + c];
         }
         s
+    }
+
+    /// `from`dan başlayan yarım pencerenin gücü (dörtte bir örnekle)
+    fn energy(&self, from: u64) -> f32 {
+        (0..self.hs as u64)
+            .step_by(4)
+            .map(|k| self.mono(from + k).powi(2))
+            .sum()
     }
 
     /// Girdi ekle, hazır çıktıyı `out`a yaz
@@ -98,28 +122,39 @@ impl Stretch {
                 None => nominal.max(self.base as i64) as u64,
                 Some(p) => {
                     let tmpl = p + hs as u64;
-                    let mut best = (f32::MIN, nominal.max(lo) as u64);
+                    let here = nominal.max(self.base as i64) as u64;
+                    // pencerenin ikinci yarısında bir vuruş patlıyorsa tam yerinde kalsın (ek yerini zaten örter);
+                    // öbür yerlerde uyum önde, ama nominal yerden uzaklaşmanın da bedeli var
+                    let hit = self.energy(here + hs as u64) > 2.5 * self.energy(here) + 1e-6;
+                    let stay = if hit { 4.0 } else { 0.6 };
+                    let same = self.energy(tmpl).max(1e-9);
+                    let mut best = (f32::MIN, here);
                     let mut d = lo;
                     while d <= nominal + delta {
                         let cand = d as u64;
-                        let mut corr = 0.0f32;
+                        let (mut corr, mut e) = (0.0f32, 1e-9f32);
                         let mut k = 0;
                         while k < hs {
-                            corr += self.mono(tmpl + k as u64) * self.mono(cand + k as u64);
+                            let y = self.mono(cand + k as u64);
+                            corr += self.mono(tmpl + k as u64) * y;
+                            e += y * y;
                             k += 4;
                         }
-                        if corr > best.0 {
-                            best = (corr, cand);
+                        let far = (d - nominal) as f32 / delta as f32;
+                        let score = corr / (same * e).sqrt() - stay * far * far;
+                        if score > best.0 {
+                            best = (score, cand);
                         }
                         d += 2;
                     }
                     best.1
                 }
             };
-            // pencereyi ekle
+            // pencereyi ekle; ilk pencerenin başı kısılmaz ki ham sesten geçiş duyulmasın
             let off = (start - self.base) as usize * ch;
+            let first = self.prev.is_none();
             for i in 0..n {
-                let w = self.win[i];
+                let w = if first && i < hs { 1.0 } else { self.win[i] };
                 for c in 0..ch {
                     self.acc[i * ch + c] += self.input[off + i * ch + c] * w;
                 }
@@ -460,6 +495,128 @@ impl VocalCut {
     }
 }
 
+// ---------------------------------------------------------------- otomatik DJ geçişi
+
+/// Bir parçanın geçişteki payı; zamanlar o parçanın kendi saniyesi
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lane {
+    /// yeni parça mı (sesi açılan), eski mi (kısılan)
+    pub incoming: bool,
+    pub at: f64,
+    pub len: f64,
+    /// basın el değiştirdiği yer ve ne kadar sürdüğü (geçişin oranı); yoksa bas da öbür seslerle birlikte geçer
+    pub swap: Option<(f32, f32)>,
+}
+
+impl Lane {
+    /// Geçişin neresindeyiz, 0..1
+    fn part(&self, t: f64) -> f32 {
+        ((t - self.at) / self.len.max(0.01)).clamp(0.0, 1.0) as f32
+    }
+
+    /// (bas, öbür sesler) kazançları
+    fn gains(&self, x: f32) -> (f32, f32) {
+        // eşit güç: iki parçanın toplam gücü hep aynı
+        let side = |x: f32| {
+            let a = x.clamp(0.0, 1.0) * PI / 2.0;
+            if self.incoming {
+                a.sin()
+            } else {
+                a.cos()
+            }
+        };
+        let hump = (PI * x).sin();
+        let Some((at, width)) = self.swap else {
+            let g = side(x) * (1.0 - 0.1 * hump);
+            return (g, g);
+        };
+        // vuruşlar üst üsteyken iki parça bir süre birlikte duyulur: yenisi erken açılır, eskisi geç kısılır;
+        // o arada toplam şişmesin diye ikisi de bir tık kısık
+        let high = if self.incoming {
+            side(x / 0.7)
+        } else {
+            side((x - 0.3) / 0.7)
+        };
+        let low = side((x - at) / width.max(0.001) + 0.5);
+        let dip = 1.0 - 0.2 * hump;
+        (low * (1.0 - 0.1 * hump), high * dip)
+    }
+}
+
+/// Bası ayrı kısabilen hacim eğrisi. Ayırma Linkwitz-Riley (24 dB/oktav): bas gerçekten gider, ama toplam sesin
+/// fazını biraz çevirir; geçişe girerken ve çıkarken ham sesle 50 ms'de karışır ki ek yeri duyulmasın.
+pub struct Blend {
+    ch: usize,
+    pass: [Biquad; 2],
+    /// kanal başına: alçak geçiren × 2, yüksek geçiren × 2
+    split: Vec<[Biquad; 4]>,
+    on: bool,
+}
+
+/// Bas ile öbür seslerin ayrıldığı yer
+const SPLIT_HZ: f32 = 180.0;
+/// Ham sesten ayrılmış sese geçiş (sn)
+const EASE: f64 = 0.05;
+
+impl Blend {
+    pub fn new(channels: u16, rate: u32) -> Self {
+        let r = rate.max(1) as f32;
+        Self {
+            ch: channels.max(1) as usize,
+            pass: [Biquad::pass(SPLIT_HZ, r, false), Biquad::pass(SPLIT_HZ, r, true)],
+            split: Vec::new(),
+            on: false,
+        }
+    }
+
+    /// `at`: ilk karenin parçadaki saniyesi, `step`: kare başına kaç saniye
+    pub fn process(&mut self, buf: &mut [f32], lane: &Lane, at: f64, step: f64) {
+        const STEP: usize = 32;
+        let frames = buf.len() / self.ch;
+        let (a, b) = (lane.part(at), lane.part(at + step * frames as f64));
+        // geçişten önceki eski parça ve geçişten sonraki yeni parça olduğu gibi kalır
+        if (!lane.incoming && b <= 0.0) || (lane.incoming && a >= 1.0) {
+            self.on = false;
+            return;
+        }
+        if !self.on {
+            self.on = true;
+            let [lo, hi] = self.pass;
+            self.split = vec![[lo, lo, hi, hi]; self.ch];
+        }
+        // ayrılmış sesin payı
+        let wet = |t: f64| match (lane.swap, lane.incoming) {
+            (None, _) => 0.0,
+            (_, false) => ((t - lane.at) / EASE).clamp(0.0, 1.0) as f32,
+            (_, true) => ((lane.at + lane.len - t) / EASE).clamp(0.0, 1.0) as f32,
+        };
+        let mut before = (lane.gains(a), wet(at));
+        for (k, part) in buf.chunks_mut(STEP * self.ch).enumerate() {
+            let n = part.len() / self.ch;
+            let t = at + step * (k * STEP + n) as f64;
+            let after = (lane.gains(lane.part(t)), wet(t));
+            let ((l0, h0), w0) = before;
+            let ((l1, h1), w1) = after;
+            for (i, frame) in part.chunks_exact_mut(self.ch).enumerate() {
+                let f = i as f32 / n as f32;
+                let (gl, gh, w) = (l0 + (l1 - l0) * f, h0 + (h1 - h0) * f, w0 + (w1 - w0) * f);
+                for (x, [lo1, lo2, hi1, hi2]) in frame.iter_mut().zip(&mut self.split) {
+                    let mut y = *x * gh * (1.0 - w);
+                    if lane.swap.is_some() {
+                        let low = lo2.tick(lo1.tick(*x));
+                        let high = hi2.tick(hi1.tick(*x));
+                        // faz dönünce tepeler yükselebilir: parça kendi payını aşmasın ki toplam taşmasın
+                        let top = gl.max(gh).max(1e-6);
+                        y += soft_limit((low * gl + high * gh) / top) * top * w;
+                    }
+                    *x = y;
+                }
+            }
+            before = after;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- sınırlayıcı
 
 /// 0,85'e kadar dokunmaz, üstünü 1'e yaklaşan yumuşak bir eğriyle sıkıştırır
@@ -510,6 +667,112 @@ mod tests {
                 "tempo {tempo}: oran {r}, beklenen {want}"
             );
         }
+    }
+
+    /// Uzatmaya girip çıkmak duyulmaz: ek yerlerinde sıçrama yok, ne örnek kaybolur ne tekrarlanır
+    #[test]
+    fn stretch_starts_and_stops_seamlessly() {
+        let rate = 44_100;
+        let input = sine(rate as usize * 3, 2, 220.0, rate as f32);
+        let step = 2.0 * PI * 220.0 / rate as f32 * 0.5; // sinüsün bir karedeki en büyük değişimi
+        for tempo in [0.95f32, 1.0, 1.06] {
+            let mut st = Stretch::new(2, rate);
+            let mut out = input[..2 * 1000].to_vec();
+            for c in input[2 * 1000..2 * 80_000].chunks(2048) {
+                st.process(c, tempo, &mut out);
+            }
+            let made = out.len() / 2 - 1000;
+            let from = st.finish(&mut out);
+            // verilen kare sayısı tempo ile uyumlu ve kalan girdi eksiksiz
+            assert!(
+                (from as f32 - made as f32 * tempo).abs() < 700.0,
+                "{tempo}: {from} / {made}"
+            );
+            assert_eq!(out.len() / 2 - 1000 - made, 79_000 - from as usize);
+            out.extend_from_slice(&input[2 * 80_000..]);
+            let jump = out
+                .chunks_exact(2)
+                .collect::<Vec<_>>()
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                jump < step * 1.6,
+                "{tempo}: sıçrama {jump}, beklenen en çok {step}"
+            );
+        }
+    }
+
+    fn lanes(swap: Option<(f32, f32)>) -> [Lane; 2] {
+        [false, true].map(|incoming| Lane {
+            incoming,
+            at: 1.0,
+            len: 2.0,
+            swap,
+        })
+    }
+
+    #[test]
+    fn blend_leaves_the_rest_of_the_track_alone() {
+        let orig = sine(44_100, 2, 300.0, 44_100.0);
+        let run = |lane: &Lane, at: f64| {
+            let mut v = orig.clone();
+            let mut b = Blend::new(2, 44_100);
+            for (i, c) in v.chunks_mut(2048).enumerate() {
+                b.process(c, lane, at + i as f64 * 1024.0 / 44_100.0, 1.0 / 44_100.0);
+            }
+            v
+        };
+        for swap in [None, Some((0.5, 0.1))] {
+            let [out, inn] = lanes(swap);
+            assert_eq!(run(&out, 0.0), orig); // geçişten önce
+            assert_eq!(run(&inn, 3.0), orig); // geçişten sonra
+            assert!(run(&out, 3.0).iter().all(|x| x.abs() < 1e-6)); // eski parça sustu
+            assert!(run(&inn, 0.0).iter().all(|x| x.abs() < 1e-6)); // yenisi daha başlamadı
+        }
+    }
+
+    /// Ayırma süzgeci devreye girip çıkarken sıçrama olmaz
+    #[test]
+    fn blend_enters_and_leaves_without_a_click() {
+        for hz in [60.0f32, 180.0, 900.0] {
+            let rate = 44_100;
+            let step = 2.0 * PI * hz / rate as f32 * 0.5;
+            for lane in lanes(Some((0.5, 0.1))) {
+                let mut v = sine(rate as usize * 4, 1, hz, rate as f32);
+                let mut b = Blend::new(1, rate);
+                for (i, c) in v.chunks_mut(1024).enumerate() {
+                    b.process(c, &lane, i as f64 * 1024.0 / rate as f64, 1.0 / rate as f64);
+                }
+                let jump = v.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+                assert!(jump < step * 1.25, "{hz} Hz {}: {jump} / {step}", lane.incoming);
+            }
+        }
+    }
+
+    #[test]
+    fn blend_swaps_the_bass_in_the_middle() {
+        let level = |hz: f32, lane: &Lane, at: f64| {
+            let mut v = sine(4410, 2, hz, 44_100.0);
+            Blend::new(2, 44_100).process(&mut v, lane, at, 0.0);
+            (v[2000..].iter().map(|x| x * x).sum::<f32>() / (v.len() - 2000) as f32).sqrt() / 0.5
+                * 2f32.sqrt()
+        };
+        let [out, inn] = lanes(Some((0.5, 0.1)));
+        // çeyrekte bas hâlâ eskide, dörtte üçte yenide
+        assert!(level(50.0, &out, 1.5) > 0.85 && level(50.0, &inn, 1.5) < 0.05);
+        assert!(level(50.0, &out, 2.5) < 0.05 && level(50.0, &inn, 2.5) > 0.85);
+        // tizler ortada eşit; toplam güç her yerde bire yakın
+        let (a, b) = (level(4000.0, &out, 2.0), level(4000.0, &inn, 2.0));
+        assert!((a - b).abs() < 0.02);
+        for k in 1..10 {
+            let t = 1.0 + k as f64 * 0.2;
+            let p = level(4000.0, &out, t).powi(2) + level(4000.0, &inn, t).powi(2);
+            assert!((0.7..1.35).contains(&p), "{t}: {p}");
+        }
+        // bas değişimi olmadan bas da öbür seslerle gider
+        let [out, _] = lanes(None);
+        assert!((level(50.0, &out, 2.0) - level(4000.0, &out, 2.0)).abs() < 0.06);
     }
 
     #[test]

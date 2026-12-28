@@ -2,6 +2,7 @@
 //! Arayüz parçaları ve kendi durumu olan özellikler alt modüllerde (personal: beğeni/takip/listeler, quickadd: tek
 //! tuşla ekleme, now + lyricsview: şimdi çalan ve sözler, eqpanel, palette, importer, together: birlikte dinleme…).
 
+mod autodj;
 mod backdrop;
 mod card;
 mod eqpanel;
@@ -525,7 +526,7 @@ pub struct App {
 
     /// hazırlanan sıradaki parça geçersiz (sıra/karıştırma değişti ya da elle parça başlatıldı)
     plan_reset: bool,
-    plan_sig: (usize, u8),
+    plan_sig: (usize, u8, bool),
     cache_usage: Option<(usize, u64)>,
 
     // dinleme kaydı (istatistik + Last.fm)
@@ -731,7 +732,7 @@ impl App {
             home_loaded: None,
             home_busy: 0,
             plan_reset: false,
-            plan_sig: (0, 0),
+            plan_sig: (0, 0, false),
             cache_usage: None,
             listen: None,
             listen_tick: Instant::now(),
@@ -2777,6 +2778,7 @@ impl App {
             c.stop_after_track = self.sleep == Sleep::EndOfTrack;
             c.skip_next = false;
             c.fade = Duration::from_secs(self.settings.crossfade as u64);
+            c.auto_dj = self.settings.auto_dj;
             c.cache_keep = self.settings.cache_tracks as usize;
             c.normalize = self.settings.normalize;
             c.notify = self.settings.notify_track;
@@ -2786,7 +2788,11 @@ impl App {
             if self.jam.is_guest() {
                 c.stop_after_track = true;
             }
-            let sig = (Arc::as_ptr(&self.queue) as usize, self.repeat.to_u8());
+            let sig = (
+                Arc::as_ptr(&self.queue) as usize,
+                self.repeat.to_u8(),
+                self.sleep == Sleep::EndOfTrack,
+            );
             let hard = std::mem::take(&mut self.plan_reset);
             if hard || sig != self.plan_sig {
                 self.plan_sig = sig;
@@ -2809,6 +2815,18 @@ impl App {
             }
             if let Some(id) = ended {
                 self.forget_place(id);
+            }
+            if self.sleep == Sleep::EndOfTrack {
+                // boşluksuz hazırlanmış parça geri alınamıyordu: başlar başlamaz durdur
+                self.sleep = Sleep::Off;
+                self.player.pause();
+                self.notify(
+                    t!(
+                        "Uyku zamanlayıcısı: parça bitti, durduruldu",
+                        "Sleep timer: track ended, stopped"
+                    ),
+                    false,
+                );
             }
             self.pstat = self.player.status();
             if self.pos_ms() < 10_000 {

@@ -57,6 +57,7 @@ enum Cmd {
     Karaoke,
     Pill,
     Recap,
+    AutoDj,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -250,6 +251,12 @@ impl App {
                 Cmd::Sleep(0),
             );
         }
+        let dj = if self.settings.auto_dj {
+            t!("Otomatik DJ'yi kapat", "Turn off auto DJ")
+        } else {
+            t!("Otomatik DJ'yi aç", "Turn on auto DJ")
+        };
+        add(Icon::Dj, dj, "gecis crossfade mix bpm vurus beat", Cmd::AutoDj);
         add(
             Icon::Pill,
             t!("Köşe hapı", "Corner pill"),
@@ -628,6 +635,19 @@ impl App {
             Cmd::Karaoke => self.open_karaoke(),
             Cmd::Pill => self.set_pill(true),
             Cmd::Recap => self.open_recap(None),
+            Cmd::AutoDj => {
+                let on = !self.settings.auto_dj;
+                self.set_auto_dj(on);
+                let msg = if on {
+                    t!(
+                        "Otomatik DJ açık: sıradaki parça vuruşundan bağlanacak",
+                        "Auto DJ is on: the next track will be blended on the beat"
+                    )
+                } else {
+                    t!("Otomatik DJ kapalı", "Auto DJ is off")
+                };
+                self.notify(msg, false);
+            }
             Cmd::Flow => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

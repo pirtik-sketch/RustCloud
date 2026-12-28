@@ -64,6 +64,8 @@ pub enum Icon {
     Mic,
     /// köşe hapı
     Pill,
+    /// pikap: otomatik DJ
+    Dj,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -769,6 +771,17 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                 ],
                 c,
             );
+        }
+        Icon::Dj => {
+            // plak, ortasındaki göbek ve iğne kolu
+            let c0 = pos2(r.left() + w * 0.42, r.top() + h * 0.56);
+            p.circle_stroke(c0, w * 0.38, stroke);
+            p.circle_filled(c0, w * 0.1, c);
+            let hub = pos2(r.right() - w * 0.08, r.top() + h * 0.1);
+            let knee = pos2(hub.x, r.top() + h * 0.56);
+            p.circle_filled(hub, w * 0.075, c);
+            p.line_segment([hub, knee], stroke);
+            p.line_segment([knee, c0 + vec2(w * 0.24, h * 0.2)], stroke);
         }
         Icon::Info => {
             let c0 = r.center();

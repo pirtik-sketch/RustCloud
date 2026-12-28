@@ -83,6 +83,8 @@ pub struct Settings {
     pub resume: bool,
     /// parçalar arası geçiş, saniye (0 = boşluksuz)
     pub crossfade: u32,
+    /// otomatik DJ: vuruşları eşleyerek geçiş
+    pub auto_dj: bool,
     /// çalma hızı (0.5–2.0)
     pub speed: f32,
     /// disk önbelleğinde tutulacak son parça sayısı (0 = kapalı)
@@ -187,6 +189,7 @@ impl Default for Settings {
             repeat: 0,
             resume: true,
             crossfade: 0,
+            auto_dj: false,
             speed: 1.0,
             cache_tracks: 20,
             keep_pitch: false,

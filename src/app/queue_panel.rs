@@ -105,6 +105,7 @@ impl App {
             });
         });
         ui.add_space(6.0);
+        self.dj_row(ui);
         let Some(cur) = self.cur else {
             ui.add_space(14.0);
             ui.label(

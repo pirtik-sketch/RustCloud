@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const UI_STALE: Duration = Duration::from_secs(2);
 /// Sıradaki parçayı bitişten bu kadar (+ geçiş süresi) önce hazırlamaya başla
 const PREFETCH_LEAD: Duration = Duration::from_secs(30);
+/// Otomatik DJ geçişi parçanın sonundan ~1 dk önce bile başlayabilir; indirme ve çözümleme de zaman alır
+const DJ_LEAD: Duration = Duration::from_secs(85);
 
 /// Hazırlanan sıradaki parça
 #[derive(Clone, Copy, PartialEq)]
@@ -44,6 +46,8 @@ pub struct Shared {
     pub plan: Option<Plan>,
     /// geçiş süresi (0 = boşluksuz)
     pub fade: Duration,
+    /// geçişleri otomatik DJ planlasın
+    pub auto_dj: bool,
     /// disk önbelleğinde tutulacak parça sayısı (0 = kapalı)
     pub cache_keep: usize,
     /// indirirken ses seviyesi de ölçülsün
@@ -72,6 +76,7 @@ impl Continuer {
             advanced: false,
             plan: None,
             fade: Duration::ZERO,
+            auto_dj: false,
             cache_keep: 0,
             normalize: false,
             notify: false,
@@ -139,11 +144,12 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifi
         // --- 2) bitişe yaklaşıldıysa sıradakini hazırla
         let prep = {
             let mut sh = shared.lock().unwrap();
+            // tek parça tekrarında geçiş yapılmaz: aynı parça boşluksuz döner
+            let auto = sh.auto_dj && !sh.repeat_one;
+            let lead = sh.fade + if auto { DJ_LEAD } else { PREFETCH_LEAD };
             let near_end = match (st.total, sh.queue.get(sh.cur.unwrap_or(usize::MAX))) {
-                (Some(total), _) => total.saturating_sub(st.pos) <= PREFETCH_LEAD + sh.fade,
-                (None, Some(t)) => {
-                    Duration::from_millis(t.duration_ms()).saturating_sub(st.pos) <= PREFETCH_LEAD + sh.fade
-                }
+                (Some(total), _) => total.saturating_sub(st.pos) <= lead,
+                (None, Some(t)) => Duration::from_millis(t.duration_ms()).saturating_sub(st.pos) <= lead,
                 _ => false,
             };
             let ready =
@@ -158,14 +164,20 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifi
                             track_id: sh.queue[idx].id,
                         };
                         sh.plan = Some(plan);
-                        Some((plan, sh.queue[idx].clone(), sh.fade, sh.cache_keep, sh.normalize))
+                        Some((
+                            plan,
+                            sh.queue[idx].clone(),
+                            (sh.fade, auto),
+                            sh.cache_keep,
+                            sh.normalize,
+                        ))
                     }
                     None => None,
                 },
                 _ => None,
             }
         };
-        if let Some((plan, track, fade, keep, normalize)) = prep {
+        if let Some((plan, track, (fade, auto), keep, normalize)) = prep {
             let (shared, sc, player) = (shared.clone(), sc.clone(), player.clone());
             let _ = std::thread::Builder::new()
                 .name("prefetch".into())
@@ -174,7 +186,7 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifi
                     match crate::cache::fetch_clip(&sc, &track, &progress, &cancel, keep, normalize) {
                         Ok(clip) => {
                             if shared.lock().unwrap().plan == Some(plan) {
-                                player.queue_next(plan.base_gen, plan.next_gen, clip, fade);
+                                player.queue_next(plan.base_gen, plan.next_gen, clip, fade, auto);
                             }
                         }
                         Err(_) => {

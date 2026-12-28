@@ -7,11 +7,11 @@
 //! rodio 0.20'nin kendi Decoder'ı fragmented MP4'te init sırasında seek'e çalışıp
 //! `unreachable!` ile panic atıyor (decoder/symphonia.rs:45), o yüzden kullanılmıyor.
 
-use crate::dsp::{soft_limit, Pan8d, Resampler, Reverb, Stretch, VocalCut};
+use crate::dsp::{soft_limit, Blend, Lane, Pan8d, Resampler, Reverb, Stretch, VocalCut};
 use rodio::source::SeekError;
 use rodio::Source;
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -291,6 +291,32 @@ struct Chunk {
 /// Önden çözme tamponu: paket ~23 ms → 64 paket ≈ 1,5 sn
 const AHEAD_CHUNKS: usize = 64;
 
+/// Otomatik DJ: yeni parça önce eskisinin temposunda çalar, sonra kendi temposuna döner (ton hep aynı)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    pub tempo: f64,
+    /// bu saniyeye kadar sabit
+    pub until: f64,
+    /// kendi temposuna dönme süresi
+    pub len: f64,
+}
+
+impl Glide {
+    fn at(&self, t: f64) -> f64 {
+        let x = ((t - self.until) / self.len.max(0.01)).clamp(0.0, 1.0);
+        self.tempo + (1.0 - self.tempo) * x * x * (3.0 - 2.0 * x)
+    }
+}
+
+/// Parçayı ortasından ve otomatik DJ geçişiyle başlatmak için
+#[derive(Clone, Copy, Debug)]
+pub struct Deck {
+    /// başlanacak yer (sn)
+    pub at: f64,
+    pub glide: Glide,
+    pub lane: Lane,
+}
+
 struct Ctl {
     seek: Mutex<Option<(u64, Duration)>>,
     /// her sarmada artar; çıkış bu nesilden eski verileri atar
@@ -299,6 +325,9 @@ struct Ctl {
     gain: AtomicU32,
     /// kaynak bırakıldı
     closed: AtomicBool,
+    /// otomatik DJ geçişindeki pay ve geçici tempo
+    lane: Mutex<Option<Lane>>,
+    glide: Mutex<Option<Glide>>,
 }
 
 impl Ctl {
@@ -343,11 +372,31 @@ impl PosHandle {
     /// Doğrudan çözücüye sar: rodio'nun hız katmanını atlar (hız ≠ 1'de konumun kaymaması için),
     /// ses thread'ini de bekletmez
     pub fn seek(&self, pos: Duration) {
+        // elle sarıldı: bu parçanın açılış geçişi biter (kapanış geçişi yerinde kalır)
+        *self.ctl.glide.lock().unwrap() = None;
+        let lane = *self.ctl.lane.lock().unwrap();
+        if lane.is_some_and(|l| l.incoming) {
+            self.set_lane(None);
+        }
         let ep = self.ctl.epoch.fetch_add(1, Relaxed) + 1;
         *self.ctl.seek.lock().unwrap() = Some((ep, pos));
         let ch = self.channels.max(1) as u64;
         self.counter
             .store((pos.as_secs_f64() * self.rate as f64) as u64 * ch, Relaxed);
+    }
+
+    /// Bu parçanın sonundaki otomatik DJ geçişi (None: vazgeçildi)
+    pub fn set_lane(&self, lane: Option<Lane>) {
+        *self.ctl.lane.lock().unwrap() = lane;
+    }
+
+    /// Bu parça `at`e gelince başlasın diye bekletilecek kaynak için işaret
+    pub fn cue(&self, at: f64) -> Cue {
+        Cue {
+            follow: self.counter.clone(),
+            at: (at.max(0.0) * self.rate as f64) as u64 * self.channels.max(1) as u64,
+            state: Arc::new(AtomicU8::new(CUE_WAITING)),
+        }
     }
 
     pub fn set_gain(&self, g: f32) {
@@ -364,23 +413,37 @@ impl SymSource {
     /// Ses çalmak için: tampon boşalırsa (çok nadir) kısa sessizlik verir, ses kartını bekletmez
     /// `gain`: seviye eşitleme kazancı (1 = dokunma)
     pub fn new(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32) -> Result<Self, String> {
-        Self::build(data, fx, gain, false)
+        Self::build(data, fx, gain, false, None)
+    }
+
+    /// Otomatik DJ: parça `deck.at`ten, geçiş eğrisi ve geçici temposuyla başlar
+    pub fn new_deck(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32, deck: Deck) -> Result<Self, String> {
+        Self::build(data, fx, gain, false, Some(deck))
     }
 
     /// Test/probe için: veri gelene kadar bekler
     pub fn new_blocking(bytes: Vec<u8>, fx: Arc<Fx>) -> Result<Self, String> {
-        Self::build(bytes.into(), fx, 1.0, true)
+        Self::build(bytes.into(), fx, 1.0, true, None)
     }
 
-    fn build(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32, blocking: bool) -> Result<Self, String> {
+    fn build(
+        data: Arc<[u8]>,
+        fx: Arc<Fx>,
+        gain: f32,
+        blocking: bool,
+        deck: Option<Deck>,
+    ) -> Result<Self, String> {
         let dec = Dec::new(data)?;
         let (channels, rate, total) = (dec.channels, dec.rate, dec.total);
+        let start = deck.map_or(0.0, |d| d.at.max(0.0));
         let (tx, rx) = sync_channel::<Chunk>(AHEAD_CHUNKS);
         let ctl = Arc::new(Ctl {
-            seek: Mutex::new(None),
+            seek: Mutex::new((start > 0.0).then(|| (0, Duration::from_secs_f64(start)))),
             epoch: AtomicU64::new(0),
             gain: AtomicU32::new(gain.to_bits()),
             closed: AtomicBool::new(false),
+            lane: Mutex::new(deck.map(|d| d.lane)),
+            glide: Mutex::new(deck.map(|d| d.glide)),
         });
         let c2 = ctl.clone();
         std::thread::Builder::new()
@@ -395,7 +458,9 @@ impl SymSource {
             channels,
             rate,
             total,
-            counter: Arc::new(AtomicU64::new(0)),
+            counter: Arc::new(AtomicU64::new(
+                (start * rate as f64) as u64 * channels.max(1) as u64,
+            )),
             since_store: 0,
             blocking,
             boosted: false,
@@ -466,9 +531,11 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
     let mut level: Option<f32> = None;
     let mut reverb = Reverb::new(dec.channels, dec.rate);
     let mut pan = Pan8d::new(dec.channels, dec.rate);
+    let mut blend = Blend::new(dec.channels, dec.rate);
     let mut epoch = 0u64;
     let mut media = 0u64;
-    let mut stretching = false;
+    // tempo değiştirme sürüyorsa, uzatıcıya verilen ilk karenin parçadaki yeri
+    let mut stretching: Option<u64> = None;
     // Dec::new ilk paketi zaten çözdü; tamponda bekliyor
     let mut have = !dec.buf.is_empty();
     loop {
@@ -478,7 +545,7 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             epoch = ep;
             stretch.reset();
             resample.reset();
-            stretching = false;
+            stretching = None;
             if dec.seek_to(to, || ctl.wants_seek()).is_err() {
                 return;
             }
@@ -512,15 +579,22 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
         have = false;
         let raw = &dec.buf[dec.pos..];
         let in_frames = (raw.len() / ch) as u64;
-        let tempo = Fx::get(&fx.tempo);
+        let mut tempo = Fx::get(&fx.tempo);
+        let glide = *ctl.glide.lock().unwrap();
+        if let Some(g) = glide {
+            tempo *= g.at(media as f64 / dec.rate as f64) as f32;
+        }
         let pitch = Fx::get(&fx.pitch);
         let mut data = Vec::with_capacity(raw.len());
-        let ratio = if (tempo - 1.0).abs() > 0.005 || pitch.abs() > 0.01 {
-            if !stretching {
+        // çıkan ilk karenin parçadaki yeri: uzatıcı biraz geriden gelir
+        let mut first = media;
+        let ratio = if (tempo - 1.0).abs() > 0.0004 || pitch.abs() > 0.01 {
+            let origin = *stretching.get_or_insert_with(|| {
                 stretch.reset();
                 resample.reset();
-                stretching = true;
-            }
+                media
+            });
+            first = origin + stretch.pos();
             if pitch.abs() > 0.01 {
                 // tonu r kat kaydır: önce r kat uzat, sonra r kat hızlı oku → süre aynı kalır
                 let r = 2f64.powf(pitch as f64 / 12.0);
@@ -532,7 +606,9 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             }
             tempo
         } else {
-            stretching = false;
+            if let Some(origin) = stretching.take() {
+                first = origin + stretch.finish(&mut data);
+            }
             data.extend_from_slice(raw);
             1.0
         };
@@ -546,9 +622,14 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
         vocal.process(&mut data, Fx::get(&fx.vocal));
         reverb.process(&mut data, Fx::get(&fx.reverb), Fx::get(&fx.room));
         pan.process(&mut data, Fx::get(&fx.pan8d));
+        let lane = *ctl.lane.lock().unwrap();
+        if let Some(l) = lane {
+            let sec = 1.0 / dec.rate as f64;
+            blend.process(&mut data, &l, first as f64 * sec, ratio as f64 * sec);
+        }
         let chunk = Chunk {
             epoch,
-            media_start: media,
+            media_start: first,
             ratio,
             data,
             end: false,
@@ -616,6 +697,46 @@ pub fn measure(data: &Arc<[u8]>, dur: Duration) -> Option<(f32, f32)> {
     meter?.finish()
 }
 
+/// Parçanın bir bölümünü tek kanala indirip çözer → (örnekler, Hz, ilk örneğin saniyesi)
+pub fn decode_part(data: &Arc<[u8]>, from: f64, secs: f64) -> Option<(Vec<f32>, u32, f64)> {
+    let mut o = open(data).ok()?;
+    let (mut scratch, mut buf) = (None, Vec::new());
+    let mut out: Vec<f32> = Vec::new();
+    let mut start = None;
+    let mut rate = o.rate.unwrap_or(44_100);
+    let mut warm = from <= 0.0;
+    while let Ok(packet) = o.format.next_packet() {
+        if packet.track_id() != o.track_id {
+            continue;
+        }
+        let secs_of = |ts: u64| match o.time_base {
+            Some(tb) => {
+                let t = tb.calc_time(ts);
+                t.seconds as f64 + t.frac
+            }
+            None => ts as f64 / o.rate.unwrap_or(44_100).max(1) as f64,
+        };
+        if secs_of(packet.ts() + packet.dur()) <= from {
+            continue;
+        }
+        let Ok(decoded) = o.decoder.decode(&packet) else {
+            continue;
+        };
+        if !std::mem::replace(&mut warm, true) {
+            continue; // atlamadan sonraki ilk paket önceki paketin kalıntısını taşır
+        }
+        let (ch, r) = copy_out(&mut scratch, &mut buf, decoded);
+        rate = r;
+        start.get_or_insert_with(|| secs_of(packet.ts()));
+        let ch = ch as usize;
+        out.extend(buf.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32));
+        if out.len() as f64 >= secs * rate as f64 {
+            break;
+        }
+    }
+    Some((out, rate, start?))
+}
+
 /// Parçanın eşitleme kazancı: önbellekten ya da ölçerek
 pub fn track_gain(id: u64, data: &Arc<[u8]>, dur: Duration) -> f32 {
     let level = crate::loudness::cached(id).or_else(|| {
@@ -649,7 +770,8 @@ impl Iterator for SymSource {
                     let s = c.data[self.idx];
                     self.idx += 1;
                     self.since_store += 1;
-                    if self.since_store >= 512 {
+                    // sık: otomatik DJ'de yeni parça bu sayaca bakarak başlar (0,7 ms)
+                    if self.since_store >= 64 {
                         self.since_store = 0;
                         self.store_pos();
                     }
@@ -704,5 +826,79 @@ impl Source for SymSource {
         self.chunk = None;
         self.idx = 0;
         Ok(())
+    }
+}
+
+// ---------------------------------------------------------------- otomatik DJ: aynı anda başlama
+
+const CUE_WAITING: u8 = 0;
+const CUE_GO: u8 = 1;
+const CUE_STARTED: u8 = 2;
+
+/// "Eski parça şuraya gelince başla" işareti
+#[derive(Clone)]
+pub struct Cue {
+    follow: Arc<AtomicU64>,
+    at: u64,
+    state: Arc<AtomicU8>,
+}
+
+impl Cue {
+    pub fn started(&self) -> bool {
+        self.state.load(Relaxed) == CUE_STARTED
+    }
+    /// Beklemeyi bırak, hemen başla (eski parça erken bitti)
+    pub fn go(&self) {
+        let _ = self.state.compare_exchange(CUE_WAITING, CUE_GO, Relaxed, Relaxed);
+    }
+}
+
+/// İşaret gelene dek sessizlik verir. İki parçayı da aynı karıştırıcı örnek örnek çektiği için yeni parça,
+/// eskisinin tam istenen yerinde başlar; ses kartının tampon süresi işe karışmaz.
+pub struct CueSource<S> {
+    inner: S,
+    cue: Option<Cue>,
+    idx: u16,
+}
+
+impl<S: Source<Item = f32>> CueSource<S> {
+    pub fn new(inner: S, cue: Option<Cue>) -> Self {
+        Self { inner, cue, idx: 0 }
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for CueSource<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(c) = &self.cue {
+            // kanallar karışmasın diye yalnızca kare başında başlanır
+            let ready = c.follow.load(Relaxed) >= c.at || c.state.load(Relaxed) == CUE_GO;
+            if self.idx != 0 || !ready {
+                self.idx = (self.idx + 1) % self.inner.channels().max(1);
+                return Some(0.0);
+            }
+            c.state.store(CUE_STARTED, Relaxed);
+            self.cue = None;
+        }
+        self.inner.next()
+    }
+}
+
+impl<S: Source<Item = f32>> Source for CueSource<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)
     }
 }

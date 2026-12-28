@@ -595,6 +595,9 @@ impl App {
         job.wrap.max_rows = 3;
         let mut add = |text: &str, font, color| job.append(text, 0.0, egui::TextFormat::simple(font, color));
         add(&fmt_time(ms), theme::bold(11.5), p.text);
+        if let Some(t) = self.dj_tip(ms) {
+            add(&format!("  {t}"), theme::regular(11.5), p.accent);
+        }
         if self.set.id == self.current_id() {
             if let Some(l) = &self.set.list {
                 if let Some(i) = l.at(ms) {

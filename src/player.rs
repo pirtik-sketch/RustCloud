@@ -1,9 +1,12 @@
 //! Rust, player.rs, rodio 0.20 ses thread'i — OutputStream !Send olduğu için kendi thread'inde yaşar.
 //! Sıradaki parça önceden verilebilir (queue_next): geçiş süresi 0 ise aynı sink'e eklenip boşluksuz,
 //! değilse ikinci sink'le eşit güçte geçiş (crossfade) yapılır. Konum, hızdan bağımsız SymSource sayacından okunur.
+//! Otomatik DJ'de geçiş arka planda planlanır (dj.rs); yeni parçanın sink'i önceden kurulur, sessiz bekler ve eski
+//! parça plandaki vuruşa gelince örneği örneğine birlikte başlar (CueSource). Hacim ve bas eğrileri kaynağın içindedir.
 //! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme ve çıkış cihazı değişince kaldığı yerden sürdürme.
 
-use crate::audio::{Fx, PosHandle, SymSource};
+use crate::audio::{Cue, CueSource, Fx, PosHandle, SymSource};
+use crate::dj::{self, Mix};
 use crate::eq::{EqShared, EqSource};
 use crate::viz::{Tap, TapSource};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -24,6 +27,10 @@ const DEVICE_POLL: Duration = Duration::from_secs(3);
 /// Parça sonunda bu kadar aralıksız sessizlik varsa sıradakine geçilir
 const TAIL_SILENCE: Duration = Duration::from_millis(1300);
 const TAIL_ZONE: Duration = Duration::from_secs(40);
+/// Otomatik DJ: yeni parçanın sink'i geçişten bu kadar önce kurulur (sn)
+const ARM: f64 = 2.0;
+/// Otomatik DJ açıkken vuruşu eşlenemeyen parçalarda geçiş, ayarda süre seçilmemişse
+const PLAIN_FADE: Duration = Duration::from_secs(5);
 
 /// Çalınmaya hazır ses. `data` paylaşımlıdır: cihaz değişince aynı parça yeniden açılabilir.
 #[derive(Clone)]
@@ -64,6 +71,8 @@ enum Cmd {
         gen: u64,
         clip: Clip,
         fade: Duration,
+        /// otomatik DJ
+        auto: bool,
     },
     ClearQueued,
     Loop(Loop),
@@ -90,6 +99,10 @@ pub struct Status {
     pub ab: Loop,
     /// sesin gittiği cihazın adı (çıkış henüz açılmadıysa None)
     pub device: Option<Arc<str>>,
+    /// otomatik DJ'nin sıradaki parça için planı
+    pub mix: Option<Mix>,
+    /// otomatik DJ geçişi şu an sürüyor
+    pub mixing: bool,
 }
 
 #[derive(Default)]
@@ -200,12 +213,14 @@ impl Player {
         let _ = self.tx.send(Cmd::Loop(ab));
     }
     /// Sıradaki parça: şu an `after` nesli çalıyorsa sonunda (ya da son `fade` içinde) `gen` olarak başlar
-    pub fn queue_next(&self, after: u64, gen: u64, clip: Clip, fade: Duration) {
+    /// `auto`: geçişi otomatik DJ planlasın
+    pub fn queue_next(&self, after: u64, gen: u64, clip: Clip, fade: Duration, auto: bool) {
         let _ = self.tx.send(Cmd::QueueNext {
             after,
             gen,
             clip,
             fade,
+            auto,
         });
     }
     pub fn clear_queued(&self) {
@@ -281,6 +296,10 @@ struct Queued {
     fade: Duration,
     pos: PosHandle,
     total: Option<Duration>,
+    /// otomatik DJ istendi (plan arka planda hazırlanıyor ya da hazır)
+    auto: bool,
+    plan: Option<Mix>,
+    armed: Option<Armed>,
 }
 
 impl Queued {
@@ -289,12 +308,25 @@ impl Queued {
     }
 }
 
+/// Otomatik DJ: kurulmuş, eski parçanın plandaki yere gelmesini sessizce bekleyen sıradaki parça
+struct Armed {
+    sink: Sink,
+    cue: Cue,
+    pos: PosHandle,
+    mix: Mix,
+}
+
 /// Sesi kısılarak biten eski parça
 struct Fading {
     sink: Sink,
     start: Instant,
     dur: Duration,
+    /// otomatik DJ: hacim eğrisi kaynağın içinde; parça buraya gelince bırakılır
+    until: Option<(PosHandle, f64)>,
 }
+
+/// Arka planda biten plan: (çalan nesil, sıradaki nesil, geçiş)
+type Planned = Arc<Mutex<Vec<(u64, u64, Option<Mix>)>>>;
 
 struct Engine {
     shared: Arc<Mutex<Shared>>,
@@ -320,6 +352,7 @@ struct Engine {
     normalize: bool,
     /// arka planda ölçümü biten parçaların (kimlik, kazanç) sonuçları
     measured: Arc<Mutex<Vec<(u64, f32)>>>,
+    planned: Planned,
 }
 
 impl Engine {
@@ -351,6 +384,7 @@ impl Engine {
             skipped: None,
             normalize: false,
             measured: Arc::new(Mutex::new(Vec::new())),
+            planned: Planned::default(),
         }
     }
 
@@ -362,13 +396,15 @@ impl Engine {
     fn run(mut self, rx: Receiver<Cmd>) {
         crate::audio::boost_thread();
         loop {
-            let busy = self.fading.is_some() || self.ab.is_some();
+            let armed = self.queued.as_ref().is_some_and(|q| q.armed.is_some());
+            let busy = self.fading.is_some() || self.ab.is_some() || armed;
             match rx.recv_timeout(if busy { FAST_TICK } else { TICK }) {
                 Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             self.apply_measured();
+            self.take_plans();
             self.follow_default_device();
             self.wrap_loop();
             let silent = self.tail_is_silent();
@@ -456,7 +492,7 @@ impl Engine {
                     }
                 }
                 if let Some(q) = queued {
-                    self.enqueue(q.gen, q.clip, q.fade);
+                    self.enqueue(q.gen, q.clip, q.fade, q.auto);
                 }
             }
             Err(e) => self.report(e),
@@ -465,11 +501,13 @@ impl Engine {
 
     // ---------- kaynaklar
 
-    fn decode(&self, clip: &Clip) -> Result<SymSource, String> {
+    fn decode(&self, clip: &Clip, mix: Option<&Mix>) -> Result<SymSource, String> {
         let gain = self.gain_of(clip);
+        let (data, fx) = (clip.data.clone(), self.fx.clone());
         // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
-        match panic::catch_unwind(AssertUnwindSafe(|| {
-            SymSource::new(clip.data.clone(), self.fx.clone(), gain)
+        match panic::catch_unwind(AssertUnwindSafe(|| match mix {
+            Some(m) => SymSource::new_deck(data, fx, gain, m.deck()),
+            None => SymSource::new(data, fx, gain),
         })) {
             Ok(r) => r,
             Err(p) => Err(tf!("çözücü çöktü: {}", "decoder crashed: {}", panic_text(&p))),
@@ -503,6 +541,9 @@ impl Engine {
             }
             if let Some(q) = self.queued.as_ref().filter(|q| q.clip.id == id) {
                 q.pos.set_gain(gain);
+                if let Some(a) = &q.armed {
+                    a.pos.set_gain(gain);
+                }
             }
         }
     }
@@ -513,7 +554,7 @@ impl Engine {
 
     fn start(&mut self, clip: Clip, at: Duration) -> Result<(), String> {
         let source = self
-            .decode(&clip)
+            .decode(&clip, None)
             .map_err(|e| tf!("ses çözülemedi: {}", "couldn't decode audio: {}", e))?;
         let sink = self.new_sink()?;
         sink.set_volume(self.volume);
@@ -532,8 +573,8 @@ impl Engine {
         Ok(())
     }
 
-    fn enqueue(&mut self, gen: u64, clip: Clip, fade: Duration) {
-        let source = match self.decode(&clip) {
+    fn enqueue(&mut self, gen: u64, clip: Clip, fade: Duration, auto: bool) {
+        let source = match self.decode(&clip, None) {
             Ok(s) => s,
             Err(e) => {
                 self.report(tf!(
@@ -546,6 +587,16 @@ impl Engine {
         };
         let (pos, total) = (source.pos_handle(), pick_total(clip.dur, source.total()));
         let Some(c) = &self.cur else { return };
+        let auto = auto && c.total.is_some();
+        let fade = if auto && fade.is_zero() { PLAIN_FADE } else { fade };
+        if let (true, Some(total)) = (auto, c.total) {
+            let (out, now, next) = (self.planned.clone(), c.clip.clone(), clip.clone());
+            let (after, total, plain) = (self.gen, total.as_secs_f64(), fade.as_secs_f64());
+            let _ = thread::Builder::new().name("dj".into()).spawn(move || {
+                let mix = panic::catch_unwind(AssertUnwindSafe(|| dj::prepare(&now, total, &next, plain)));
+                out.lock().unwrap().push((after, gen, mix.ok().flatten()));
+            });
+        }
         let source = if fade.is_zero() || c.total.is_none() {
             // boşluksuz: aynı sink'in sırasına ekle, rodio arka arkaya çalar
             c.sink.append(self.chain(source));
@@ -560,14 +611,73 @@ impl Engine {
             fade,
             pos,
             total,
+            auto,
+            plan: None,
+            armed: None,
         });
     }
 
     fn sinks(&self) -> impl Iterator<Item = &Sink> {
+        let armed = self.queued.iter().filter_map(|q| q.armed.as_ref());
         self.cur
             .iter()
             .map(|c| &c.sink)
             .chain(self.fading.iter().map(|f| &f.sink))
+            .chain(armed.map(|a| &a.sink))
+    }
+
+    // ---------- otomatik DJ
+
+    fn take_plans(&mut self) {
+        for (after, gen, mix) in self.planned.lock().unwrap().drain(..) {
+            if let Some(q) = self.queued.as_mut().filter(|q| q.gen == gen) {
+                if after == self.gen {
+                    q.plan = mix;
+                }
+            }
+        }
+    }
+
+    /// Geçiş yaklaştıysa sıradaki parçayı kur: sessizce bekler, eski parça `out_at`e gelince kendiliğinden başlar
+    fn arm(&mut self) {
+        let (Some(c), Some(q)) = (&self.cur, &self.queued) else {
+            return;
+        };
+        let pos = c.pos.get().as_secs_f64();
+        let Some(mix) = q.plan.and_then(|m| m.from_pos(pos)) else {
+            return;
+        };
+        let busy = q.armed.is_some() || self.fading.is_some() || self.ab.is_some();
+        if busy || c.sink.is_paused() || mix.out_at - pos > ARM {
+            return;
+        }
+        let made = self
+            .decode(&q.clip, Some(&mix))
+            .and_then(|s| Ok((s, self.new_sink()?)));
+        let (Some(c), Some(q)) = (&self.cur, &mut self.queued) else {
+            return;
+        };
+        match made {
+            Ok((source, sink)) => {
+                let (cue, pos) = (c.pos.cue(mix.out_at), source.pos_handle());
+                sink.set_volume(self.volume);
+                sink.set_speed(self.speed);
+                let tap = TapSource::new(EqSource::new(source, self.eq.clone()), self.tap.clone());
+                sink.append(CueSource::new(tap, Some(cue.clone())));
+                c.pos.set_lane(Some(mix.out_lane()));
+                q.armed = Some(Armed { sink, cue, pos, mix });
+            }
+            Err(_) => q.plan = None, // sade geçişle sürer
+        }
+    }
+
+    fn disarm(&mut self) {
+        if let Some(a) = self.queued.as_mut().and_then(|q| q.armed.take()) {
+            a.sink.stop();
+            if let Some(c) = &self.cur {
+                c.pos.set_lane(None);
+            }
+        }
     }
 
     fn stop_all(&mut self) {
@@ -599,15 +709,17 @@ impl Engine {
                 gen,
                 clip,
                 fade,
+                auto,
             } => {
                 // bu arada başka parça başladıysa eski hazırlık geçersiz
                 if after == self.gen && self.cur.is_some() && self.queued.is_none() {
-                    self.enqueue(gen, clip, fade);
+                    self.enqueue(gen, clip, fade, auto);
                 }
             }
             Cmd::ClearQueued => {
                 // sink'e eklenmiş olanı geri alamayız; o durumda bırak, parça bitince yine geçilir
                 if self.queued.as_ref().is_some_and(|q| !q.appended()) {
+                    self.disarm();
                     self.queued = None;
                 }
             }
@@ -628,10 +740,9 @@ impl Engine {
             Cmd::Seek(to) => self.seek(to),
             Cmd::Volume(v) => {
                 self.volume = v;
-                if self.fading.is_none() {
-                    if let Some(c) = &self.cur {
-                        c.sink.set_volume(v);
-                    }
+                // elle ayarlanan geçişte (crossfade) sesi fade_step verir
+                if self.fading.as_ref().map_or(true, |f| f.until.is_some()) {
+                    self.sinks().for_each(|s| s.set_volume(v));
                 }
             }
             Cmd::Speed(v) => {
@@ -643,6 +754,9 @@ impl Engine {
             Cmd::Stop => self.stop_all(),
             Cmd::Loop(ab) => {
                 self.ab = ab.filter(|(a, b)| *b > *a + Duration::from_millis(300));
+                if self.ab.is_some() {
+                    self.disarm();
+                }
             }
             Cmd::SkipSilence(on) => self.skip_silence = on,
             Cmd::Normalize(on) => {
@@ -664,6 +778,8 @@ impl Engine {
     }
 
     fn seek(&mut self, to: Duration) {
+        // geçiş planı yeni yere göre baştan kurulur
+        self.disarm();
         if let Some(f) = self.fading.take() {
             f.sink.stop();
         }
@@ -721,7 +837,19 @@ impl Engine {
             Gapless,
             Fade(Duration),
         }
+        self.arm();
         let go = match (&self.cur, &self.queued) {
+            (Some(c), Some(q)) if q.armed.is_some() => {
+                if let Some(a) = &q.armed {
+                    if a.cue.started() {
+                        return self.start_mix();
+                    }
+                    if c.sink.empty() {
+                        a.cue.go(); // eski parça beklenenden erken bitti
+                    }
+                }
+                Go::No
+            }
             (Some(c), Some(q)) if q.appended() => {
                 if tail_silent {
                     c.sink.skip_one();
@@ -795,6 +923,7 @@ impl Engine {
                             sink: old.sink,
                             start: Instant::now(),
                             dur: fade,
+                            until: None,
                         });
                     }
                 }
@@ -813,6 +942,31 @@ impl Engine {
         }
     }
 
+    /// Bekleyen parça başladı: artık çalan o; eskisi kendi eğrisiyle söner
+    fn start_mix(&mut self) -> bool {
+        let (Some(old), Some(mut q)) = (self.cur.take(), self.queued.take()) else {
+            return false;
+        };
+        let Some(a) = q.armed.take() else { return false };
+        if old.sink.is_paused() {
+            a.sink.pause();
+        }
+        self.fading = Some(Fading {
+            sink: old.sink,
+            start: Instant::now(),
+            dur: Duration::from_secs_f64(a.mix.len),
+            until: Some((old.pos, a.mix.out_at + a.mix.len)),
+        });
+        self.cur = Some(Playing {
+            sink: a.sink,
+            pos: a.pos,
+            total: q.total,
+            clip: q.clip,
+        });
+        self.switched_to(q.gen);
+        true
+    }
+
     fn switched_to(&mut self, gen: u64) {
         self.gen = gen;
         self.ab = None;
@@ -823,6 +977,13 @@ impl Engine {
     /// Geçiş sesi: eşit güç eğrisi
     fn fade_step(&mut self) {
         let Some(f) = &self.fading else { return };
+        if let Some((pos, end)) = &f.until {
+            if f.sink.empty() || pos.get().as_secs_f64() >= *end {
+                f.sink.stop();
+                self.fading = None;
+            }
+            return;
+        }
         let t = (f.start.elapsed().as_secs_f32() / f.dur.as_secs_f32().max(0.001)).clamp(0.0, 1.0);
         let a = t * std::f32::consts::FRAC_PI_2;
         f.sink.set_volume(self.volume * a.cos());
@@ -847,6 +1008,12 @@ impl Engine {
             sh.status.device = self.out.as_ref().and_then(|o| o.name.clone());
             sh.status.queued = self.queued.as_ref().map(|q| q.gen);
             sh.status.queued_locked = self.queued.as_ref().is_some_and(Queued::appended);
+            sh.status.mixing = self.fading.as_ref().is_some_and(|f| f.until.is_some());
+            let pos = self.cur.as_ref().map_or(0.0, |c| c.pos.get().as_secs_f64());
+            sh.status.mix = self.queued.as_ref().and_then(|q| {
+                let armed = q.armed.as_ref().map(|a| a.mix);
+                armed.or_else(|| q.plan.and_then(|m| m.from_pos(pos)))
+            });
             match &self.cur {
                 Some(c) => {
                     sh.status.pos = c.pos.get();

@@ -420,6 +420,16 @@ impl App {
                     }
                 },
             ),
+            row(
+                t!("Otomatik DJ", "Auto DJ"),
+                t!("Sıradaki parçayı vuruşu vuruşuna bindirir: tempoları yakınsa eşitler, bası ortada değiştirir. Ritmi belirsiz parçalarda yukarıdaki sürede yumuşak geçiş yapar (0 ise 5 sn).", "Lines the next track up beat for beat: matches close tempos and swaps the bass halfway. Tracks without a clear beat get a soft fade of the length above (5 s if it is 0)."),
+                |a, ui| {
+                    let mut on = a.settings.auto_dj;
+                    if toggle(ui, &mut on).changed() {
+                        a.set_auto_dj(on);
+                    }
+                },
+            ),
             switch(
                 t!("Sondaki sessizliği atla", "Skip silent endings"),
                 t!("Müzik bitip parça sürüyorsa beklemeden sıradakine geç.", "Move on when the music is over but the track isn't."),
