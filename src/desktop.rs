@@ -180,7 +180,7 @@ impl Desktop {
                     // yanıt yazılsın, pencere açıksa arayüz kaydetsin
                     std::thread::spawn(|| {
                         std::thread::sleep(Duration::from_millis(400));
-                        quit();
+                        exit_now();
                     });
                 }
             }
@@ -391,7 +391,7 @@ impl Desktop {
 }
 
 /// Süreci kapat
-fn quit() -> ! {
+fn exit_now() -> ! {
     crate::remote::close();
     std::process::exit(0)
 }
@@ -536,7 +536,7 @@ fn tray(
             } else if e.id == prev_id {
                 key(HotKey::Prev);
             } else if e.id == quit_id {
-                quit();
+                exit_now();
             }
         }));
     }
