@@ -13,17 +13,25 @@ pub enum HotKey {
     Like,
 }
 
-/// (kısayol, işlev) — hepsi Ctrl+Alt ile
+/// (tuş, işlev); başına seçilen tuş takımı gelir
 #[cfg_attr(not(windows), allow(dead_code))]
 const HOTKEYS: [(&str, HotKey); 7] = [
-    ("Ctrl + Alt + Space", HotKey::Toggle),
-    ("Ctrl + Alt + →", HotKey::Next),
-    ("Ctrl + Alt + ←", HotKey::Prev),
-    ("Ctrl + Alt + ↑", HotKey::VolumeUp),
-    ("Ctrl + Alt + ↓", HotKey::VolumeDown),
-    ("Ctrl + Alt + D", HotKey::AddToList),
-    ("Ctrl + Alt + B", HotKey::Like),
+    ("Space", HotKey::Toggle),
+    ("→", HotKey::Next),
+    ("←", HotKey::Prev),
+    ("↑", HotKey::VolumeUp),
+    ("↓", HotKey::VolumeDown),
+    ("D", HotKey::AddToList),
+    ("B", HotKey::Like),
 ];
+
+/// Seçilebilen tuş takımları; Ctrl+Alt+ok bazı eski ekran kartlarında görüntüyü döndürür
+pub const HOTKEY_BASES: [&str; 3] = ["Ctrl + Alt", "Alt + Shift", "Ctrl + Alt + Shift"];
+
+/// "Ctrl + Alt + Space" gibi tam ad
+pub fn hotkey_name(base: usize, key: &str) -> String {
+    format!("{} + {key}", HOTKEY_BASES[base.min(HOTKEY_BASES.len() - 1)])
+}
 
 pub const SUPPORTED: bool = cfg!(windows);
 
@@ -46,8 +54,8 @@ mod imp {
         CancelWaitableTimer, CreateWaitableTimerW, GetCurrentThreadId, SetWaitableTimer,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_DOWN, VK_LEFT, VK_RIGHT,
-        VK_SPACE, VK_UP,
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_DOWN, VK_LEFT,
+        VK_RIGHT, VK_SPACE, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetMessageW, PostThreadMessageW, MSG, WM_HOTKEY, WM_QUIT,
@@ -72,7 +80,13 @@ mod imp {
 
     impl HotKeys {
         /// `on` kendi thread'inden çağrılır (pencere gizliyken de)
-        pub fn start(on: impl Fn(HotKey) + Send + 'static) -> Option<Self> {
+        /// `base`: HOTKEY_BASES'teki sıra
+        pub fn start(base: usize, on: impl Fn(HotKey) + Send + 'static) -> Option<Self> {
+            let base = match base {
+                1 => MOD_ALT | MOD_SHIFT,
+                2 => MOD_CONTROL | MOD_ALT | MOD_SHIFT,
+                _ => MOD_CONTROL | MOD_ALT,
+            };
             let thread = Arc::new(AtomicU32::new(0));
             let t2 = thread.clone();
             std::thread::Builder::new()
@@ -83,7 +97,7 @@ mod imp {
                     for (i, (_, k)) in HOTKEYS.iter().enumerate() {
                         // ses tuşları basılı tutulunca yinelensin
                         let repeat = matches!(k, HotKey::VolumeUp | HotKey::VolumeDown);
-                        let mods = MOD_CONTROL | MOD_ALT | if repeat { 0 } else { MOD_NOREPEAT };
+                        let mods = base | if repeat { 0 } else { MOD_NOREPEAT };
                         // başka bir uygulama almışsa o kısayol sessizce atlanır
                         RegisterHotKey(none, i as i32 + 1, mods, vk(*k));
                     }
@@ -158,6 +172,27 @@ mod imp {
     }
 
     /// Ekran kapanmasını ve uykuyu engelle/serbest bırak (hep aynı thread'den çağrılmalı)
+    /// Windows'un vurgu rengi (0xRRGGBB)
+    pub fn system_accent() -> Option<u32> {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let (mut v, mut n) = (0u32, 4u32);
+        let r = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\DWM"),
+                w!("AccentColor"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut v as *mut u32).cast()),
+                Some(&mut n),
+            )
+        };
+        // 0xAABBGGRR
+        r.is_ok()
+            .then(|| (v & 0xff) << 16 | (v & 0xff00) | (v >> 16 & 0xff))
+    }
+
     /// Bilgisayarı uykudan uyandıracak zamanlayıcı; bırakılınca iptal olur. Windows'ta "uyandırma
     /// zamanlayıcılarına izin ver" kapalıysa işe yaramaz.
     pub struct WakeTimer(HANDLE);
@@ -205,7 +240,7 @@ mod imp {
     pub struct HotKeys;
 
     impl HotKeys {
-        pub fn start(_on: impl Fn(HotKey) + Send + 'static) -> Option<Self> {
+        pub fn start(_base: usize, _on: impl Fn(HotKey) + Send + 'static) -> Option<Self> {
             None
         }
     }
@@ -213,6 +248,10 @@ mod imp {
     pub fn paint_title_bar(_hwnd: isize, _dark: bool, _bg: [u8; 3], _text: [u8; 3]) {}
 
     pub fn work_area(_hwnd: isize) -> Option<[i32; 4]> {
+        None
+    }
+
+    pub fn system_accent() -> Option<u32> {
         None
     }
 

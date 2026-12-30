@@ -4,9 +4,11 @@
 use crate::continuer::Shared as ContShared;
 use crate::notify::Click;
 use crate::player::Player;
+use crate::remote::Cmd;
 use crate::sc::Track;
 use crate::settings::Autostart;
 use crate::taskbar::{self, Button, Taskbar};
+use crate::util::fmt_time;
 use crate::winext::HotKey;
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -31,6 +33,12 @@ pub enum Remote {
     Feed,
     /// ses düzeyi kısayolla değişti (yeni değer `shared_volume`da)
     Volume,
+    /// komut satırından ya da "birlikte aç"la gelen dosyalar, klasörler ya da bağlantı
+    Open(Vec<String>),
+    /// açılışta çalmaya başla
+    Play,
+    /// süreç birazdan kapanıyor: kalınan yeri kaydet
+    Quit,
 }
 
 pub struct Desktop {
@@ -118,6 +126,71 @@ impl Desktop {
             }
             ctx.request_repaint();
         }
+    }
+
+    /// Komut satırından gelenleri yapan işlev; yazılacak yanıtı döndürür
+    pub fn remote_handler(
+        &self,
+        ctx: eframe::egui::Context,
+        player: Player,
+        cont: Arc<Mutex<ContShared>>,
+    ) -> impl Fn(Cmd) -> String + Send + 'static {
+        let key = self.hotkey_handler(ctx.clone(), player.clone(), cont.clone());
+        let show = self.waker(ctx.clone());
+        let (tx, volume) = (self.tx.clone(), self.volume.clone());
+        move |c| {
+            let ask = |r: Remote| {
+                let _ = tx.send(r);
+                ctx.request_repaint();
+            };
+            let loud = |v: f32| {
+                let v = v.clamp(0.0, 1.0);
+                volume.store(v.to_bits(), Ordering::Relaxed);
+                player.set_volume(v * v);
+                ask(Remote::Volume);
+                tf!("%{:.0}", "{:.0}%", v * 100.0)
+            };
+            let active = player.status().active;
+            match c {
+                Cmd::Toggle if active => key(HotKey::Toggle),
+                Cmd::Play if active => player.play(),
+                // açılışta geri gelen sıra henüz yüklenmedi: arayüz başlatır
+                Cmd::Toggle | Cmd::Play => ask(Remote::Play),
+                Cmd::Pause => player.pause(),
+                Cmd::Next => key(HotKey::Next),
+                Cmd::Prev => key(HotKey::Prev),
+                Cmd::Like => key(HotKey::Like),
+                Cmd::Add => key(HotKey::AddToList),
+                Cmd::Volume(v) => return loud(v),
+                Cmd::VolumeStep(d) => {
+                    return loud(f32::from_bits(volume.load(Ordering::Relaxed)) + d);
+                }
+                Cmd::Show => {
+                    show();
+                    ask(Remote::Show);
+                }
+                Cmd::Open(what) => {
+                    show();
+                    ask(Remote::Show);
+                    ask(Remote::Open(what));
+                }
+                Cmd::Status => return status_text(&player, &cont),
+                Cmd::Quit => {
+                    ask(Remote::Quit);
+                    // yanıt yazılsın, pencere açıksa arayüz kaydetsin
+                    std::thread::spawn(|| {
+                        std::thread::sleep(Duration::from_millis(400));
+                        quit();
+                    });
+                }
+            }
+            String::new()
+        }
+    }
+
+    /// Kendi komut satırımızdan gelenler, açılınca yapılmak üzere
+    pub fn later(&self, r: Remote) {
+        let _ = self.tx.send(r);
     }
 
     /// Başka iş parçacığından pencereyi getir (çalar saat)
@@ -237,7 +310,8 @@ impl Desktop {
         }
         #[cfg(windows)]
         {
-            self._tray = tray(ctx, player, self.hwnd.clone(), self.tx.clone());
+            let key = self.hotkey_handler(ctx.clone(), player.clone(), cont.clone());
+            self._tray = tray(ctx, player, self.hwnd.clone(), self.tx.clone(), key);
         }
         #[cfg(not(windows))]
         let _ = (player, cont);
@@ -314,6 +388,32 @@ impl Desktop {
         #[cfg(windows)]
         win::show(self.hwnd.load(Ordering::Relaxed), false);
     }
+}
+
+/// Süreci kapat
+fn quit() -> ! {
+    crate::remote::close();
+    std::process::exit(0)
+}
+
+fn status_text(player: &Player, cont: &Mutex<ContShared>) -> String {
+    let st = player.status();
+    let track = cont.lock().ok().and_then(|c| c.queue.get(c.cur?).cloned());
+    let Some(t) = track else {
+        return t!("Çalan bir şey yok", "Nothing is playing").to_owned();
+    };
+    let state = if st.active && !st.paused {
+        t!("çalıyor", "playing")
+    } else {
+        t!("duraklatıldı", "paused")
+    };
+    format!(
+        "{} — {} [{} / {}] {state}",
+        t.artist(),
+        t.title(),
+        fmt_time(st.pos.as_millis() as u64),
+        fmt_time(t.duration_ms())
+    )
 }
 
 fn window_handle(frame: &eframe::Frame) -> isize {
@@ -393,6 +493,7 @@ fn tray(
     player: Player,
     hwnd: Arc<AtomicIsize>,
     tx: Sender<Remote>,
+    key: impl Fn(HotKey) + Send + Sync + 'static,
 ) -> Option<tray_icon::TrayIcon> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -404,13 +505,19 @@ fn tray(
 
     let show = MenuItem::new(t!("RustCloud'u göster", "Show RustCloud"), true, None);
     let toggle = MenuItem::new(t!("Oynat / Duraklat", "Play / Pause"), true, None);
+    let next = MenuItem::new(t!("Sonraki parça", "Next track"), true, None);
+    let prev = MenuItem::new(t!("Önceki parça", "Previous track"), true, None);
     let quit = MenuItem::new(t!("Çık", "Quit"), true, None);
     let menu = Menu::new();
     menu.append(&show).ok()?;
     menu.append(&toggle).ok()?;
+    menu.append(&next).ok()?;
+    menu.append(&prev).ok()?;
     menu.append(&PredefinedMenuItem::separator()).ok()?;
     menu.append(&quit).ok()?;
     let (show_id, toggle_id, quit_id) = (show.id().clone(), toggle.id().clone(), quit.id().clone());
+    let (next_id, prev_id) = (next.id().clone(), prev.id().clone());
+    let player2 = player.clone();
 
     // olaylar pencere gizliyken de gelsin diye doğrudan işleyici (arayüz döngüsüne bağlı değil)
     {
@@ -424,23 +531,35 @@ fn tray(
                 ctx.request_repaint();
             } else if e.id == toggle_id {
                 player.toggle();
+            } else if e.id == next_id {
+                key(HotKey::Next);
+            } else if e.id == prev_id {
+                key(HotKey::Prev);
             } else if e.id == quit_id {
-                std::process::exit(0);
+                quit();
             }
         }));
     }
     {
         let ctx = ctx.clone();
+        // sol tık pencereyi getirir, orta tık (teker) çalar/duraklatır
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
+            let TrayIconEvent::Click {
+                button,
                 button_state: MouseButtonState::Up,
                 ..
             } = e
-            {
-                win::show(hwnd.load(Ordering::Relaxed), true);
-                let _ = tx.send(Remote::Show);
-                ctx.request_repaint();
+            else {
+                return;
+            };
+            match button {
+                MouseButton::Left => {
+                    win::show(hwnd.load(Ordering::Relaxed), true);
+                    let _ = tx.send(Remote::Show);
+                    ctx.request_repaint();
+                }
+                MouseButton::Middle => player2.toggle(),
+                MouseButton::Right => {}
             }
         }));
     }

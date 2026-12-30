@@ -39,6 +39,7 @@ mod themes_ui;
 mod together;
 mod trackpage;
 mod wakeup;
+mod whatsnew;
 mod widgets;
 
 use crate::continuer::Continuer;
@@ -190,7 +191,10 @@ enum Msg {
     ListenBrainzUser(Res<String>),
     /// bilgisayardaki dosyaların taraması bitti (None: iptal)
     Files(Option<Box<Vec<crate::files::Item>>>),
-    FilesPicked(Result<Vec<std::path::PathBuf>, String>),
+    /// dışarıdan açılan dosya ya da klasördeki parçalar
+    Opened(Vec<String>, Vec<Track>),
+    /// seçme penceresinden
+    Picked(crate::files::Pick, Result<Vec<std::path::PathBuf>, String>),
     /// çalınamayan parçanın başka yüklemeleri
     Other {
         seq: u64,
@@ -495,6 +499,10 @@ pub struct App {
     query: String,
     focus_search: bool,
     search_seq: u64,
+    /// bu yükleme bitince çalmaya başla (dışarıdan açılan bağlantı)
+    play_loaded: Option<u64>,
+    /// dışarıdan en son dosya açılışı
+    opened_at: Option<Instant>,
     searching: bool,
 
     // hesap ve kitaplık
@@ -642,6 +650,7 @@ pub struct App {
     files: shelf::ShelfView,
     others: otherview::Others,
     waker: wakeup::Waker,
+    whats_new: whatsnew::WhatsNew,
     /// uyku zamanlayıcısı ortam seslerini de susturdu; çalmaya başlayınca kalkar
     air_hush: Option<Instant>,
     /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
@@ -665,8 +674,9 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
-        let fonts = Fonts::install(&ctx);
+        let first_run = !settings::exists();
         let settings = settings::load();
+        let fonts = Fonts::install(&ctx, &settings.font);
         i18n::apply(settings.lang);
         let proxy_err = crate::net::init(&settings.proxy).err();
         ctx.set_zoom_factor(settings.zoom);
@@ -722,6 +732,8 @@ impl App {
             query: String::new(),
             focus_search: false,
             search_seq: 0,
+            play_loaded: None,
+            opened_at: None,
             searching: false,
             me: None,
             login_open: false,
@@ -836,6 +848,7 @@ impl App {
             files: shelf::ShelfView::load(),
             others: otherview::Others::load(),
             waker: wakeup::Waker::default(),
+            whats_new: whatsnew::WhatsNew::default(),
             out_device: None,
             eq_touched: false,
             set: setmode::SetInfo::default(),
@@ -859,9 +872,11 @@ impl App {
         }
         app.sync_news();
         app.check_recap();
+        app.check_whats_new(first_run);
         if !app.files.shelf.is_empty() {
             app.rescan_files(); // kapalıyken eklenen dosyalar
         }
+        app.listen_outside();
         app.refresh_home();
         match app.settings.start_page {
             StartPage::Home => {}
@@ -882,6 +897,27 @@ impl App {
             );
         }
         app
+    }
+
+    /// Komut satırı kapısını aç; bizi başlatan komutlar pencere gelince yapılır
+    fn listen_outside(&self) {
+        let (ctx, player, cont) = (self.ctx.clone(), self.player.clone(), self.cont.shared.clone());
+        crate::remote::listen(self.desktop.remote_handler(ctx, player, cont));
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        for c in crate::remote::parse(&args).unwrap_or_default() {
+            match c {
+                crate::remote::Cmd::Open(what) => self.desktop.later(Remote::Open(what)),
+                crate::remote::Cmd::Play => self.desktop.later(Remote::Play),
+                _ => {}
+            }
+        }
+    }
+
+    /// Kapanırken: kalınan yer ve yarım kalan dinleme kaydedilir
+    fn farewell(&mut self) {
+        self.save_resume_now();
+        self.remember_place();
+        self.commit_listen();
     }
 
     // ---------- durum ----------
@@ -953,6 +989,7 @@ impl App {
         let chosen = themes::choose(&self.settings.look, &self.settings.my_themes, self.wants_dark());
         let accent = match self.backdrop.accent() {
             Some(c) if self.settings.accent_art => Some(c),
+            _ if self.settings.accent_system => crate::winext::system_accent().map(theme::from_u32),
             _ => Some(self.settings.accent)
                 .filter(|a| *a != 0)
                 .map(theme::from_u32),
@@ -2330,6 +2367,9 @@ impl App {
                             if let Some(t) = title {
                                 self.page.title = t;
                             }
+                            if self.play_loaded.take() == Some(seq) {
+                                self.play_page_all();
+                            }
                         }
                         Err(e) => self.list_error(e),
                     }
@@ -2640,7 +2680,8 @@ impl App {
                 Msg::ImportDone { seq, found } => self.import_found(seq, found),
                 Msg::JamTrack { seq, by, res } => self.jam_track(seq, by, res),
                 Msg::Files(items) => self.files_ready(items),
-                Msg::FilesPicked(res) => self.files_picked(res),
+                Msg::Picked(what, res) => self.picked(what, res),
+                Msg::Opened(what, list) => self.opened(&what, list),
                 Msg::Other { seq, track, why, res } => self.other_found(seq, *track, why, res),
                 Msg::ListenBrainzUser(res) => {
                     self.lastfm_busy = false;
@@ -3287,7 +3328,21 @@ impl App {
             match r {
                 Remote::Next => self.next(false),
                 Remote::Prev => self.prev(),
-                Remote::Show => {}
+                // Windows'ta pencereyi istek geldiği anda Win32 getirir (gizliyken buraya gelinmez)
+                Remote::Show => {
+                    if !cfg!(windows) {
+                        self.ctx
+                            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+                Remote::Open(what) => self.open_from_outside(what),
+                Remote::Quit => self.farewell(),
+                Remote::Play => {
+                    if !self.is_playing() {
+                        self.toggle();
+                    }
+                }
                 Remote::Feed => {
                     self.close_now();
                     self.open_feed();
@@ -3309,6 +3364,44 @@ impl App {
         }
     }
 
+    /// Komut satırından ya da "birlikte aç"la gelen bağlantı, dosya ve klasörler hemen çalar
+    fn open_from_outside(&mut self, what: Vec<String>) {
+        if let Some(link) = what.first().filter(|w| w.starts_with("http")) {
+            self.query = link.clone();
+            let seq = self.search_seq;
+            self.submit_search();
+            // bağlantı listesi yüklenince
+            self.play_loaded = (self.search_seq != seq).then_some(self.search_seq);
+            return;
+        }
+        self.spawn(move || {
+            let paths: Vec<_> = what.iter().map(std::path::PathBuf::from).collect();
+            Msg::Opened(what, crate::files::open(&paths))
+        });
+    }
+
+    fn opened(&mut self, what: &[String], mut list: Vec<Track>) {
+        let Some(first) = list.first().map(|t| t.id) else {
+            let names = what.join(", ");
+            self.notify(tf!("Açılamadı: {}", "Couldn't open: {}", names), true);
+            return;
+        };
+        // birden çok dosya seçilip açılınca her biri ayrı ayrı gelir: ilki çalar, gerisi sıraya
+        let together = self.opened_at.replace(Instant::now());
+        if together.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+            list.retain(|t| !self.queue.iter().any(|q| q.id == t.id));
+            self.add_many_to_queue(list);
+        } else if self.current_id() != Some(first) || self.pstat.gen != self.gen || self.jam.is_guest() {
+            self.play_list(list, 0);
+        } else if list.len() > 1 {
+            // ilk parçası zaten açık olan klasör
+            let i = self.set_queue(list, 0);
+            self.start(i);
+        } else if !self.is_playing() {
+            self.toggle();
+        }
+    }
+
     /// Her yerden çalışan kısayolları ayara göre aç/kapat
     fn sync_hotkeys(&mut self) {
         if self.settings.hotkeys == self.hotkeys.is_some() {
@@ -3318,7 +3411,7 @@ impl App {
             let f =
                 self.desktop
                     .hotkey_handler(self.ctx.clone(), self.player.clone(), self.cont.shared.clone());
-            let h = crate::winext::HotKeys::start(f);
+            let h = crate::winext::HotKeys::start(self.settings.hotkey_base, f);
             if h.is_none() {
                 self.settings.hotkeys = false; // bu sistemde yok
             }
@@ -3366,9 +3459,8 @@ impl App {
 
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.save_resume_now();
-        self.remember_place();
-        self.commit_listen();
+        self.farewell();
+        crate::remote::close();
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -3474,6 +3566,7 @@ impl eframe::App for App {
             self.importer_window(ctx);
             self.other_window(ctx);
             self.alarm_window(ctx);
+            self.whats_new_window(ctx);
             self.jam_window(ctx);
             self.palette_window(ctx);
             self.drop_hint(ctx);
@@ -3502,6 +3595,9 @@ impl eframe::App for App {
         if focused && !self.was_focused && self.refresh_on_focus {
             self.refresh_on_focus = false;
             self.load_account_data();
+        }
+        if focused && !self.was_focused && self.settings.accent_system {
+            self.apply_theme(); // Windows'un rengi bu arada değişmiş olabilir
         }
         self.was_focused = focused;
 

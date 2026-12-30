@@ -155,6 +155,33 @@ impl App {
                 widgets::art(ui, art, tex, seed, 0.0, round);
             }
         }
+        // kendi listenin kapağı değiştirilebilir
+        if let Some(id) = self.page.local {
+            let resp = ui
+                .interact(art, ui.id().with("banner_cover"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter()
+                    .rect_filled(art, widgets::art_radius(art, 0.0), Color32::from_black_alpha(120));
+                let c = art.center();
+                icons::paint(
+                    ui.painter(),
+                    Icon::Pencil,
+                    Rect::from_center_size(c - vec2(0.0, 14.0), vec2(26.0, 26.0)),
+                    Color32::WHITE,
+                );
+                ui.painter().text(
+                    c + vec2(0.0, 18.0),
+                    Align2::CENTER_CENTER,
+                    t!("Kapağı değiştir", "Change cover"),
+                    theme::bold(13.5),
+                    Color32::WHITE,
+                );
+            }
+            if resp.clicked() {
+                self.pick(crate::files::Pick::Cover(id));
+            }
+        }
 
         // oynat
         let pc = pos2(r.left() + 50.0, r.top() + 50.0);

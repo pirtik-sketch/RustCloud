@@ -335,6 +335,14 @@ impl App {
                 },
             ),
             row(
+                t!("Yazı tipi", "Font"),
+                t!(
+                    "Bilgisayarındaki bir yazı tipiyle değiştir.",
+                    "Use another font from your computer."
+                ),
+                |a, ui| a.font_row(ui),
+            ),
+            row(
                 t!("Oynatıcı çubuğu görselleştiricisi", "Player bar visualizer"),
                 t!(
                     "Alt çubukta küçük spektrum ya da dalga.",
@@ -391,6 +399,44 @@ impl App {
         v
     }
 
+    fn font_row(&mut self, ui: &mut egui::Ui) {
+        let all = crate::fonts::offered();
+        let now = self.settings.font.clone();
+        let own = t!("Sistemin", "System").to_owned();
+        let stem = |p: &str| {
+            std::path::Path::new(p)
+                .file_stem()
+                .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+        };
+        let shown = match all.iter().find(|(_, p)| *p == now) {
+            Some((n, _)) => (*n).to_owned(),
+            None if now.is_empty() => own.clone(),
+            None => stem(&now),
+        };
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("font")
+            .selected_text(shown)
+            .width(160.0)
+            .show_ui(ui, |ui| {
+                let list = all.iter().map(|(n, p)| (*n, p.as_str()));
+                for (name, path) in std::iter::once((own.as_str(), "")).chain(list) {
+                    if ui.selectable_label(now == path, name).clicked() {
+                        pick = Some(path.to_owned());
+                    }
+                }
+                ui.separator();
+                if ui
+                    .selectable_label(false, t!("Dosyadan seç…", "Choose a file…"))
+                    .clicked()
+                {
+                    self.pick(crate::files::Pick::Font);
+                }
+            });
+        if let Some(p) = pick {
+            self.use_font(&p);
+        }
+    }
+
     fn accent_row(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -401,12 +447,13 @@ impl App {
             .on_hover_text(t!("Başka renk seç", "Pick any colour"))
             .changed()
         {
+            self.settings.accent_system = false;
             self.settings.accent = theme::rgb_u32(c);
             self.apply_theme();
             self.save_settings();
         }
         for (tr, en, c) in ACCENTS.iter().rev() {
-            let sel = self.settings.accent == theme::rgb_u32(*c);
+            let sel = !self.settings.accent_system && self.settings.accent == theme::rgb_u32(*c);
             let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
             ui.painter().circle_filled(r.center(), 10.0, *c);
             if sel {
@@ -418,13 +465,21 @@ impl App {
                 .on_hover_text(if i18n::en() { *en } else { *tr })
                 .clicked()
             {
+                self.settings.accent_system = false;
                 self.settings.accent = theme::rgb_u32(*c);
                 self.apply_theme();
                 self.save_settings();
             }
         }
-        let own = self.settings.accent == 0;
+        let sys = self.settings.accent_system;
+        if winext::SUPPORTED && widgets::chip(ui, t!("Windows'unki", "Windows' own"), sys).clicked() {
+            self.settings.accent_system = true;
+            self.apply_theme();
+            self.save_settings();
+        }
+        let own = self.settings.accent == 0 && !sys;
         if widgets::chip(ui, t!("Temanınki", "Theme's own"), own).clicked() && !own {
+            self.settings.accent_system = false;
             self.settings.accent = 0;
             self.apply_theme();
             self.save_settings();
@@ -780,13 +835,26 @@ impl App {
             },
         ));
         if winext::SUPPORTED {
-            v.push(switch(
+            v.push(row(
                 t!("Her yerden kısayollar", "Shortcuts everywhere"),
-                t!(
-                    "Oyundayken de çalışır: Ctrl+Alt+Boşluk, ←/→ parça, ↑/↓ ses, D listeye ekle, B beğen.",
-                    "Works in games too: Ctrl+Alt+Space, ←/→ track, ↑/↓ volume, D add to list, B like."
+                &tf!(
+                    "Oyundayken de çalışır: {} çalar, ←/→ parça, ↑/↓ ses, D listeye ekler, B beğenir.",
+                    "Works in games too: {} plays, ←/→ track, ↑/↓ volume, D adds to a list, B likes.",
+                    winext::hotkey_name(self.settings.hotkey_base, t!("Boşluk", "Space"))
                 ),
-                |s| &mut s.hotkeys,
+                |a, ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if toggle(ui, &mut a.settings.hotkeys).changed() {
+                        a.save_settings();
+                    }
+                    for (i, name) in winext::HOTKEY_BASES.iter().enumerate().rev() {
+                        if widgets::chip(ui, name, a.settings.hotkey_base == i).clicked() {
+                            a.settings.hotkey_base = i;
+                            a.hotkeys = None; // yeni takımla yeniden kurulur
+                            a.save_settings();
+                        }
+                    }
+                },
             ));
             v.push(switch(
                 t!("Çalarken ekran kapanmasın", "Keep the screen on while playing"),
@@ -1059,6 +1127,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if widgets::pill(ui, t!("Kaynak kodu", "Source"), false).clicked() {
                         link(ui, "https://github.com/pirtik-sketch/RustCloud");
+                    }
+                    if widgets::pill(ui, t!("Neler yeni", "What's new"), false).clicked() {
+                        a.open_whats_new();
                     }
                     if widgets::pill(ui, t!("Sürüm notları", "Release notes"), false).clicked() {
                         link(ui, "https://github.com/pirtik-sketch/RustCloud/releases");

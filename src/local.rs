@@ -20,6 +20,9 @@ pub struct LocalList {
     /// listeye eklenen parçalar kendiliğinden çevrimdışı saklansın
     #[serde(default)]
     pub offline: bool,
+    /// kullanıcının seçtiği kapak (files::ART ile başlayan adres)
+    #[serde(default)]
+    pub cover: Option<String>,
 }
 
 /// Uygulama içinde takip edilen sanatçı
@@ -47,11 +50,16 @@ impl Artist {
 
 impl LocalList {
     pub fn art_url(&self) -> Option<String> {
-        self.tracks.iter().find_map(|t| t.art_url("t300x300"))
+        self.cover
+            .clone()
+            .or_else(|| self.tracks.iter().find_map(|t| t.art_url("t300x300")))
     }
 
     /// Mozaik kapak için dört farklı küçük kapak; o kadar yoksa tek büyük kapak
     pub fn covers(&self) -> Vec<String> {
+        if let Some(c) = &self.cover {
+            return vec![c.clone()];
+        }
         let mut v: Vec<String> = Vec::new();
         for t in &self.tracks {
             if let Some(u) = t.art_url("large") {
@@ -137,7 +145,15 @@ fn save_json<T: Serialize + ?Sized>(name: &str, v: &T) {
 }
 
 pub fn load_lists() -> Vec<LocalList> {
-    load_json("playlists.json")
+    let mut lists: Vec<LocalList> = load_json("playlists.json");
+    for l in &mut lists {
+        // seçilen kapağın dosyası silinmişse parçaların kapağına dönülür
+        let file = l.cover.as_ref().and_then(|c| c.strip_prefix(crate::files::ART));
+        if file.is_some_and(|f| !std::path::Path::new(f).exists()) {
+            l.cover = None;
+        }
+    }
+    lists
 }
 
 pub fn save_lists(lists: &[LocalList]) {
@@ -251,6 +267,7 @@ impl Backup {
                         name: l.name.clone(),
                         tracks: Vec::new(),
                         offline: l.offline,
+                        cover: l.cover,
                     });
                     lists.len() - 1
                 }
@@ -345,6 +362,7 @@ mod tests {
             name: name.into(),
             tracks: tracks.iter().map(|i| t(*i)).collect(),
             offline: false,
+            cover: None,
         }
     }
 

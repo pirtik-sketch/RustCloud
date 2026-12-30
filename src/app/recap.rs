@@ -3,7 +3,7 @@
 
 use super::card::{self, clock_name, date_text, hours_text, month_name};
 use super::pages::Act;
-use super::widgets::{self, one_line};
+use super::widgets::{self, one_line, Strip};
 use super::{App, Msg, Page, View};
 use crate::icons::{self, Icon};
 use crate::sc::{Entry, EntryKind, Track};
@@ -544,52 +544,25 @@ impl App {
     pub(super) fn recap_banner(&mut self, ui: &mut egui::Ui) {
         let Some(year) = self.recap.ready else { return };
         let p = theme::p();
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 78.0), Sense::click());
-        let (a, b) = (
-            p.accent,
-            theme::darken(theme::mix(p.glow[1], p.accent, 0.35), 0.72),
-        );
-        widgets::dgradient(ui.painter(), r, a, b);
-        let ink = theme::ink_on(theme::mix(a, b, 0.4));
-        ui.painter().text(
-            pos2(r.left() + 22.0, r.top() + 17.0),
-            Align2::LEFT_TOP,
-            tf!("{} özetin hazır", "Your {} is ready", year),
-            theme::bold(21.0),
-            ink,
-        );
-        ui.painter().text(
-            pos2(r.left() + 22.0, r.top() + 46.0),
-            Align2::LEFT_TOP,
+        let deep = theme::darken(theme::mix(p.glow[1], p.accent, 0.35), 0.72);
+        let what = widgets::strip(
+            ui,
+            [p.accent, deep],
+            &tf!("{} özetin hazır", "Your {} is ready", year),
             t!(
                 "Yıl boyunca neler dinledin, bir bak",
                 "See what you listened to all year"
             ),
-            theme::regular(14.0),
-            theme::fade(ink, 0.85),
         );
-        icons::paint(
-            ui.painter(),
-            Icon::Forward,
-            Rect::from_center_size(pos2(r.right() - 62.0, r.center().y), vec2(15.0, 15.0)),
-            ink,
-        );
-        let x = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(28.0, 28.0));
-        let close = ui
-            .interact(x, ui.id().with("recap_x"), Sense::click())
-            .on_hover_text(t!("Gizle", "Hide"));
-        if close.hovered() {
-            ui.painter().circle_filled(x.center(), 14.0, theme::film(ink, 40));
+        match what {
+            Some(Strip::Open) => self.open_recap(Some(year)),
+            Some(Strip::Hide) => {
+                self.recap.ready = None;
+                self.settings.recap_seen = year;
+                self.save_settings();
+            }
+            None => {}
         }
-        icons::paint(ui.painter(), Icon::Close, x.shrink(9.0), theme::fade(ink, 0.8));
-        if close.clicked() {
-            self.recap.ready = None;
-            self.settings.recap_seen = year;
-            self.save_settings();
-        } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.open_recap(Some(year));
-        }
-        ui.add_space(24.0);
     }
 }
 

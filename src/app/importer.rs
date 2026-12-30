@@ -403,8 +403,13 @@ impl App {
             .filter_map(|f| f.path.clone())
             .filter(|p| p.is_dir() || crate::files::is_audio(p))
             .collect();
+        let list = self.page.local.filter(|_| self.page.view == View::Tracks);
+        let picture = files.iter().filter_map(|f| f.path.as_ref()).next();
+        if let (Some(id), Some(p)) = (list, picture.filter(|p| crate::files::is_picture(p))) {
+            self.set_cover(id, p); // liste sayfasına bırakılan resim: kapağı
+            return;
+        }
         if !music.is_empty() {
-            let list = self.page.local.filter(|_| self.page.view == View::Tracks);
             self.add_files(music, list, false);
             return;
         }

@@ -35,6 +35,7 @@ mod other;
 mod player;
 mod probe;
 mod raster;
+mod remote;
 mod sc;
 mod scene;
 mod session;
@@ -66,6 +67,11 @@ fn main() -> eframe::Result<()> {
     if args.get(1).map(String::as_str) == Some("--probe") {
         let query = args.get(2).map(String::as_str).unwrap_or("lofi");
         std::process::exit(probe::run(query));
+    }
+    // komut satırı: çalışan bir RustCloud varsa iş ona verilir
+    i18n::apply(settings::load().lang);
+    if let Some(code) = remote::at_start(args.get(1..).unwrap_or_default()) {
+        std::process::exit(code);
     }
     updater::cleanup();
     // Windows: arka plandayken (alt-tab, oyun) de ses kesilmesin diye süreç önceliği "normalin üstü"

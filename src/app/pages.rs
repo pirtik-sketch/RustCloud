@@ -51,6 +51,9 @@ pub(super) enum Act {
     /// "+" düğmesinin ekleyeceği liste
     QuickTarget(u64),
     ExportLocal(u64),
+    /// listeye kapak resmi seç / seçileni kaldır
+    PickCover(u64),
+    DropCover(u64),
     ProfTab(crate::sc::ProfileTab),
     Station,
     Url(String),
@@ -154,6 +157,8 @@ impl App {
                     self.save_settings();
                 }
                 Act::ExportLocal(id) => self.export_local(id),
+                Act::PickCover(id) => self.pick(crate::files::Pick::Cover(id)),
+                Act::DropCover(id) => self.change_cover(id, None),
                 Act::FindOther(t) => self.find_other(&t, super::otherview::Why::Show),
                 Act::Reveal(t) => {
                     if let Some(p) = crate::files::path_of(&t) {

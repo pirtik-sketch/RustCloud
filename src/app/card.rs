@@ -117,7 +117,7 @@ impl Pen<'_> {
 /// Resmi üret. Yazı tiplerini okuyup çizdiği için yarım saniye kadar sürebilir: arka planda çağır.
 pub fn render(rc: &Recap, pal: &Palette, covers: Covers) -> ColorImage {
     let ctx = egui::Context::default();
-    let mut fonts = Fonts::install(&ctx);
+    let mut fonts = Fonts::install(&ctx, "");
     let artists = rc.sum.artists.iter().take(5).map(|a| a.name.as_str());
     let tracks = rc.sum.tracks.iter().take(5);
     fonts.check(

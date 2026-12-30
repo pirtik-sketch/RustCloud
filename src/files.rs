@@ -316,6 +316,14 @@ pub fn scan(shelf: &Shelf, live: &Scan) -> Option<Vec<Item>> {
     Some(out)
 }
 
+/// Rafa koymadan aç: "birlikte aç" ya da komut satırından gelen dosya ve klasörler
+pub fn open(paths: &[PathBuf]) -> Vec<Track> {
+    let mut s = Shelf::default();
+    s.add(paths);
+    let items = scan(&s, &Scan::default()).unwrap_or_default();
+    items.into_iter().map(|i| i.track).collect()
+}
+
 fn name_of(p: &Path) -> Option<String> {
     Some(p.file_name()?.to_string_lossy().into_owned())
 }
@@ -347,8 +355,14 @@ fn folder_image(dir: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Kapak olabilecek bir resim dosyası mı
+pub fn is_picture(p: &Path) -> bool {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase());
+    ext.is_some_and(|e| COVER_EXTS.contains(&e.as_str()))
+}
+
 /// Kapağı kendi klasörümüze koy (aynı resim bir kez) → adresi
-fn save_cover(bytes: &[u8]) -> Option<String> {
+pub fn save_cover(bytes: &[u8]) -> Option<String> {
     let known = bytes.starts_with(&[0xff, 0xd8]) || bytes.starts_with(b"\x89PNG");
     if !known {
         return None;
@@ -575,9 +589,34 @@ pub fn reveal(path: &Path) {
 
 // ---------------------------------------------------------------- seçme penceresi
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    Folders,
+    Audio,
+    /// bu listeye kapak
+    Cover(u64),
+    Font,
+}
+
+impl Pick {
+    /// (pencerede görünen ad, uzantılar)
+    fn kind(self) -> (&'static str, Vec<&'static str>) {
+        match self {
+            Pick::Folders => ("", Vec::new()),
+            Pick::Audio => (t!("Ses dosyaları", "Audio files"), EXTS.to_vec()),
+            Pick::Cover(_) => (t!("Resimler", "Pictures"), COVER_EXTS.to_vec()),
+            Pick::Font => (t!("Yazı tipleri", "Fonts"), vec!["ttf", "otf"]),
+        }
+    }
+
+    fn many(self) -> bool {
+        matches!(self, Pick::Folders | Pick::Audio)
+    }
+}
+
 /// Sistemin dosya ya da klasör seçme penceresi (çağıran iş parçacığını bekletir). Pencere yoksa Err
 #[cfg(windows)]
-pub fn choose(folders: bool, owner: isize) -> Result<Vec<PathBuf>, String> {
+pub fn choose(what: Pick, owner: isize) -> Result<Vec<PathBuf>, String> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
@@ -590,14 +629,19 @@ pub fn choose(folders: bool, owner: isize) -> Result<Vec<PathBuf>, String> {
         SIGDN_FILESYSPATH,
     };
 
-    unsafe fn run(folders: bool, owner: isize) -> windows::core::Result<Vec<PathBuf>> {
+    unsafe fn run(what: Pick, owner: isize) -> windows::core::Result<Vec<PathBuf>> {
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
-        let mut o = d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT;
-        if folders {
+        let mut o = d.GetOptions()? | FOS_FORCEFILESYSTEM;
+        if what.many() {
+            o = o | FOS_ALLOWMULTISELECT;
+        }
+        if what == Pick::Folders {
             o = o | FOS_PICKFOLDERS;
         } else {
-            let name = HSTRING::from(t!("Ses dosyaları", "Audio files"));
-            let spec = EXTS.map(|e| format!("*.{e}")).join(";");
+            let (name, exts) = what.kind();
+            let name = HSTRING::from(name);
+            let spec: Vec<String> = exts.iter().map(|e| format!("*.{e}")).collect();
+            let spec = spec.join(";");
             let spec = HSTRING::from(spec.as_str());
             d.SetFileTypes(&[COMDLG_FILTERSPEC {
                 pszName: PCWSTR(name.as_ptr()),
@@ -623,7 +667,7 @@ pub fn choose(folders: bool, owner: isize) -> Result<Vec<PathBuf>, String> {
 
     unsafe {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let r = run(folders, owner).map_err(|e| e.message().to_string());
+        let r = run(what, owner).map_err(|e| e.message().to_string());
         if com.is_ok() {
             CoUninitialize();
         }
@@ -632,15 +676,26 @@ pub fn choose(folders: bool, owner: isize) -> Result<Vec<PathBuf>, String> {
 }
 
 #[cfg(not(windows))]
-pub fn choose(folders: bool, _owner: isize) -> Result<Vec<PathBuf>, String> {
-    let kind = if folders { "--directory" } else { "--multiple" };
-    let zenity = ["--file-selection", "--multiple", "--separator=\n", kind];
-    let kde = if folders {
-        vec!["--getexistingdirectory"]
+pub fn choose(what: Pick, _owner: isize) -> Result<Vec<PathBuf>, String> {
+    let own = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<String>>();
+    let mut zenity = own(&["--file-selection", "--separator=\n"]);
+    let mut kde = own(&["--getopenfilename"]);
+    if what.many() {
+        zenity.push("--multiple".into());
+    }
+    if what == Pick::Folders {
+        zenity.push("--directory".into());
+        kde = own(&["--getexistingdirectory"]);
     } else {
-        vec!["--getopenfilename", "--multiple", "--separate-output"]
-    };
-    for (cmd, args) in [("zenity", zenity.to_vec()), ("kdialog", kde)] {
+        let (name, exts) = what.kind();
+        let all: Vec<String> = exts.iter().map(|e| format!("*.{e}")).collect();
+        zenity.push(format!("--file-filter={name} | {}", all.join(" ")));
+        kde.extend([".".to_owned(), format!("{} | {name}", all.join(" "))]);
+        if what.many() {
+            kde.extend(own(&["--multiple", "--separate-output"]));
+        }
+    }
+    for (cmd, args) in [("zenity", zenity), ("kdialog", kde)] {
         // komut yoksa sıradakine bak; vazgeçilirse çıktı boştur
         if let Ok(o) = std::process::Command::new(cmd).args(args).output() {
             let text = String::from_utf8_lossy(&o.stdout).into_owned();

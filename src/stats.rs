@@ -83,6 +83,26 @@ pub struct Summary {
     pub hours: [u64; 24],
     /// son `days` günün dakikaları, eskiden yeniye
     pub days: Vec<u64>,
+    /// son bir yılın her gününün dakikaları (dönemden bağımsız), eskiden yeniye; pazartesiyle başlar, bugünle biter
+    pub year: Vec<u64>,
+}
+
+/// Takvimde gösterilen hafta sayısı
+pub const WEEKS: i64 = 53;
+
+/// Günlere göre dakikalar: 53 hafta öncesinin pazartesisinden bugüne
+fn calendar(plays: &[Play], today: i64, tz: i64) -> Vec<u64> {
+    // 1970-01-01 perşembeydi: pazartesiden bugüne geçen gün
+    let into_week = (today + 3).rem_euclid(7);
+    let first = today - into_week - (WEEKS - 1) * 7;
+    let mut ms = vec![0u64; (today - first + 1) as usize];
+    for p in plays {
+        let day = (p.ts + tz).div_euclid(86_400) - first;
+        if let Some(d) = usize::try_from(day).ok().and_then(|d| ms.get_mut(d)) {
+            *d += p.ms;
+        }
+    }
+    ms.into_iter().map(|v| v / 60_000).collect()
 }
 
 /// `since`: bu andan sonraki dinlemeler (unix sn); `tz`: yerel saat farkı (sn); `days`: gün grafiği uzunluğu
@@ -135,6 +155,7 @@ pub fn summarize(plays: &[Play], since: i64, now: i64, tz: i64, days: usize) -> 
         tracks,
         hours,
         days: day_ms.into_iter().map(|ms| ms / 60_000).collect(),
+        year: calendar(plays, today, tz),
     }
 }
 

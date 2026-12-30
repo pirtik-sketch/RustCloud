@@ -383,7 +383,7 @@ impl App {
             return;
         };
         let (name, n, offline) = (l.name.clone(), l.tracks.len(), l.offline);
-        let covers = l.covers();
+        let (covers, own_cover) = (l.covers(), l.cover.is_some());
         let target = self.quick_target() == Some(id);
         let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
         let resp = ui.interact(r, ui.id().with(("local_card", id)), Sense::click());
@@ -467,6 +467,18 @@ impl App {
                 },
                 Act::ListOffline(id),
             );
+            item(
+                ui,
+                t!("Kapak resmi seç…", "Choose a cover picture…"),
+                Act::PickCover(id),
+            );
+            if own_cover {
+                item(
+                    ui,
+                    t!("Kapak resmini kaldır", "Remove the cover picture"),
+                    Act::DropCover(id),
+                );
+            }
             item(
                 ui,
                 t!("Dosyaya aktar (CSV)", "Export to a file (CSV)"),

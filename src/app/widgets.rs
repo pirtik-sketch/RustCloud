@@ -68,6 +68,55 @@ pub fn dgradient(p: &Painter, r: Rect, a: Color32, b: Color32) {
     shaded(p, r, theme::r(0.0, 14.0), |x, y| theme::mix(a, b, (x + y) / 2.0));
 }
 
+/// Ana sayfa şeridinde ne yapıldı
+pub enum Strip {
+    Open,
+    Hide,
+}
+
+/// Ana sayfanın üstündeki haber şeridi: tıklayınca açılır, sağdaki düğmeyle gizlenir
+pub fn strip(ui: &mut Ui, [a, b]: [Color32; 2], title: &str, text: &str) -> Option<Strip> {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 78.0), Sense::click());
+    dgradient(ui.painter(), r, a, b);
+    let ink = theme::ink_on(theme::mix(a, b, 0.4));
+    ui.painter().text(
+        pos2(r.left() + 22.0, r.top() + 17.0),
+        egui::Align2::LEFT_TOP,
+        title,
+        theme::bold(21.0),
+        ink,
+    );
+    ui.painter().text(
+        pos2(r.left() + 22.0, r.top() + 46.0),
+        egui::Align2::LEFT_TOP,
+        text,
+        theme::regular(14.0),
+        theme::fade(ink, 0.85),
+    );
+    icons::paint(
+        ui.painter(),
+        Icon::Forward,
+        Rect::from_center_size(pos2(r.right() - 62.0, r.center().y), vec2(15.0, 15.0)),
+        ink,
+    );
+    let x = Rect::from_center_size(pos2(r.right() - 26.0, r.center().y), vec2(28.0, 28.0));
+    let close = ui
+        .interact(x, resp.id.with("x"), Sense::click())
+        .on_hover_text(t!("Gizle", "Hide"));
+    if close.hovered() {
+        ui.painter().circle_filled(x.center(), 14.0, theme::film(ink, 40));
+    }
+    icons::paint(ui.painter(), Icon::Close, x.shrink(9.0), theme::fade(ink, 0.8));
+    ui.add_space(24.0);
+    if close.clicked() {
+        Some(Strip::Hide)
+    } else {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+            .then_some(Strip::Open)
+    }
+}
+
 /// Yumuşak gölge
 pub fn shadow(p: &Painter, r: Rect, rad: f32, blur: f32, alpha: u8) {
     p.add(

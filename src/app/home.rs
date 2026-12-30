@@ -68,6 +68,9 @@ impl App {
         self.home_top(ui, acts);
         self.new_year_strip(ui);
         self.recap_banner(ui);
+        if self.recap.ready.is_none() {
+            self.whats_new_strip(ui);
+        }
         self.quick_picks(ui, acts);
         if self.settings.keep_places && !self.places.is_empty() {
             self.section_head(ui, t!("Kaldığın yerden", "Pick up where you left off"), None);

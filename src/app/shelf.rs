@@ -5,7 +5,7 @@ use super::home::CARD;
 use super::pages::Act;
 use super::widgets;
 use super::{App, LibTab, Msg, NoticeAct, Page, View};
-use crate::files::{self, Album, Scan};
+use crate::files::{self, Album, Pick, Scan};
 use crate::icons::{self, Icon};
 use crate::sc::Track;
 use crate::theme;
@@ -62,7 +62,7 @@ impl ShelfView {
 }
 
 enum Do {
-    Pick(bool),
+    Pick(Pick),
     Forget(Option<PathBuf>),
     Rescan,
     Stop,
@@ -179,27 +179,76 @@ impl App {
     }
 
     /// Sistemin seçme penceresini aç (arayüz beklemez)
-    pub(super) fn pick_files(&mut self, folders: bool) {
+    pub(super) fn pick(&mut self, what: Pick) {
         if std::mem::replace(&mut self.files.picking, true) {
             return;
         }
         let owner = self.desktop.window();
-        self.spawn(move || Msg::FilesPicked(files::choose(folders, owner)));
+        self.spawn(move || Msg::Picked(what, files::choose(what, owner)));
     }
 
-    pub(super) fn files_picked(&mut self, res: Result<Vec<PathBuf>, String>) {
+    pub(super) fn picked(&mut self, what: Pick, res: Result<Vec<PathBuf>, String>) {
         self.files.picking = false;
-        match res {
-            Ok(v) if v.is_empty() => {} // vazgeçildi
-            Ok(v) => self.add_files(v, None, false),
-            Err(e) => self.notify(
-                tf!(
-                    "Seçme penceresi açılamadı ({}). Klasörü pencereye sürükleyebilirsin.",
-                    "Couldn't open the file window ({}). You can drag the folder here instead.",
-                    e
+        let list = match res {
+            Ok(v) if v.is_empty() => return, // vazgeçildi
+            Ok(v) => v,
+            Err(e) => {
+                self.notify(
+                    tf!(
+                        "Seçme penceresi açılamadı ({}). Dosyayı pencereye sürükleyebilirsin.",
+                        "Couldn't open the file window ({}). You can drag the file here instead.",
+                        e
+                    ),
+                    true,
+                );
+                return;
+            }
+        };
+        match what {
+            Pick::Folders | Pick::Audio => self.add_files(list, None, false),
+            Pick::Cover(id) => self.set_cover(id, &list[0]),
+            Pick::Font => self.use_font(&list[0].to_string_lossy()),
+        }
+    }
+
+    /// Yazı tipini değiştir; boş yol sisteminki
+    pub(super) fn use_font(&mut self, path: &str) {
+        let ctx = self.ctx.clone();
+        if self.fonts.change(&ctx, path) {
+            self.settings.font = path.to_owned();
+            self.save_settings();
+        } else {
+            self.notify(
+                t!(
+                    "Bu yazı tipini açamadım, eskisi kaldı",
+                    "Couldn't open this font; keeping the old one"
                 ),
                 true,
-            ),
+            );
+        }
+    }
+
+    /// Listenin kapağı olarak bu resmi koy
+    pub(super) fn set_cover(&mut self, id: u64, path: &std::path::Path) {
+        let url = std::fs::read(path).ok().and_then(|b| files::save_cover(&b));
+        if url.is_none() {
+            self.notify(
+                t!(
+                    "Bu resmi açamadım; JPG ya da PNG seç",
+                    "Couldn't open this picture; choose a JPG or PNG"
+                ),
+                true,
+            );
+            return;
+        }
+        self.change_cover(id, url);
+    }
+
+    pub(super) fn change_cover(&mut self, id: u64, url: Option<String>) {
+        if let Some(l) = self.locals.iter_mut().find(|l| l.id == id) {
+            l.cover = url;
+            self.save_locals();
+            self.refresh_local_page();
         }
     }
 
@@ -213,7 +262,7 @@ impl App {
             self.files_body(ui, acts, &mut run);
         }
         match run {
-            Some(Do::Pick(folders)) => self.pick_files(folders),
+            Some(Do::Pick(what)) => self.pick(what),
             Some(Do::Forget(root)) => {
                 self.files.shelf.forget(root.as_deref());
                 self.files.shelf.save();
@@ -272,10 +321,10 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if widgets::accent_button(ui, t!("Klasör ekle", "Add folder")).clicked() {
-                    *run = Some(Do::Pick(true));
+                    *run = Some(Do::Pick(Pick::Folders));
                 }
                 if widgets::pill(ui, t!("Dosya ekle", "Add files"), false).clicked() {
-                    *run = Some(Do::Pick(false));
+                    *run = Some(Do::Pick(Pick::Audio));
                 }
                 if n > 0 {
                     ui.add(
@@ -342,7 +391,7 @@ impl App {
             pt.text(r.center() + vec2(0.0, y), Align2::CENTER_CENTER, text, font, c);
         }
         if resp.clicked() {
-            *run = Some(Do::Pick(true));
+            *run = Some(Do::Pick(Pick::Folders));
         }
     }
 

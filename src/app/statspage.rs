@@ -7,6 +7,7 @@ use super::widgets::{self, one_line};
 use super::App;
 use crate::sc::{Entry, EntryKind};
 use crate::theme;
+use crate::util::{civil, thousands};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense};
 
 impl App {
@@ -108,6 +109,10 @@ impl App {
                 );
             }
             ui.add_space(28.0);
+            if s.year.iter().any(|m| *m > 0) {
+                heatmap(ui, &s.year);
+                ui.add_space(28.0);
+            }
             if s.plays == 0 {
                 ui.label(
                     RichText::new(t!(
@@ -328,5 +333,106 @@ impl App {
             .size(13.0)
             .color(p.secondary),
         );
+    }
+}
+
+/// Bir yılın takvimi: her sütun bir hafta, her kare bir gün; koyuluk o gün dinlenen süre
+fn heatmap(ui: &mut egui::Ui, year: &[u64]) {
+    let p = theme::p();
+    let active = year.iter().filter(|m| **m > 0).count();
+    let total: u64 = year.iter().sum();
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(t!("Yılın takvimi", "Your year in days"))
+                .font(theme::bold(18.0))
+                .color(p.text),
+        );
+        ui.label(
+            RichText::new(tf!(
+                "{} günde {} dakika",
+                "{} days, {} minutes",
+                active,
+                thousands(total)
+            ))
+            .size(13.0)
+            .color(p.secondary),
+        );
+    });
+    ui.add_space(10.0);
+    const LEFT: f32 = 34.0;
+    const TOP: f32 = 18.0;
+    let weeks = crate::stats::WEEKS as f32;
+    let step = ((ui.available_width() - LEFT) / weeks).clamp(9.0, 19.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(LEFT + step * weeks, TOP + step * 7.0), Sense::hover());
+    let first = (super::pages::now_unix() + crate::stats::local_offset()).div_euclid(86_400)
+        - (year.len() as i64 - 1);
+    // en çok dinlenen birkaç gün ötekileri soldurmasın: tavan, en üstteki yirmide birin sınırı
+    let mut sorted: Vec<u64> = year.iter().copied().filter(|m| *m > 0).collect();
+    sorted.sort_unstable();
+    let top = sorted
+        .get(sorted.len() * 19 / 20)
+        .or(sorted.last())
+        .copied()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let cell = |i: usize| {
+        let (w, d) = ((i / 7) as f32, (i % 7) as f32);
+        Rect::from_min_size(
+            r.min + vec2(LEFT + w * step, TOP + d * step),
+            vec2(step - 2.5, step - 2.5),
+        )
+    };
+    let pt = ui.painter();
+    for (i, m) in year.iter().enumerate() {
+        let c = if *m == 0 {
+            p.card
+        } else {
+            let k = (*m as f32 / top).clamp(0.0, 1.0).sqrt();
+            theme::mix(theme::mix(p.accent, p.bg, 0.78), p.accent, k)
+        };
+        pt.rect_filled(cell(i), theme::r(1.0, 3.0), c);
+        let (_, month, day) = civil(first + i as i64);
+        // ayın ilk haftasının üstüne ayın adı
+        if i % 7 == 0 && day <= 7 {
+            let name: String = super::card::month_name(month).chars().take(3).collect();
+            pt.text(
+                pos2(cell(i).left(), r.top()),
+                Align2::LEFT_TOP,
+                name,
+                theme::regular(11.0),
+                p.secondary,
+            );
+        }
+    }
+    for (d, name) in [
+        (0, t!("Pzt", "Mon")),
+        (2, t!("Çar", "Wed")),
+        (4, t!("Cum", "Fri")),
+        (6, t!("Paz", "Sun")),
+    ] {
+        pt.text(
+            pos2(r.left(), cell(d).center().y),
+            Align2::LEFT_CENTER,
+            name,
+            theme::regular(11.0),
+            p.secondary,
+        );
+    }
+    // altındaki gün
+    let over = resp.hover_pos().and_then(|q| {
+        let at = (q - r.min - vec2(LEFT, TOP)) / step;
+        (at.x >= 0.0 && at.y >= 0.0 && at.y < 7.0).then_some(at.x as usize * 7 + at.y as usize)
+    });
+    if let Some((i, m)) = over.and_then(|i| Some((i, *year.get(i)?))) {
+        let c = cell(i);
+        ui.painter()
+            .rect_stroke(c, theme::r(1.0, 3.0), egui::Stroke::new(1.5_f32, p.text));
+        let (_, month, day) = civil(first + i as i64);
+        resp.on_hover_text_at_pointer(tf!(
+            "{}: {} dk",
+            "{}: {} min",
+            super::card::date_text(month, day),
+            m
+        ));
     }
 }

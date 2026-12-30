@@ -20,7 +20,7 @@ pub(super) struct Palette {
 }
 
 #[derive(Clone)]
-enum Cmd {
+pub(super) enum Cmd {
     Home,
     Feed,
     Lib(LibTab),
@@ -64,6 +64,7 @@ enum Cmd {
     Air(Air),
     AddFolder,
     Alarm,
+    News,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -387,6 +388,12 @@ impl App {
             "",
             Cmd::Shortcuts,
         );
+        add(
+            Icon::Sparkle,
+            t!("Neler yeni", "What's new"),
+            "yenilik surum news version",
+            Cmd::News,
+        );
         for (look, name) in self.theme_names() {
             v.push((
                 Icon::Palette,
@@ -568,7 +575,7 @@ impl App {
         }
     }
 
-    fn run_command(&mut self, c: Cmd) {
+    pub(super) fn run_command(&mut self, c: Cmd) {
         let playing = self.current().cloned();
         // sayfa açan komutlar tam ekran "şimdi çalıyor"un arkasında kalmasın
         if !matches!(
@@ -682,9 +689,10 @@ impl App {
             Cmd::NewYear => self.rehearse_new_year(),
             Cmd::Air(a) => self.toggle_air(a),
             Cmd::Alarm => self.waker.open = true,
+            Cmd::News => self.open_whats_new(),
             Cmd::AddFolder => {
                 self.open_lib_tab(LibTab::Files);
-                self.pick_files(true);
+                self.pick(crate::files::Pick::Folders);
             }
             Cmd::AutoDj => {
                 let on = !self.settings.auto_dj;

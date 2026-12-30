@@ -282,6 +282,7 @@ impl App {
             name: name.clone(),
             tracks: Vec::new(),
             offline: false,
+            cover: None,
         };
         for t in tracks {
             local::add_track(&mut list, t);

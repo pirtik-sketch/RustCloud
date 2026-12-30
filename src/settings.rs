@@ -144,8 +144,14 @@ pub struct Settings {
     /// yılbaşı gecesi sürprizi ve kutlaması görülen son yıl
     pub new_year: bool,
     pub new_year_seen: i64,
+    /// "neler yeni" en son hangi sürüm için görüldü; boş = hiç
+    pub seen_news: String,
     /// vurgu rengi çalan kapaktan alınsın
     pub accent_art: bool,
+    /// vurgu rengi Windows'unki olsun
+    pub accent_system: bool,
+    /// seçilen yazı tipinin dosyası; boş = sistemin
+    pub font: String,
     /// arayüz büyüklüğü (1 = %100)
     pub zoom: f32,
     pub start_page: StartPage,
@@ -173,8 +179,9 @@ pub struct Settings {
     pub listenbrainz_token: String,
     pub listenbrainz_user: String,
     pub listenbrainz_on: bool,
-    /// her yerden çalışan Ctrl+Alt kısayolları (Windows)
+    /// her yerden çalışan kısayollar (Windows) ve hangi tuş takımıyla (winext::HOTKEY_BASES)
     pub hotkeys: bool,
+    pub hotkey_base: usize,
     /// çalarken ekran kapanmasın (Windows)
     pub keep_awake: bool,
     /// vekil sunucu adresi (http://… ya da socks5://…)
@@ -242,7 +249,10 @@ impl Default for Settings {
             alarm: Alarm::default(),
             new_year: true,
             new_year_seen: 0,
+            seen_news: String::new(),
             accent_art: false,
+            accent_system: false,
+            font: String::new(),
             zoom: 1.0,
             start_page: StartPage::Home,
             quick_list: None,
@@ -261,6 +271,7 @@ impl Default for Settings {
             listenbrainz_user: String::new(),
             listenbrainz_on: true,
             hotkeys: false,
+            hotkey_base: 0,
             keep_awake: false,
             proxy: String::new(),
             jam_name: String::new(),
@@ -283,6 +294,11 @@ mod lang_serde {
 
 fn path() -> Option<std::path::PathBuf> {
     crate::session::config_dir().map(|d| d.join("settings.json"))
+}
+
+/// Daha önce kaydedilmiş ayar var mı (yoksa ilk açılış)
+pub fn exists() -> bool {
+    path().is_some_and(|p| p.exists())
 }
 
 pub fn load() -> Settings {

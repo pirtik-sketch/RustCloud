@@ -98,7 +98,9 @@ pub fn download_and_install(sc: &Sc, url: &str, progress: &AtomicU32) -> Res<Pat
 
 /// Yeni sürümü başlat ve bu süreci kapat
 pub fn restart(exe: &Path) -> Result<(), String> {
+    // bu süreç henüz kapanmadı: yenisi işi ona devredip kapanmasın
     std::process::Command::new(exe)
+        .arg("--new")
         .spawn()
         .map_err(|e| e.to_string())?;
     std::process::exit(0);
