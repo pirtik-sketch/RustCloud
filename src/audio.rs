@@ -20,7 +20,7 @@ use symphonia::core::codecs::{Decoder as SymDecoder, DecoderOptions, CODEC_TYPE_
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
-use symphonia::core::meta::MetadataOptions;
+use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey, StandardVisualKey, Visual};
 use symphonia::core::probe::Hint;
 use symphonia::core::units::TimeBase;
 
@@ -200,6 +200,26 @@ impl Dec {
     }
 }
 
+/// İkiden çok kanalı ikiye indir: orta ve arka kanallar iki yana dağılır, derin bas (LFE) katılmaz
+fn to_stereo(buf: &mut Vec<f32>, ch: usize) {
+    let frames = buf.len() / ch;
+    for i in 0..frames {
+        let f = &buf[i * ch..(i + 1) * ch];
+        // sıra: ön sol, ön sağ, orta, (LFE), arka/yan çiftler
+        let mid = f[2] * 0.707;
+        let rest = if ch >= 6 { 4 } else { 3 };
+        let (mut l, mut r) = (f[0] + mid, f[1] + mid);
+        for (k, v) in f.iter().enumerate().skip(rest) {
+            match (k - rest) % 2 {
+                0 => l += v * 0.707,
+                _ => r += v * 0.707,
+            }
+        }
+        (buf[i * 2], buf[i * 2 + 1]) = (l * 0.5, r * 0.5);
+    }
+    buf.truncate(frames * 2);
+}
+
 /// Çözülmüş paketi interleaved f32 olarak `buf`'a yazar → (kanal, Hz).
 fn copy_out(
     scratch: &mut Option<SampleBuffer<f32>>,
@@ -215,7 +235,162 @@ fn copy_out(
     sb.copy_interleaved_ref(decoded);
     buf.clear();
     buf.extend_from_slice(sb.samples());
-    (spec.channels.count().max(1) as u16, spec.rate)
+    let ch = spec.channels.count().max(1);
+    if ch > 2 {
+        to_stereo(buf, ch);
+    }
+    (ch.min(2) as u16, spec.rate)
+}
+
+/// Dosyanın etiketleri ve biçimi
+#[derive(Default, Debug)]
+pub struct Tags {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub genre: String,
+    pub lyrics: String,
+    pub disc: u32,
+    pub no: u32,
+    /// kapağın dosyası (jpeg/png)
+    pub cover: Option<Vec<u8>>,
+    pub ms: u64,
+    /// "FLAC 44,1 kHz"
+    pub badge: String,
+}
+
+impl Tags {
+    fn take(&mut self, r: &MetadataRevision) {
+        // "3/12" biçiminde yazılmış olabilir
+        let number = |v: &str| {
+            let d: String = v.trim().chars().take_while(char::is_ascii_digit).collect();
+            d.parse().unwrap_or(0)
+        };
+        for t in r.tags() {
+            let v = t.value.to_string();
+            let v = v.trim_matches(['\0', ' ', '\n', '\r']).to_owned();
+            let slot = match t.std_key {
+                Some(StandardTagKey::TrackTitle) => &mut self.title,
+                Some(StandardTagKey::Artist) => &mut self.artist,
+                Some(StandardTagKey::Album) => &mut self.album,
+                Some(StandardTagKey::AlbumArtist) => &mut self.album_artist,
+                Some(StandardTagKey::Genre) => &mut self.genre,
+                Some(StandardTagKey::Lyrics) => &mut self.lyrics,
+                Some(StandardTagKey::TrackNumber) => {
+                    self.no = number(&v);
+                    continue;
+                }
+                Some(StandardTagKey::DiscNumber) => {
+                    self.disc = number(&v);
+                    continue;
+                }
+                _ => continue,
+            };
+            if slot.is_empty() {
+                *slot = v;
+            }
+        }
+        let front = |v: &&Visual| v.usage == Some(StandardVisualKey::FrontCover);
+        let all = r.visuals();
+        if let Some(v) = all.iter().find(front).or_else(|| all.first()) {
+            self.cover = self.cover.take().or_else(|| Some(v.data.to_vec()));
+        }
+    }
+}
+
+/// Diskteki ses dosyasının etiketleri, kapağı ve süresi; ses çözülmez
+pub fn read_tags(path: &std::path::Path) -> Result<Tags, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let mut hint = Hint::new();
+    hint.with_extension(&ext);
+    let mut found = symphonia::default::get_probe()
+        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
+        .map_err(|e| format!("format tanınmadı: {e}"))?;
+    let mut t = Tags::default();
+    // mp3'te etiket sesten önce, ötekilerde kabın içinde gelir
+    if let Some(r) = found.format.metadata().skip_to_latest() {
+        t.take(r);
+    }
+    if let Some(mut m) = found.metadata.get() {
+        if let Some(r) = m.skip_to_latest() {
+            t.take(r);
+        }
+    }
+    let track = found
+        .format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
+        .ok_or("ses izi bulunamadı")?;
+    let (id, p) = (track.id, track.codec_params.clone());
+    let rate = p.sample_rate.unwrap_or(44_100).max(1);
+    let secs = |n: u64| match p.time_base {
+        Some(tb) => {
+            let t = tb.calc_time(n);
+            t.seconds as f64 + t.frac
+        }
+        None => n as f64 / rate as f64,
+    };
+    let frames = p.n_frames.filter(|n| *n > 0).unwrap_or_else(|| {
+        // süre yazılmamış: paketleri say
+        let mut end = 0;
+        while let Ok(k) = found.format.next_packet() {
+            if k.track_id() == id {
+                end = k.ts() + k.dur();
+            }
+        }
+        end
+    });
+    t.ms = (secs(frames) * 1000.0) as u64;
+    let name = match ext.as_str() {
+        "m4a" | "m4b" | "mp4" | "aac" => "AAC".to_owned(),
+        "oga" => "OGG".to_owned(),
+        "aif" => "AIFF".to_owned(),
+        e => e.to_uppercase(),
+    };
+    let khz = format!("{:.1}", rate as f64 / 1000.0).replace(".0", "");
+    t.badge = format!("{name} {khz} kHz");
+    Ok(t)
+}
+
+/// Dalga formu için bütün parçanın tepeleri, `n` eşit dilimde
+pub fn peaks(data: &Arc<[u8]>, n: usize) -> Option<Vec<f32>> {
+    const STEP: usize = 1024;
+    let mut dec = Dec::new(data.clone()).ok()?;
+    let mut out: Vec<f32> = Vec::new();
+    let (mut top, mut count) = (0.0f32, 0usize);
+    loop {
+        for v in &dec.buf {
+            top = top.max(v.abs());
+            count += 1;
+            if count == STEP {
+                out.push(top);
+                (top, count) = (0.0, 0);
+            }
+        }
+        if !dec.refill() {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    // tepeler yerine dilimin ortalaması: dalga formu duvar gibi görünmesin
+    let n = n.min(out.len());
+    let avg = |k: usize| {
+        let (a, b) = (
+            k * out.len() / n,
+            ((k + 1) * out.len() / n).max(k * out.len() / n + 1),
+        );
+        out[a..b].iter().sum::<f32>() / (b - a) as f32
+    };
+    Some((0..n).map(avg).collect())
 }
 
 // ---------------------------------------------------------------- efekt ayarları

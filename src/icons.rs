@@ -70,6 +70,7 @@ pub enum Icon {
     Flame,
     Wind,
     Wave,
+    Folder,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -807,6 +808,19 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             p.circle_filled(hub, w * 0.075, c);
             p.line_segment([hub, knee], stroke);
             p.line_segment([knee, c0 + vec2(w * 0.24, h * 0.2)], stroke);
+        }
+        Icon::Folder => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            let line = [
+                (0.02, 0.86),
+                (0.02, 0.16),
+                (0.36, 0.16),
+                (0.47, 0.30),
+                (0.98, 0.30),
+                (0.98, 0.86),
+            ];
+            let pts = line.iter().map(|q| at(q.0, q.1)).collect();
+            p.add(Shape::closed_line(pts, stroke));
         }
         Icon::Drop => {
             // sivri tepe, yuvarlak dip

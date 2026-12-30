@@ -183,6 +183,11 @@ pub fn fetch_clip(
 
 /// Önce çevrimdışı depo ve önbellek, yoksa SoundCloud; `keep` 0 ise önbellek kullanılmaz
 fn fetch(sc: &Sc, t: &Track, progress: &AtomicU32, cancel: &AtomicBool, keep: usize) -> Res<Vec<u8>> {
+    if let Some(path) = crate::files::path_of(t) {
+        let b = crate::files::read_audio(&path)?;
+        progress.store(1000, Relaxed);
+        return Ok(b);
+    }
     if let Some(b) = offline_file(t.id).and_then(|p| std::fs::read(p).ok()) {
         if b.len() > 1024 {
             progress.store(1000, Relaxed);

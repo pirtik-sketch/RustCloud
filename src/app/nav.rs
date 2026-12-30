@@ -155,6 +155,7 @@ impl super::App {
             (View::Library, LibTab::Likes) => self.refresh_likes_page(),
             (View::Library, LibTab::Following) => self.refresh_follows_page(),
             (View::Library, LibTab::Offline) => self.page.tracks = self.offline.clone(),
+            (View::Library, LibTab::Files) => self.refresh_files_page(),
             (View::Library, LibTab::History) => self.page.tracks = self.history.clone(),
             _ => {}
         }

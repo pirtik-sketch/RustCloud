@@ -16,6 +16,7 @@ mod discord;
 mod dj;
 mod dsp;
 mod eq;
+mod files;
 mod fonts;
 mod history;
 mod icons;

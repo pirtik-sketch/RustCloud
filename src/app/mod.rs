@@ -31,6 +31,7 @@ mod quickadd;
 mod recap;
 mod setmode;
 mod settings_page;
+mod shelf;
 mod shuffle;
 mod statspage;
 mod themes_ui;
@@ -185,6 +186,9 @@ enum Msg {
         found: Vec<crate::import::Match>,
     },
     ListenBrainzUser(Res<String>),
+    /// bilgisayardaki dosyaların taraması bitti (None: iptal)
+    Files(Option<Box<Vec<crate::files::Item>>>),
+    FilesPicked(Result<Vec<std::path::PathBuf>, String>),
     /// birlikte dinlemede ev sahibinin çaldığı ya da konuğun eklediği parça
     JamTrack {
         seq: u64,
@@ -291,6 +295,7 @@ enum NoticeAct {
     StartOver,
     /// kulaklık çıkınca duraklatılan müziği sürdür
     Resume,
+    OpenFiles,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -360,6 +365,8 @@ enum LibTab {
     History,
     Local,
     Offline,
+    /// bilgisayardaki klasörler ve dosyalar
+    Files,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -621,6 +628,7 @@ pub struct App {
     karaoke: Option<karaoke::Karaoke>,
     recap: recap::RecapView,
     party: party::Party,
+    files: shelf::ShelfView,
     /// uyku zamanlayıcısı ortam seslerini de susturdu; çalmaya başlayınca kalkar
     air_hush: Option<Instant>,
     /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
@@ -811,6 +819,7 @@ impl App {
             recap: recap::RecapView::default(),
             party: party::Party::default(),
             air_hush: None,
+            files: shelf::ShelfView::load(),
             out_device: None,
             eq_touched: false,
             set: setmode::SetInfo::default(),
@@ -834,6 +843,9 @@ impl App {
         }
         app.sync_news();
         app.check_recap();
+        if !app.files.shelf.is_empty() {
+            app.rescan_files(); // kapalıyken eklenen dosyalar
+        }
         app.refresh_home();
         match app.settings.start_page {
             StartPage::Home => {}
@@ -1152,6 +1164,10 @@ impl App {
             }
             LibTab::Offline => {
                 self.page.tracks = self.offline.clone();
+                return;
+            }
+            LibTab::Files => {
+                self.refresh_files_page();
                 return;
             }
             LibTab::Local => return,
@@ -1563,6 +1579,12 @@ impl App {
 
     /// Parçanın sanatçısının sayfasını uygulama içinde aç
     fn open_artist_of(&mut self, track: &Track) {
+        if track.is_file() {
+            // dosyada SoundCloud sayfası yok: sanatçı aranır
+            self.query = track.scrobble_names().0;
+            self.submit_search();
+            return;
+        }
         let Some(uid) = track.artist_id() else { return };
         let entry = Entry {
             kind: EntryKind::User(uid),
@@ -1989,6 +2011,10 @@ impl App {
             return;
         };
         self.remember_place();
+        crate::files::know(&track);
+        if track.is_file() && self.jam.is_host() {
+            self.jam_only_here();
+        }
         if self.resume_pos.is_some_and(|(id, _)| id != track.id) {
             self.resume_pos = None;
         }
@@ -2579,6 +2605,8 @@ impl App {
                 Msg::ImportList { seq, res } => self.import_listed(seq, res),
                 Msg::ImportDone { seq, found } => self.import_found(seq, found),
                 Msg::JamTrack { seq, by, res } => self.jam_track(seq, by, res),
+                Msg::Files(items) => self.files_ready(items),
+                Msg::FilesPicked(res) => self.files_picked(res),
                 Msg::ListenBrainzUser(res) => {
                     self.lastfm_busy = false;
                     match res {
@@ -3456,6 +3484,7 @@ impl eframe::App for App {
             || self.wave_inflight > 0
             || self.home_busy > 0
             || self.pins.busy > 0
+            || self.files.busy()
         {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.is_playing() {

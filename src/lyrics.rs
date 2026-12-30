@@ -523,8 +523,33 @@ fn find(sc: &Sc, t: &Track) -> Res<Option<Lyrics>> {
     Ok(best.filter(|(s, _)| *s >= MIN_SCORE).map(|(_, l)| l))
 }
 
-/// Önce disk, yoksa LRCLIB. Ağ hatasında kayıt yazılmaz (sonra yeniden denensin).
+/// Düz metin ya da LRC'den sözler
+fn from_text(t: &Track, text: &str) -> Lyrics {
+    let timed = parse_lrc(text);
+    let synced = !timed.is_empty();
+    Lyrics {
+        track: t.title().to_owned(),
+        artist: t.artist().to_owned(),
+        duration: t.duration_ms() as f64 / 1000.0,
+        synced,
+        lines: if synced { timed } else { plain_lines(text) },
+        ..Lyrics::default()
+    }
+}
+
+/// Bilgisayardaki dosyada önce kendi sözleri (yanındaki .lrc ya da gömülü), sonra disk, sonra LRCLIB.
+/// Ağ hatasında kayıt yazılmaz (sonra yeniden denensin).
 pub fn load(sc: &Sc, t: &Track, now: i64) -> Res<Stored> {
+    if let Some(l) = crate::files::lyrics(t).map(|text| from_text(t, &text)) {
+        // elle yapılmış kaydırma dursun
+        let same = |s: &Stored| s.lyrics.as_ref().is_some_and(|x| x.lines == l.lines);
+        if let Some(s) = read(t.id).filter(same) {
+            return Ok(s);
+        }
+        let s = stored_for(t, Some(l), now);
+        write(t.id, &s);
+        return Ok(s);
+    }
     if let Some(s) = read(t.id) {
         if s.lyrics.is_some() || now - s.at < RETRY_AFTER {
             return Ok(s);

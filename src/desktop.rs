@@ -288,6 +288,11 @@ impl Desktop {
         crate::winext::work_area(self.hwnd.load(Ordering::Relaxed))
     }
 
+    /// Pencerenin Windows tutamağı (başka sistemde 0)
+    pub fn window(&self) -> isize {
+        self.hwnd.load(Ordering::Relaxed)
+    }
+
     pub fn hide_window(&self) {
         #[cfg(windows)]
         win::show(self.hwnd.load(Ordering::Relaxed), false);

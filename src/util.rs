@@ -106,6 +106,9 @@ pub fn parse_media_playlist(text: &str) -> Result<MediaPlaylist, String> {
 /// Transcoding seçimi: AAC HLS > progressive MP3 > HLS MP3. Şifreli ve Opus elenir.
 pub fn stream_score(protocol: &str, mime: &str, preset: &str, snipped: bool) -> Option<i32> {
     let protocol = protocol.to_ascii_lowercase();
+    if protocol == crate::files::PROTOCOL {
+        return Some(100);
+    }
     let mime = mime.to_ascii_lowercase();
     if protocol.contains("encrypted") || mime.contains("ogg") || mime.contains("opus") {
         return None;

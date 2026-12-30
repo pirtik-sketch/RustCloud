@@ -58,6 +58,10 @@ impl Jam {
     pub fn is_guest(&self) -> bool {
         matches!(self.role, Some(Role::Guest { .. }))
     }
+
+    pub fn is_host(&self) -> bool {
+        matches!(self.role, Some(Role::Host { .. }))
+    }
 }
 
 /// Ev sahibinin şu anki konumu
@@ -171,6 +175,10 @@ impl App {
         let Some(Role::Guest { guest, .. }) = &self.jam.role else {
             return false;
         };
+        if t.is_file() {
+            self.jam_only_here();
+            return true;
+        }
         guest.add(t.id);
         self.notify(
             tf!(
@@ -225,15 +233,28 @@ impl App {
         }
     }
 
+    /// Bilgisayardaki dosya odadakilere gönderilemez
+    pub(super) fn jam_only_here(&mut self) {
+        self.notify(
+            t!(
+                "Bu dosya yalnızca senin bilgisayarında, odadakiler duyamaz",
+                "This file is only on your computer; the others can't hear it"
+            ),
+            false,
+        );
+    }
+
     fn jam_publish(&mut self) {
+        let shared = |t: &&Track| !t.is_file();
         let now = State {
-            track: self.current_id().unwrap_or(0),
+            track: self.current().filter(shared).map_or(0, |t| t.id),
             pos_ms: self.pos_ms(),
             playing: self.is_playing(),
             next: self
                 .queue
                 .iter()
                 .skip(self.cur.map_or(0, |c| c + 1))
+                .filter(shared)
                 .take(5)
                 .map(|t| t.id)
                 .collect(),

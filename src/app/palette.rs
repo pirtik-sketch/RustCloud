@@ -62,6 +62,7 @@ enum Cmd {
     AutoDj,
     NewYear,
     Air(Air),
+    AddFolder,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -185,6 +186,18 @@ impl App {
             t!("Takip edilenler", "Following"),
             "",
             Cmd::Lib(LibTab::Following),
+        );
+        add(
+            Icon::Folder,
+            t!("Dosyalarım", "My files"),
+            "bilgisayar klasor mp3 flac yerel local",
+            Cmd::Lib(LibTab::Files),
+        );
+        add(
+            Icon::Folder,
+            t!("Müzik klasörü ekle", "Add a music folder"),
+            "bilgisayar dosya mp3 flac yerel local",
+            Cmd::AddFolder,
         );
         add(
             Icon::Download,
@@ -661,6 +674,10 @@ impl App {
             Cmd::Recap => self.open_recap(None),
             Cmd::NewYear => self.rehearse_new_year(),
             Cmd::Air(a) => self.toggle_air(a),
+            Cmd::AddFolder => {
+                self.open_lib_tab(LibTab::Files);
+                self.pick_files(true);
+            }
             Cmd::AutoDj => {
                 let on = !self.settings.auto_dj;
                 self.set_auto_dj(on);

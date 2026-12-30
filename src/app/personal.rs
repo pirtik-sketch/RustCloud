@@ -102,7 +102,7 @@ impl App {
             self.like_ids.insert(t.id);
             local::save_likes(&self.likes);
             let mut acts = Vec::new();
-            if self.me.is_some() {
+            if self.me.is_some() && !t.is_file() {
                 acts.push((
                     t!("SoundCloud'da da beğen", "Like on SoundCloud too"),
                     NoticeAct::OpenWeb(t.permalink_url.clone()),
@@ -384,7 +384,7 @@ impl App {
         let mut n = 0;
         for t in tracks {
             let known = self.offline_ids.contains(&t.id) || self.pins.queue.iter().any(|x| x.id == t.id);
-            if !known && t.is_playable() && !t.is_preview() {
+            if !known && t.is_playable() && !t.is_preview() && !t.is_file() {
                 self.pins.queue.push_back(t);
                 n += 1;
             }
@@ -538,6 +538,7 @@ impl App {
             NoticeAct::RestoreTheme(m) => self.restore_theme(*m),
             NoticeAct::StartOver => self.start_over(),
             NoticeAct::Resume => self.player.play(),
+            NoticeAct::OpenFiles => self.open_lib_tab(LibTab::Files),
         }
     }
 

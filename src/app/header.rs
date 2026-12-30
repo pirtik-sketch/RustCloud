@@ -341,6 +341,7 @@ impl App {
                 t!("Takip edilenler", "Following"),
                 lib(LibTab::Following),
             );
+            item(ui, Icon::Folder, t!("Dosyalarım", "My files"), lib(LibTab::Files));
             item(
                 ui,
                 Icon::Download,

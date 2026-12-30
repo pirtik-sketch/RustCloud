@@ -1,5 +1,6 @@
 //! Rust, sc.rs, SoundCloud api-v2 istemcisi (web player'ın API'si) — ureq + std thread, tokio yok
 
+use crate::files;
 use crate::util::{
     downsample_max, find_client_id, fmt_count, join_url, master_variant, parse_media_playlist, script_urls,
     stream_score, strip_query_param,
@@ -99,7 +100,7 @@ pub struct Media {
     pub transcodings: Vec<Transcoding>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Track {
     pub id: u64,
     pub title: Option<String>,
@@ -182,8 +183,17 @@ impl Track {
 
     pub fn transcoding_badge(&self) -> String {
         self.pick_transcoding()
-            .map(|t| crate::util::format_badge(t.preset.as_deref().unwrap_or(""), t.protocol()))
+            .map(|t| match t.preset.as_deref().unwrap_or("") {
+                // dosyada etiketi okurken yazılır: "FLAC 44,1 kHz"
+                p if self.is_file() => p.to_owned(),
+                p => crate::util::format_badge(p, t.protocol()),
+            })
             .unwrap_or_default()
+    }
+
+    /// Bilgisayardaki bir dosya mı (files.rs)
+    pub fn is_file(&self) -> bool {
+        files::is_file(self.id)
     }
 
     pub fn title(&self) -> &str {
@@ -247,6 +257,9 @@ impl Track {
             .artwork_url
             .as_deref()
             .or_else(|| self.user.as_ref().and_then(|u| u.avatar_url.as_deref()))?;
+        if base.starts_with(files::ART) {
+            return Some(base.to_owned());
+        }
         Some(base.replacen("-large.", &format!("-{size}."), 1))
     }
 
@@ -648,6 +661,10 @@ impl Sc {
     }
 
     pub fn get_bytes(&self, url: &str) -> Res<Vec<u8>> {
+        // bilgisayardaki kapak
+        if let Some(path) = url.strip_prefix(files::ART) {
+            return std::fs::read(path).map_err(es);
+        }
         let resp = self.agent.get(url).call().map_err(es)?;
         let mut buf = Vec::new();
         resp.into_reader()
@@ -735,6 +752,11 @@ impl Sc {
 
     /// Otomatik oynatma için benzer parçalar
     pub fn related(&self, track: u64) -> Res<Vec<Track>> {
+        // bilgisayardaki dosyanın benzerleri, SoundCloud'daki karşılığınınkilerdir
+        let track = match files::is_file(track) {
+            true => files::twin(self, track)?.id,
+            false => track,
+        };
         let page: Page = self.api(&format!("{API_URL}/tracks/{track}/related"), &[("limit", "30")])?;
         Ok(tracks_from(page.collection))
     }
@@ -1070,6 +1092,9 @@ impl Sc {
 
     /// Parça yorumları (en yeniler önce); devamı için next_href
     pub fn comments(&self, track: u64) -> Res<(Vec<Comment>, Option<String>)> {
+        if files::is_file(track) {
+            return Ok((Vec::new(), None));
+        }
         let page: Page = self.api(
             &format!("{API_URL}/tracks/{track}/comments"),
             &[
@@ -1129,8 +1154,15 @@ impl Sc {
 
     /// Birçok parça, verilen sırada; artık ulaşılamayanlar atlanır
     pub fn tracks_by_ids(&self, ids: &[u64]) -> Res<Vec<Track>> {
-        let stub = |id: &u64| serde_json::from_value(serde_json::json!({ "id": id })).ok();
-        self.fill_stubs(ids.iter().filter_map(stub).collect())
+        // bilgisayardaki dosyalar SoundCloud'a sorulmaz; artık bilinmeyenler atlanır
+        let find = |id: &u64| match files::is_file(*id) {
+            true => files::known(*id),
+            false => Some(Track {
+                id: *id,
+                ..Track::default()
+            }),
+        };
+        self.fill_stubs(ids.iter().filter_map(find).collect())
     }
 
     pub fn track_by_id(&self, id: u64) -> Res<Track> {
@@ -1287,6 +1319,9 @@ impl Sc {
 
     /// wave.sndcdn.com JSON → 0..1 arası `buckets` değer.
     pub fn waveform(&self, url: &str, buckets: usize) -> Res<Vec<f32>> {
+        if let Some(path) = url.strip_prefix(files::WAVE) {
+            return files::wave(std::path::Path::new(path), buckets);
+        }
         #[derive(Deserialize)]
         struct Wave {
             #[serde(default)]

@@ -347,18 +347,19 @@ impl App {
             {
                 acts.push(Act::NewLocal(self.page.tracks.clone()));
             }
-            if btn(
-                ui,
-                &mut x,
-                Icon::Share,
-                t!("Bağlantı", "Copy link"),
-                false,
-                "copy",
-            )
-            .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
-            .clicked()
+            if link.is_some()
+                && btn(
+                    ui,
+                    &mut x,
+                    Icon::Share,
+                    t!("Bağlantı", "Copy link"),
+                    false,
+                    "copy",
+                )
+                .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
+                .clicked()
             {
-                acts.push(Act::Copy(link.clone().unwrap_or_else(|| self.page.title.clone())));
+                acts.push(Act::Copy(link.clone().unwrap_or_default()));
             }
             if link.is_some()
                 && btn(ui, &mut x, Icon::Forward, "", false, "open")

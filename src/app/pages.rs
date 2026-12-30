@@ -60,6 +60,8 @@ pub(super) enum Act {
     PlayFrom(Box<Track>, u64),
     /// uzun kayıtta kalınan yeri unut
     ForgetPlace(u64),
+    /// bilgisayardaki dosyayı klasöründe göster
+    Reveal(Track),
 }
 
 impl App {
@@ -150,6 +152,11 @@ impl App {
                     self.save_settings();
                 }
                 Act::ExportLocal(id) => self.export_local(id),
+                Act::Reveal(t) => {
+                    if let Some(p) = crate::files::path_of(&t) {
+                        crate::files::reveal(&p);
+                    }
+                }
             }
         }
     }
@@ -710,21 +717,23 @@ impl App {
         {
             acts.push(Act::AddQueue(t.clone()));
         }
-        let reposts = t.reposts_count.map(fmt_count).unwrap_or_default();
-        if small_btn(ui, &mut bx, by, Icon::Repost, &reposts, false, b_rep)
-            .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
-            .clicked()
-        {
-            acts.push(Act::Open(
-                t.permalink_url.clone(),
-                t!("Yeniden paylaşmak", "repost it"),
-            ));
-        }
-        if small_btn(ui, &mut bx, by, Icon::Share, "", false, b_share)
-            .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
-            .clicked()
-        {
-            acts.push(Act::Copy(t.permalink_url.clone().unwrap_or_default()));
+        if !t.is_file() {
+            let reposts = t.reposts_count.map(fmt_count).unwrap_or_default();
+            if small_btn(ui, &mut bx, by, Icon::Repost, &reposts, false, b_rep)
+                .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
+                .clicked()
+            {
+                acts.push(Act::Open(
+                    t.permalink_url.clone(),
+                    t!("Yeniden paylaşmak", "repost it"),
+                ));
+            }
+            if small_btn(ui, &mut bx, by, Icon::Share, "", false, b_share)
+                .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
+                .clicked()
+            {
+                acts.push(Act::Copy(t.permalink_url.clone().unwrap_or_default()));
+            }
         }
         let more = small_btn(ui, &mut bx, by, Icon::More, "", false, b_more);
         let popup = ui.id().with(("more_pop", t.id, i));
@@ -1366,7 +1375,7 @@ impl App {
                 t!("Çevrimdışı kopyayı sil", "Remove offline copy"),
                 Act::Unpin(t.id),
             );
-        } else if t.is_playable() && !t.is_preview() {
+        } else if t.is_playable() && !t.is_preview() && !t.is_file() {
             item(
                 ui,
                 t!("Çevrimdışı sakla", "Save for offline"),
@@ -1415,11 +1424,9 @@ impl App {
                     ui.close_menu();
                 }
             };
-            copy(
-                ui,
-                t!("Şarkı bağlantısı", "Song link"),
-                t.permalink_url.clone().unwrap_or_default(),
-            );
+            if let Some(u) = &t.permalink_url {
+                copy(ui, t!("Şarkı bağlantısı", "Song link"), u.clone());
+            }
             copy(
                 ui,
                 t!("Sanatçı — Şarkı", "Artist — Song"),
@@ -1428,6 +1435,13 @@ impl App {
             copy(ui, t!("Şarkı adı", "Song title"), t.title().to_owned());
         });
         ui.separator();
+        if t.is_file() {
+            if ui.button(t!("Dosyanın yerini aç", "Show in folder")).clicked() {
+                acts.push(Act::Reveal(t.clone()));
+                ui.close_menu();
+            }
+            return;
+        }
         let web = if t.is_downloadable() {
             t!(
                 "SoundCloud'da aç (sanatçı indirmeye açmış)",

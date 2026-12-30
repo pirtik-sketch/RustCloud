@@ -351,36 +351,38 @@ impl App {
         {
             acts.push(Act::Radio(t.clone()));
         }
-        if small_btn(
-            ui,
-            &mut x,
-            y,
-            Icon::Repost,
-            &t.reposts_count.map(fmt_count).unwrap_or_default(),
-            false,
-            ui.id().with("ta_rep"),
-        )
-        .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
-        .clicked()
-        {
-            acts.push(Act::Open(
-                t.permalink_url.clone(),
-                t!("Yeniden paylaşmak", "repost it"),
-            ));
-        }
-        if small_btn(
-            ui,
-            &mut x,
-            y,
-            Icon::Share,
-            t!("Paylaş", "Share"),
-            false,
-            ui.id().with("ta_share"),
-        )
-        .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
-        .clicked()
-        {
-            acts.push(Act::Copy(t.permalink_url.clone().unwrap_or_default()));
+        if !t.is_file() {
+            if small_btn(
+                ui,
+                &mut x,
+                y,
+                Icon::Repost,
+                &t.reposts_count.map(fmt_count).unwrap_or_default(),
+                false,
+                ui.id().with("ta_rep"),
+            )
+            .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
+            .clicked()
+            {
+                acts.push(Act::Open(
+                    t.permalink_url.clone(),
+                    t!("Yeniden paylaşmak", "repost it"),
+                ));
+            }
+            if small_btn(
+                ui,
+                &mut x,
+                y,
+                Icon::Share,
+                t!("Paylaş", "Share"),
+                false,
+                ui.id().with("ta_share"),
+            )
+            .on_hover_text(t!("Bağlantıyı kopyala", "Copy link"))
+            .clicked()
+            {
+                acts.push(Act::Copy(t.permalink_url.clone().unwrap_or_default()));
+            }
         }
         if small_btn(
             ui,
@@ -395,32 +397,34 @@ impl App {
         {
             acts.push(Act::AddQueue(t.clone()));
         }
-        // yorum yaz: SoundCloud'da açılır; çalıyorsa o anki saniye panoya kopyalanır
-        let is_cur = self.current_id() == Some(t.id);
-        let tip = if is_cur {
-            t!(
-                "SoundCloud'da açar ve şu anki zamanı panoya kopyalar",
-                "Opens SoundCloud and copies the current time to the clipboard"
+        if !t.is_file() {
+            // yorum yaz: SoundCloud'da açılır; çalıyorsa o anki saniye panoya kopyalanır
+            let is_cur = self.current_id() == Some(t.id);
+            let tip = if is_cur {
+                t!(
+                    "SoundCloud'da açar ve şu anki zamanı panoya kopyalar",
+                    "Opens SoundCloud and copies the current time to the clipboard"
+                )
+            } else {
+                t!("Yorumunu SoundCloud'da yaz", "Write your comment on SoundCloud")
+            };
+            if small_btn(
+                ui,
+                &mut x,
+                y,
+                Icon::Comment,
+                t!("Yorum yaz", "Write a comment"),
+                false,
+                ui.id().with("ta_comment"),
             )
-        } else {
-            t!("Yorumunu SoundCloud'da yaz", "Write your comment on SoundCloud")
-        };
-        if small_btn(
-            ui,
-            &mut x,
-            y,
-            Icon::Comment,
-            t!("Yorum yaz", "Write a comment"),
-            false,
-            ui.id().with("ta_comment"),
-        )
-        .on_hover_text(tip)
-        .clicked()
-        {
-            if is_cur {
-                ui.ctx().copy_text(fmt_time(self.pos_ms()));
+            .on_hover_text(tip)
+            .clicked()
+            {
+                if is_cur {
+                    ui.ctx().copy_text(fmt_time(self.pos_ms()));
+                }
+                acts.push(Act::Open(t.permalink_url.clone(), t!("Yorum yazmak", "comment")));
             }
-            acts.push(Act::Open(t.permalink_url.clone(), t!("Yorum yazmak", "comment")));
         }
         let more = small_btn(ui, &mut x, y, Icon::More, "", false, ui.id().with("ta_more"));
         let popup = ui.id().with("ta_more_pop");
@@ -507,6 +511,10 @@ impl App {
             self.track_chapters(ui, t, &l, acts);
         }
         ui.add_space(24.0);
+        if t.is_file() {
+            self.file_facts(ui, t, acts);
+            return false;
+        }
 
         // yorumlar
         let n = t.comment_count.unwrap_or(self.page.comments.len() as u64);

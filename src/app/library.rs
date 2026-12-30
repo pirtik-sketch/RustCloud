@@ -1,5 +1,5 @@
-//! Rust, app/library.rs, Kitaplık — büyük sekmeler (Genel Bakış, Beğeniler, Listelerim, Takip edilenler, Çevrimdışı,
-//! Geçmiş; SoundCloud hesabı bağlıysa Playlist'ler ve Takipçiler de), kart ızgaraları
+//! Rust, app/library.rs, Kitaplık — büyük sekmeler (Genel Bakış, Beğeniler, Listelerim, Takip edilenler, Dosyalarım,
+//! Çevrimdışı, Geçmiş; SoundCloud hesabı bağlıysa Playlist'ler ve Takipçiler de), kart ızgaraları
 
 use super::home::CARD;
 use super::pages::Act;
@@ -8,13 +8,14 @@ use crate::sc::{Entry, EntryKind, Track};
 use crate::theme;
 use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense};
 
-const TABS: [LibTab; 8] = [
+const TABS: [LibTab; 9] = [
     LibTab::Overview,
     LibTab::Likes,
     LibTab::Local,
     LibTab::Playlists,
     LibTab::Following,
     LibTab::Followers,
+    LibTab::Files,
     LibTab::Offline,
     LibTab::History,
 ];
@@ -34,6 +35,7 @@ fn tab_name(t: LibTab) -> &'static str {
         LibTab::History => t!("Geçmiş", "History"),
         LibTab::Local => t!("Listelerim", "My playlists"),
         LibTab::Offline => t!("Çevrimdışı", "Offline"),
+        LibTab::Files => t!("Dosyalarım", "My files"),
     }
 }
 
@@ -84,6 +86,7 @@ impl App {
             match self.page.lib_tab {
                 LibTab::Overview => self.lib_overview(ui, acts),
                 LibTab::Local => self.lib_local(ui, acts),
+                LibTab::Files => self.files_tab(ui, acts),
                 LibTab::Likes | LibTab::History | LibTab::Offline => near_end = self.lib_tracks(ui, acts),
                 LibTab::Playlists | LibTab::Following | LibTab::Followers => {
                     near_end = self.lib_entries(ui, acts)

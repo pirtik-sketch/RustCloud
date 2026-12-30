@@ -2,7 +2,7 @@
 //! olunmayanları kullanıcıya göster, yerel listeye kaydet. Ayrıca CSV dışa aktarma ve tek dosyalık yedek.
 
 use super::widgets::{self, one_line};
-use super::{App, Msg};
+use super::{App, Msg, View};
 use crate::icons::{self, Icon};
 use crate::import::{self, Match};
 use crate::local::{self, Backup};
@@ -397,6 +397,17 @@ impl App {
     /// Pencereye bırakılan dosyalar: yedekse geri yükle, listeyse içe aktar
     pub(super) fn take_dropped(&mut self, ctx: &egui::Context) {
         let files = ctx.input(|i| i.raw.dropped_files.clone());
+        // ses dosyası ya da klasör: açık listeye, liste açık değilse rafa
+        let music: Vec<_> = files
+            .iter()
+            .filter_map(|f| f.path.clone())
+            .filter(|p| p.is_dir() || crate::files::is_audio(p))
+            .collect();
+        if !music.is_empty() {
+            let list = self.page.local.filter(|_| self.page.view == View::Tracks);
+            self.add_files(music, list, false);
+            return;
+        }
         let Some(f) = files.into_iter().next() else { return };
         let bytes = match (&f.bytes, &f.path) {
             (Some(b), _) => Ok(b.to_vec()),
@@ -447,8 +458,8 @@ impl App {
             r.center(),
             Align2::CENTER_CENTER,
             t!(
-                "Bırak: liste (CSV, M3U, TXT) ya da RustCloud yedeği",
-                "Drop a playlist (CSV, M3U, TXT) or a RustCloud backup"
+                "Bırak: müzik dosyası ya da klasörü, liste (CSV, M3U, TXT) ya da RustCloud yedeği",
+                "Drop music files or folders, a playlist (CSV, M3U, TXT) or a RustCloud backup"
             ),
             theme::bold(22.0),
             p.text,

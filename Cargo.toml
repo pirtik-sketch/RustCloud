@@ -11,7 +11,19 @@ repository = "https://github.com/pirtik-sketch/RustCloud"
 eframe = "0.29"
 # rodio 0.20 yalnızca çıkış/miks için; çözme doğrudan symphonia ile (src/audio.rs)
 rodio = { version = "0.20", default-features = false }
-symphonia = { version = "0.5", default-features = false, features = ["aac", "isomp4", "mp3"] }
+# aac/isomp4/mp3 SoundCloud için, gerisi bilgisayardaki dosyalar için
+symphonia = { version = "0.5", default-features = false, features = [
+    "aac",
+    "isomp4",
+    "mp3",
+    "flac",
+    "alac",
+    "vorbis",
+    "ogg",
+    "pcm",
+    "wav",
+    "aiff",
+] }
 # blocking HTTP + rustls, tokio yok; socks-proxy: ayarlardaki SOCKS5 vekil sunucu
 ureq = { version = "2.10", features = ["json", "socks-proxy"] }
 serde = { version = "1", features = ["derive"] }
@@ -46,6 +58,7 @@ windows = { version = "0.54", features = [
     "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-sys = { version = "0.59", features = [
