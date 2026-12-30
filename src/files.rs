@@ -6,6 +6,7 @@ use crate::audio::{self, Tags};
 use crate::sc::{Format, Media, Publisher, Res, Sc, Track, Transcoding, User};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
@@ -94,6 +95,8 @@ pub struct Shelf {
 pub struct Scan {
     pub done: AtomicUsize,
     pub total: AtomicUsize,
+    /// açılamayan dosya sayısı
+    pub bad: AtomicUsize,
     pub cancel: AtomicBool,
 }
 
@@ -251,6 +254,67 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<Seen>, cancel: &AtomicBool) {
     }
 }
 
+/// Çözücü bir dosyada uygulamayı düşürürse her açılışta yeniden düşülmesin: o an okunanın yolu diskte durur,
+/// aynı dosyada iki kez kalındıysa o dosya artık atlanır
+struct Watch {
+    now: Option<(PathBuf, std::fs::File)>,
+    /// geçen sefer yarıda kalınan dosya ve kaçıncı kez
+    last: (String, u32),
+    skip: Vec<String>,
+}
+
+impl Watch {
+    fn start() -> Self {
+        let mut w = Self {
+            now: None,
+            last: Default::default(),
+            skip: Vec::new(),
+        };
+        let Some(dir) = crate::session::config_dir() else {
+            return w;
+        };
+        let (now, skip) = (dir.join("scan.now"), dir.join("scan.skip"));
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        w.skip = read(&skip).lines().map(str::to_owned).collect();
+        if let Some((n, key)) = read(&now).split_once(' ') {
+            w.last = (key.to_owned(), n.parse().unwrap_or(0));
+            if w.last.1 >= 2 {
+                w.skip.push(key.to_owned());
+                let _ = std::fs::write(&skip, w.skip.join("\n"));
+            }
+        }
+        w.now = std::fs::File::create(&now).ok().map(|f| (now, f));
+        w
+    }
+
+    /// Bu dosyaya geçiliyor; atlanması gerekiyorsa false
+    fn enter(&mut self, s: &Seen) -> bool {
+        // dosya değişirse yeniden denenir
+        let key = format!("{} {}", s.modified, s.path.to_string_lossy());
+        if self.skip.contains(&key) {
+            return false;
+        }
+        let n = if key == self.last.0 { self.last.1 + 1 } else { 1 };
+        if let Some((_, f)) = &mut self.now {
+            let _ = f
+                .rewind()
+                .and_then(|_| f.write_all(format!("{n} {key}").as_bytes()))
+                .and_then(|_| f.stream_position())
+                .and_then(|n| f.set_len(n));
+        }
+        true
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        if let Some((path, f)) = self.now.take() {
+            drop(f);
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Raftaki her şeyi yeniden bak: yeni ve değişen dosyaların etiketleri okunur, gerisi olduğu gibi kalır.
 /// İptal edilirse None.
 pub fn scan(shelf: &Shelf, live: &Scan) -> Option<Vec<Item>> {
@@ -275,6 +339,7 @@ pub fn scan(shelf: &Shelf, live: &Scan) -> Option<Vec<Item>> {
         .filter_map(|i| Some(((name_of(&i.path)?, i.size), i.track.id)))
         .collect();
     let mut folders: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut watch = Watch::start();
     let mut out: Vec<Item> = Vec::with_capacity(found.len());
     for s in &found {
         if live.cancel.load(Relaxed) {
@@ -286,13 +351,15 @@ pub fn scan(shelf: &Shelf, live: &Scan) -> Option<Vec<Item>> {
             _ => {
                 let id = known.map(|i| i.track.id);
                 let id = id.or_else(|| moved.remove(&(name_of(&s.path)?, s.size)));
-                match read(&s.path, id, &mut folders) {
+                let new = watch.enter(s).then(|| read(&s.path, id, &mut folders)).flatten();
+                match new {
                     Some(mut i) => {
                         (i.size, i.modified) = (s.size, s.modified);
                         i
                     }
                     None => {
                         live.done.fetch_add(1, Relaxed);
+                        live.bad.fetch_add(1, Relaxed);
                         continue; // ses değil ya da bozuk
                     }
                 }

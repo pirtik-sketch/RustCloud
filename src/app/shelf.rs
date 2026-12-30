@@ -98,7 +98,7 @@ impl App {
     }
 
     pub(super) fn files_ready(&mut self, items: Option<Box<Vec<files::Item>>>) {
-        self.files.scan = None;
+        let bad = self.files.scan.take().map_or(0, |s| s.bad.load(Relaxed));
         let Some(items) = items else {
             // iptal edildi: eldekiler durur
             self.files.added = Added::default();
@@ -117,13 +117,13 @@ impl App {
         if std::mem::take(&mut self.files.again) {
             self.rescan_files();
         } else {
-            self.files_added(&old);
+            self.files_added(&old, bad);
         }
         self.refresh_files_page();
     }
 
     /// Kullanıcının az önce eklediklerini bildir, istendiyse listeye koy ya da çal
-    fn files_added(&mut self, old: &HashSet<u64>) {
+    fn files_added(&mut self, old: &HashSet<u64>, bad: usize) {
         let a = std::mem::take(&mut self.files.added);
         if !a.loud {
             return;
@@ -168,6 +168,11 @@ impl App {
             tf!("{} dosya zaten rafında", "{} files were already here", n)
         } else {
             tf!("{} dosya eklendi", "{} files added", fresh)
+        };
+        let msg = if bad > 0 && fresh > 0 {
+            tf!("{}, {} dosya açılamadı", "{}, {} couldn't be opened", msg, bad)
+        } else {
+            msg
         };
         self.notify_with(msg, vec![(t!("Dosyalarım", "My files"), NoticeAct::OpenFiles)]);
     }

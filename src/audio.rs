@@ -10,19 +10,25 @@
 use crate::dsp::{soft_limit, Blend, Lane, Pan8d, Resampler, Reverb, Stretch, VocalCut};
 use rodio::source::SeekError;
 use rodio::Source;
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
-use symphonia::core::codecs::{Decoder as SymDecoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::{Decoder as SymDecoder, DecoderOptions, CODEC_TYPE_MP3, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::{MetadataOptions, MetadataRevision, StandardTagKey, StandardVisualKey, Visual};
 use symphonia::core::probe::Hint;
 use symphonia::core::units::TimeBase;
+
+/// Çözücü kütüphanesi bozuk dosyada çökebilir: thread düşmesin, dosya "açılamadı" sayılsın
+fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("ses verisi bozuk".into()))
+}
 
 struct Opened {
     format: Box<dyn FormatReader>,
@@ -85,7 +91,7 @@ struct Dec {
 
 impl Dec {
     fn new(data: Arc<[u8]>) -> Result<Self, String> {
-        let o = open(&data)?;
+        let o = guarded(|| open(&data))?;
         let rate = o.rate.unwrap_or(44_100);
         let total = match (o.n_frames, o.time_base) {
             (Some(n), Some(tb)) => {
@@ -127,6 +133,10 @@ impl Dec {
 
     /// Sonraki paketi çözüp tampona koyar; akış bittiyse false.
     fn refill(&mut self) -> bool {
+        guarded(|| Ok(self.next_part())).unwrap_or(false)
+    }
+
+    fn next_part(&mut self) -> bool {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(p) => p,
@@ -155,6 +165,10 @@ impl Dec {
     /// Yeniden aç, hedefe kadar paketleri çözmeden atla, hedef paketin içinde hizala.
     /// `newer`: bu arada başka bir sarma istendiyse yarıda bırak (uzun kayıtta teker/sürükleme takılmasın)
     fn seek_to(&mut self, target: Duration, newer: impl Fn() -> bool) -> Result<(), String> {
+        guarded(|| self.skip_to(target, newer))
+    }
+
+    fn skip_to(&mut self, target: Duration, newer: impl Fn() -> bool) -> Result<(), String> {
         let o = open(&self.data)?;
         self.format = o.format;
         self.decoder = o.decoder;
@@ -242,6 +256,52 @@ fn copy_out(
     (ch.min(2) as u16, spec.rate)
 }
 
+/// Eski mp3'lerde Türkçe harfler Latin-1 sayılarak yazılmıştır: "Þarký" → "Şarkı".
+/// Bu harflerin gerçekten kullanıldığı dillere (İzlandaca, Çekçe) dokunulmaz.
+fn latin5(v: &str) -> String {
+    let foreign = |c: char| "áéíóúàèìòùæåäãõñøßëïêôÁÉÍÓÚÆÅÄØ".contains(c) || c > 'ÿ';
+    if v.chars().any(foreign) {
+        return v.to_owned();
+    }
+    v.chars()
+        .map(|c| match c {
+            'Þ' => 'Ş',
+            'þ' => 'ş',
+            'Ð' => 'Ğ',
+            'ð' => 'ğ',
+            'Ý' => 'İ',
+            'ý' => 'ı',
+            c => c,
+        })
+        .collect()
+}
+
+fn tidy(v: &str) -> String {
+    let v = v.trim_matches(['\0', ' ', '\n', '\r']);
+    if crate::i18n::en() {
+        v.to_owned()
+    } else {
+        latin5(v)
+    }
+}
+
+/// mp3'ün sonundaki en eski etiket biçimi (ID3v1): parça, sanatçı, albüm
+fn id3v1(path: &std::path::Path) -> Option<[String; 3]> {
+    let mut f = std::fs::File::open(path).ok()?;
+    f.seek(SeekFrom::End(-128)).ok()?;
+    let mut b = [0u8; 128];
+    f.read_exact(&mut b).ok()?;
+    let text = |b: &[u8]| {
+        let b = b.split(|c| *c == 0).next().unwrap_or_default();
+        match std::str::from_utf8(b) {
+            Ok(s) => tidy(s),
+            Err(_) => tidy(&b.iter().map(|c| *c as char).collect::<String>()),
+        }
+    };
+    b.starts_with(b"TAG")
+        .then(|| [text(&b[3..33]), text(&b[33..63]), text(&b[63..93])])
+}
+
 /// Dosyanın etiketleri ve biçimi
 #[derive(Default, Debug)]
 pub struct Tags {
@@ -268,8 +328,7 @@ impl Tags {
             d.parse().unwrap_or(0)
         };
         for t in r.tags() {
-            let v = t.value.to_string();
-            let v = v.trim_matches(['\0', ' ', '\n', '\r']).to_owned();
+            let v = tidy(&t.value.to_string());
             let slot = match t.std_key {
                 Some(StandardTagKey::TrackTitle) => &mut self.title,
                 Some(StandardTagKey::Artist) => &mut self.artist,
@@ -299,8 +358,12 @@ impl Tags {
     }
 }
 
-/// Diskteki ses dosyasının etiketleri, kapağı ve süresi; ses çözülmez
+/// Diskteki ses dosyasının etiketleri, kapağı ve süresi; çalınamayacaksa hata
 pub fn read_tags(path: &std::path::Path) -> Result<Tags, String> {
+    guarded(|| tags_of(path))
+}
+
+fn tags_of(path: &std::path::Path) -> Result<Tags, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mss = MediaSourceStream::new(Box::new(file), MediaSourceStreamOptions::default());
     let ext = path
@@ -322,6 +385,11 @@ pub fn read_tags(path: &std::path::Path) -> Result<Tags, String> {
             t.take(r);
         }
     }
+    if ext == "mp3" && t.title.is_empty() && t.artist.is_empty() {
+        if let Some(v) = id3v1(path) {
+            [t.title, t.artist, t.album] = v;
+        }
+    }
     let track = found
         .format
         .tracks()
@@ -337,17 +405,31 @@ pub fn read_tags(path: &std::path::Path) -> Result<Tags, String> {
         }
         None => n as f64 / rate as f64,
     };
-    let frames = p.n_frames.filter(|n| *n > 0).unwrap_or_else(|| {
-        // süre yazılmamış: paketleri say
-        let mut end = 0;
-        while let Ok(k) = found.format.next_packet() {
-            if k.track_id() == id {
-                end = k.ts() + k.dur();
-            }
+    // süresi yazılmamış ya da kütüphanenin baştaki birkaç paketten kestirdiği dosyada bütün paketler sayılır
+    let guess = ext == "aac" || (p.codec == CODEC_TYPE_MP3 && p.delay.is_none());
+    let known = p.n_frames.filter(|n| *n > 0 && !guess);
+    // çözemediğimiz türler ve ses sanılan başka dosyalar burada elenir
+    let mut dec = symphonia::default::get_codecs()
+        .make(&p, &DecoderOptions::default())
+        .map_err(|e| format!("codec desteklenmiyor: {e}"))?;
+    let (mut good, mut tries, mut end) = (false, 0, 0);
+    while let Ok(k) = found.format.next_packet() {
+        if k.track_id() != id {
+            continue;
         }
-        end
-    });
-    t.ms = (secs(frames) * 1000.0) as u64;
+        end = k.ts() + k.dur();
+        if !good {
+            good = dec.decode(&k).is_ok();
+            tries += 1;
+        }
+        if (good && known.is_some()) || (!good && tries == 16) {
+            break;
+        }
+    }
+    if !good {
+        return Err("ses çözülemedi".into());
+    }
+    t.ms = (secs(known.unwrap_or(end)) * 1000.0) as u64;
     let name = match ext.as_str() {
         "m4a" | "m4b" | "mp4" | "aac" => "AAC".to_owned(),
         "oga" => "OGG".to_owned(),
@@ -1075,5 +1157,29 @@ impl<S: Source<Item = f32>> Source for CueSource<S> {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
         self.inner.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_turkish_tags_are_repaired() {
+        assert_eq!(latin5("Þebnem Ferah - Sil Baþtan"), "Şebnem Ferah - Sil Baştan");
+        assert_eq!(
+            latin5("Ýki Yabancý, ýþýk ve daðlar"),
+            "İki Yabancı, ışık ve dağlar"
+        );
+        for fine in ["Með suð í eyrum", "Dvořák / Novotný", "Şarkı", "Björk", "plain"] {
+            assert_eq!(latin5(fine), fine);
+        }
+    }
+
+    #[test]
+    fn a_crash_in_the_decoder_is_an_error() {
+        assert_eq!(guarded(|| Ok(3)), Ok(3));
+        assert!(guarded::<()>(|| panic!("bozuk")).is_err());
+        assert!(Dec::new(Arc::from([0u8; 64])).is_err());
     }
 }
