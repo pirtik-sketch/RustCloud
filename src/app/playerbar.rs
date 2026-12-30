@@ -1,6 +1,7 @@
 //! Rust, app/playerbar.rs, soundcloud.com tarzı alt çubuk — solda kontroller, ortada süre + dalga formlu zaman çizgisi,
 //! sağda çalan parça (kapak, başlık, kalp, "+") ve araçlar; en sağ altta ekolayzer düğmesi
 
+use super::airpanel::air_icon;
 use super::eqpanel::SoundTab;
 use super::header::CONTENT_MAX;
 use super::now::NowTab;
@@ -39,7 +40,8 @@ impl App {
                 let viz = self.settings.bar_viz != BarViz::Off && self.current().is_some();
                 let tools_w = if wide { 262.0 } else { 178.0 }
                     + if viz { 70.0 } else { 0.0 }
-                    + if self.sleep != Sleep::Off { 32.0 } else { 0.0 };
+                    + if self.sleep != Sleep::Off { 32.0 } else { 0.0 }
+                    + if self.air_now().is_some() { 32.0 } else { 0.0 };
                 let info_w = (r.width() * 0.25).clamp(218.0, 380.0);
                 let tools = Rect::from_min_max(pos2(r.right() - tools_w, r.top()), r.max);
                 let info = Rect::from_min_max(
@@ -568,6 +570,16 @@ impl App {
         }
         self.speed_button(ui);
         self.more_button(ui);
+        if let Some(a) = self.air_now() {
+            let tip = t!("Ortam sesleri açık", "Ambience is on");
+            let open = self.sound == Some(SoundTab::Air);
+            if icons::button(ui, air_icon(a), 30.0, true)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.sound = (!open).then_some(SoundTab::Air);
+            }
+        }
         if self.sleep != Sleep::Off {
             self.sleep_icon(ui);
         }
@@ -659,6 +671,7 @@ impl App {
                     (4, Icon::Repeat, t!("A-B tekrar (Ctrl+B)", "A-B repeat (Ctrl+B)")),
                     (5, Icon::Radio, t!("Bu parçadan radyo", "Radio from this track")),
                     (8, Icon::Mic, t!("Karaoke", "Karaoke")),
+                    (10, Icon::Drop, t!("Ortam sesleri", "Ambience")),
                     (6, Icon::People, t!("Birlikte dinle", "Listen together")),
                     (
                         7,
@@ -724,6 +737,7 @@ impl App {
             6 => self.jam.open = true,
             8 => self.open_karaoke(),
             9 => self.set_pill(true),
+            10 => self.sound = Some(SoundTab::Air),
             7 => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

@@ -1,20 +1,9 @@
-//! Rust, snow.rs, "Kar" temasının manzarası — yağan kar, altta karlı tepeler ve çamlar. Hepsi hesapla çizilir, resim
-//! dosyası yok. Her tanenin yeri yalnızca zamana bağlıdır: saklanan durum yoktur, zaman durursa kar havada asılı kalır.
+//! Rust, scene/snow.rs, "Kar" manzarası — yağan kar, altta karlı tepeler ve çamlar
 
+use super::{dir, ground, pick, pine, ridge, soft_dot, View};
 use crate::theme::film;
 use eframe::egui::{pos2, vec2, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke};
 use std::f32::consts::TAU;
-
-/// Bu görünümde kar yağar
-pub const LOOK: &str = "snow";
-
-/// Tanenin değişmeyen özelliklerinden biri, 0..1
-fn pick(i: u32, salt: u32) -> f32 {
-    let mut x = i.wrapping_mul(0x9e37_79b1) ^ salt.wrapping_mul(0x85eb_ca6b);
-    x = (x ^ (x >> 15)).wrapping_mul(0x2c1b_3c6d);
-    x = (x ^ (x >> 12)).wrapping_mul(0x297a_2d39);
-    ((x ^ (x >> 15)) >> 8) as f32 / (1u32 << 24) as f32
-}
 
 #[derive(Clone, Copy, Debug)]
 struct Flake {
@@ -47,24 +36,11 @@ fn flake(i: u32, area: Rect, time: f32) -> Flake {
     }
 }
 
-/// Ortası dolu, kenarı eriyen yuvarlak
-fn soft_dot(m: &mut Mesh, c: Pos2, r: f32, color: Color32) {
-    const SIDES: u32 = 10;
-    let mid = m.vertices.len() as u32;
-    m.colored_vertex(c, color);
-    for k in 0..SIDES {
-        let a = k as f32 / SIDES as f32 * TAU;
-        m.colored_vertex(c + vec2(a.cos(), a.sin()) * r, Color32::TRANSPARENT);
-        m.add_triangle(mid, mid + 1 + k, mid + 1 + (k + 1) % SIDES);
-    }
-}
-
 /// Altı kollu kar kristali
 fn crystal(p: &Painter, f: &Flake, r: f32, color: Color32) {
     let s = Stroke::new(1.1_f32, color);
     for k in 0..6 {
         let a = f.turn + k as f32 / 6.0 * TAU;
-        let dir = |a: f32| vec2(a.cos(), a.sin());
         p.line_segment([f.at, f.at + dir(a) * r], s);
         let knee = f.at + dir(a) * r * 0.55;
         for side in [-0.9, 0.9] {
@@ -94,70 +70,28 @@ fn flakes(p: &Painter, r: Rect, time: f32, dark: bool) {
     p.add(Shape::mesh(m));
 }
 
-/// Tepenin `x`teki üst çizgisi
-fn ridge(x: f32, base: f32, height: f32, k: f32) -> f32 {
-    base - height * (0.5 + 0.3 * (x * 0.0047 + k * 2.1).sin() + 0.2 * (x * 0.0113 + k * 4.7).sin())
-}
-
-fn hill(p: &Painter, r: Rect, base: f32, height: f32, k: f32, top: Color32, foot: Color32) {
-    let mut m = Mesh::default();
-    let steps = (r.width() / 14.0).ceil().max(1.0) as u32;
-    for i in 0..=steps {
-        let x = r.left() + r.width() * i as f32 / steps as f32;
-        let y = ridge(x, base, height, k);
-        // en üstteki ince geçiş kenarı yumuşatır
-        m.colored_vertex(pos2(x, y - 1.5), Color32::TRANSPARENT);
-        m.colored_vertex(pos2(x, y), top);
-        m.colored_vertex(pos2(x, r.bottom()), foot);
-        if i > 0 {
-            let b = i * 3;
-            for q in 0..2 {
-                m.add_triangle(b - 3 + q, b + q, b - 2 + q);
-                m.add_triangle(b + q, b + 1 + q, b - 2 + q);
-            }
-        }
-    }
-    p.add(Shape::mesh(m));
-}
-
-fn pine(p: &Painter, foot: Pos2, h: f32, tree: Color32, snow: Color32) {
-    let mut m = Mesh::default();
-    let mut tri = |a: Pos2, b: Pos2, c: Pos2, color: Color32| {
-        let n = m.vertices.len() as u32;
-        for v in [a, b, c] {
-            m.colored_vertex(v, color);
-        }
-        m.add_triangle(n, n + 1, n + 2);
-    };
-    for k in 0..4 {
-        // alttan üste daralan dört kat, her katın tepesinde kar
-        let t = k as f32 / 4.0;
-        let (w, y) = (h * 0.27 * (1.0 - t * 0.72), foot.y - h * (0.08 + t * 0.62));
-        let tip = pos2(foot.x, y - h * 0.32);
-        let (l, r) = (pos2(foot.x - w, y), pos2(foot.x + w, y));
-        tri(tip, l, r, tree);
-        tri(tip, tip + (l - tip) * 0.5, tip + (r - tip) * 0.36, snow);
-    }
-    p.add(Shape::mesh(m));
-}
-
-/// Manzaranın tamamı. `floor`: alt çubuğun üst kenarı; kar oraya birikir.
-pub fn paint(p: &Painter, r: Rect, floor: f32, time: f32, dark: bool) {
-    // mini oynatıcı ve köşe hapında yalnızca kar
-    if r.height() > 400.0 {
-        let c = Color32::from_rgb;
-        let (far, near, tree, cap) = if dark {
-            (c(74, 104, 152), c(150, 182, 224), c(16, 32, 54), c(150, 180, 220))
+/// `v.floor`: alt çubuğun üst kenarı; kar oraya birikir
+pub fn paint(p: &Painter, v: &View) {
+    let r = v.rect;
+    if v.has_land() {
+        let (far, near, tree, cap) = if v.dark {
+            (
+                v.land(74, 104, 152),
+                v.land(150, 182, 224),
+                v.land(16, 32, 54),
+                v.land(150, 180, 220),
+            )
         } else {
             (
-                c(188, 212, 240),
-                c(255, 255, 255),
-                c(110, 146, 184),
-                c(250, 253, 255),
+                v.land(188, 212, 240),
+                Color32::WHITE,
+                v.land(110, 146, 184),
+                v.land(250, 253, 255),
             )
         };
-        let ka = |a: u8| if dark { a } else { a.saturating_add(50) };
-        hill(p, r, floor + 4.0, 92.0, 1.0, film(far, ka(84)), film(far, ka(30)));
+        let ka = |a: u8| if v.dark { a } else { a.saturating_add(50) };
+        let back = |x: f32| ridge(x, v.floor + 4.0, 92.0, 1.0);
+        ground(p, r, back, film(far, ka(84)), film(far, ka(30)));
         let n = (r.width() / 74.0) as u32;
         for i in 0..n {
             // kümeler: arada boşluklar kalsın
@@ -165,26 +99,28 @@ pub fn paint(p: &Painter, r: Rect, floor: f32, time: f32, dark: bool) {
                 continue;
             }
             let x = r.left() + (i as f32 + 0.15 + 0.7 * pick(i, 21)) * 74.0;
-            let y = ridge(x, floor + 4.0, 92.0, 1.0) + 7.0;
-            let h = 30.0 + 38.0 * pick(i, 22);
-            pine(p, pos2(x, y), h, film(tree, 190), film(cap, 150));
+            let mut m = Mesh::default();
+            pine(
+                &mut m,
+                pos2(x, back(x) + 7.0),
+                30.0 + 38.0 * pick(i, 22),
+                film(tree, 190),
+                Some(film(cap, 150)),
+            );
+            p.add(Shape::mesh(m));
         }
-        hill(
+        ground(
             p,
             r,
-            floor + 6.0,
-            40.0,
-            3.0,
+            |x| ridge(x, v.floor + 6.0, 40.0, 3.0),
             film(near, ka(150)),
             film(near, ka(60)),
         );
     }
-    flakes(p, r, time, dark);
+    flakes(p, r, v.time, v.dark);
 }
 
-/// Tema kartındaki küçük önizleme
 pub fn preview(p: &Painter, r: Rect, dark: bool) {
-    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
     let color = if dark {
         Color32::WHITE
     } else {

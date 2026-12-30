@@ -537,6 +537,7 @@ impl App {
             NoticeAct::Listen(url) => self.open_on_soundcloud(url, t!("Dinlemek", "listen")),
             NoticeAct::RestoreTheme(m) => self.restore_theme(*m),
             NoticeAct::StartOver => self.start_over(),
+            NoticeAct::Resume => self.player.play(),
         }
     }
 

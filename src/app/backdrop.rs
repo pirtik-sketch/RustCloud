@@ -1,9 +1,9 @@
 //! Rust, app/backdrop.rs, pencerenin arkasındaki bulanık kapak — çalan parça değişince yumuşakça geçer, müzikle hafifçe
-//! nefes alır. Kapağın canlı rengi istenirse vurgu rengi olur.
+//! nefes alır. Kapağın canlı rengi istenirse vurgu rengi olur. Önünde temanın manzarası (scene) yaşar.
 
 use super::{App, Msg};
 use crate::ambient;
-use crate::snow;
+use crate::scene::{self, Scene};
 use crate::theme;
 use crate::themes;
 use eframe::egui::{self, Color32};
@@ -22,9 +22,9 @@ pub(super) struct Backdrop {
     phase: f32,
     pulse: f32,
     last: Option<Instant>,
-    /// "Kar" temasında kaç saniyedir yağıyor
-    snow: f32,
-    snow_last: Option<Instant>,
+    /// manzara kaç saniyedir hareket ediyor
+    scene_time: f64,
+    scene_last: Option<Instant>,
 }
 
 impl Backdrop {
@@ -113,26 +113,41 @@ impl App {
     /// Panellerden önce, en alttaki katmana çizilir. `strong`: Şimdi Çalan ekranı (daha canlı)
     pub(super) fn paint_backdrop(&mut self, ctx: &egui::Context, strong: bool) {
         self.paint_sky(ctx, strong);
-        if self.settings.look != snow::LOOK {
-            return;
-        }
-        let now = Instant::now();
-        let dt = self.backdrop.snow_last.replace(now).map_or(0.0, |l| {
-            // pencere arkadayken durdu: dönünce taneler sıçramasın
-            now.duration_since(l).as_secs_f32().min(0.1)
-        });
-        if self.snowing() {
-            self.backdrop.snow += dt;
-        }
-        let r = ctx.screen_rect();
-        let floor = r.bottom() - super::playerbar::bar_h();
-        let painter = ctx.layer_painter(egui::LayerId::background());
-        snow::paint(&painter, r, floor, self.backdrop.snow, theme::p().dark);
+        self.paint_scene(ctx);
+        self.party_sky(ctx);
     }
 
-    /// Kar şu an yağıyor mu; pencere arkadayken ve arka plan hareketi kapalıyken havada asılı durur
-    pub(super) fn snowing(&self) -> bool {
-        self.settings.look == snow::LOOK && self.settings.ambient_motion && self.was_focused
+    fn paint_scene(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.scene() else { return };
+        let now = Instant::now();
+        let dt = self.backdrop.scene_last.replace(now).map_or(0.0, |l| {
+            // pencere arkadayken durdu: dönünce taneler sıçramasın
+            now.duration_since(l).as_secs_f64().min(0.1)
+        });
+        if self.scene_moves() {
+            self.backdrop.scene_time += dt;
+        }
+        let (r, p) = (ctx.screen_rect(), theme::p());
+        let own = Scene::of_look(&self.settings.look) == Some(s);
+        let view = scene::View {
+            rect: r,
+            floor: r.bottom() - super::playerbar::bar_h(),
+            // f32'nin duyarlığı günlerce açık kalınca yetmez: on saatte bir baştan
+            time: (self.backdrop.scene_time % 36_000.0) as f32,
+            dark: p.dark,
+            blend: (!own).then_some(p.bg),
+        };
+        scene::paint(s, &ctx.layer_painter(egui::LayerId::background()), &view);
+    }
+
+    /// Arkada görünecek manzara
+    pub(super) fn scene(&self) -> Option<Scene> {
+        Scene::chosen(&self.settings.look, &self.settings.scene)
+    }
+
+    /// Manzara şu an hareket ediyor mu; pencere arkadayken ve arka plan hareketi kapalıyken donar
+    pub(super) fn scene_moves(&self) -> bool {
+        self.scene().is_some() && self.settings.ambient_motion && self.was_focused
     }
 
     fn paint_sky(&mut self, ctx: &egui::Context, strong: bool) {
@@ -155,6 +170,7 @@ impl App {
         } else {
             0.0
         };
+        let scene = self.scene().is_some();
         let b = &mut self.backdrop;
         let dt = b
             .last
@@ -182,8 +198,8 @@ impl App {
                 b.phase,
                 theme::glow_strength(p.dark) * 1.6,
             );
-            // kar manzarasında kapak yalnızca hafif bir renk verir
-            if self.settings.look == snow::LOOK {
+            // manzara varken kapak yalnızca hafif bir renk verir
+            if scene {
                 0.3
             } else {
                 0.55

@@ -1,9 +1,11 @@
 //! Rust, app/palette.rs, komut paleti (Ctrl+K) — sayfalar, işlemler, listeler ve arama tek kutuda; Enter ilk sonucu çalıştırır
 
+use super::airpanel::air_icon;
 use super::eqpanel::SoundTab;
 use super::now::NowTab;
 use super::widgets;
 use super::{App, LibTab, Sleep};
+use crate::ambience::Air;
 use crate::icons::{self, Icon};
 use crate::lyrics::norm;
 use crate::theme;
@@ -58,6 +60,8 @@ enum Cmd {
     Pill,
     Recap,
     AutoDj,
+    NewYear,
+    Air(Air),
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -206,6 +210,20 @@ impl App {
             "nightcore slowed reverb 8d ton pitch vokal",
             Cmd::Sound(SoundTab::Fx),
         );
+        add(
+            Icon::Drop,
+            t!("Ortam sesleri", "Ambience"),
+            "yagmur somine ruzgar deniz gece plak rain fire",
+            Cmd::Sound(SoundTab::Air),
+        );
+        for a in Air::ALL {
+            let name = if self.air_plays(a) {
+                tf!("Ortam: {} kapat", "Ambience: {} off", a.name())
+            } else {
+                tf!("Ortam: {} aç", "Ambience: {} on", a.name())
+            };
+            add(air_icon(a), &name, "ses arka plan", Cmd::Air(a));
+        }
         for (k, name) in [
             (0u8, t!("Efekt: normal", "Effect: normal")),
             (1, "Slowed + reverb"),
@@ -317,6 +335,12 @@ impl App {
             t!("Yılın özeti", "Year in review"),
             "2026 recap wrapped",
             Cmd::Recap,
+        );
+        add(
+            Icon::Sparkle,
+            t!("Yılbaşı gösterisi", "New Year fireworks"),
+            "mutlu yillar havai fisek 2027 party",
+            Cmd::NewYear,
         );
         add(
             Icon::Refresh,
@@ -635,6 +659,8 @@ impl App {
             Cmd::Karaoke => self.open_karaoke(),
             Cmd::Pill => self.set_pill(true),
             Cmd::Recap => self.open_recap(None),
+            Cmd::NewYear => self.rehearse_new_year(),
+            Cmd::Air(a) => self.toggle_air(a),
             Cmd::AutoDj => {
                 let on = !self.settings.auto_dj;
                 self.set_auto_dj(on);

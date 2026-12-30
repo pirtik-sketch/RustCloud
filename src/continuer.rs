@@ -4,9 +4,11 @@
 //! 2) pencere gizliyken (tepsi) arayüz çalışmasa da parça bitince sıradakine geçer;
 //! 3) kullanıcı başka pencereye bakarken parça değişince bildirim ister.
 
+use crate::newyear;
 use crate::notify::Notifier;
 use crate::player::Player;
 use crate::sc::{Sc, Track};
+use crate::stats::local_now;
 use crate::util::pick_next;
 use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex};
@@ -54,6 +56,12 @@ pub struct Shared {
     pub normalize: bool,
     /// parça değişince bildirim gösterilsin
     pub notify: bool,
+    /// uyku zamanlayıcısının vakti; arayüz uyuyorsa burada durdurulur
+    pub sleep_at: Option<Instant>,
+    /// müzik burada durduruldu; arayüz uyanınca haberi alır
+    pub slept: bool,
+    /// gece yarısı yeni yıla girilince haber verilsin
+    pub new_year: bool,
     /// kullanıcı şu an uygulamaya bakıyor
     pub focused: bool,
 }
@@ -80,6 +88,9 @@ impl Continuer {
             cache_keep: 0,
             normalize: false,
             notify: false,
+            sleep_at: None,
+            slept: false,
+            new_year: false,
             focused: true,
         }));
         let s = shared.clone();
@@ -103,9 +114,35 @@ fn pick(sh: &Shared, cur: usize, ended_or_auto: bool) -> Option<usize> {
 fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifier) {
     // bildirimi gösterilmiş (ya da gerek görülmemiş) son parça
     let mut told = 0u64;
+    let mut clock = local_now();
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let st = player.status();
+
+        // --- uyku zamanlayıcısı, pencere gizliyken
+        let asleep = {
+            let mut sh = shared.lock().unwrap();
+            let due = sh.sleep_at.is_some_and(|t| Instant::now() >= t);
+            let due = due && sh.ui_alive.elapsed() >= UI_STALE;
+            if due {
+                sh.sleep_at = None;
+                sh.slept = true;
+            }
+            due
+        };
+        if asleep {
+            player.pause();
+            player.air().set_mode(false, false);
+        }
+
+        // --- gece yarısı: pencere arkadaysa ya da gizliyse yeni yılı bildirimle kutla
+        let before = std::mem::replace(&mut clock, local_now());
+        if let Some(year) = newyear::turned(before, clock) {
+            let sh = shared.lock().unwrap();
+            if sh.new_year && (!sh.focused || sh.ui_alive.elapsed() >= UI_STALE) {
+                notifier.new_year(year);
+            }
+        }
 
         // --- 1) ses thread'i hazırlanan parçaya geçtiyse benimse
         {

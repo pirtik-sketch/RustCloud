@@ -1,5 +1,6 @@
 //! Rust, settings.rs, kalıcı ayarlar — oturum dosyasıyla aynı klasörde settings.json
 
+use crate::ambience;
 use crate::eq::EqConfig;
 use crate::i18n::LangPref;
 use crate::themes::{self, MyTheme};
@@ -126,6 +127,18 @@ pub struct Settings {
     pub ambient: bool,
     /// arka plan yavaşça süzülsün, müzikle nefes alsın
     pub ambient_motion: bool,
+    /// arkadaki manzara (scene): boş = temanınki, "off" = yok
+    pub scene: String,
+    /// müziğin altındaki ortam seslerinin düzeyleri (ambience::Air sırasıyla), 0..1
+    pub air: Vec<f32>,
+    pub air_on: bool,
+    /// ortam sesleri müzik dururken de sürsün
+    pub air_alone: bool,
+    /// kulaklık çıkınca duraklat
+    pub pause_unplugged: bool,
+    /// yılbaşı gecesi sürprizi ve kutlaması görülen son yıl
+    pub new_year: bool,
+    pub new_year_seen: i64,
     /// vurgu rengi çalan kapaktan alınsın
     pub accent_art: bool,
     /// arayüz büyüklüğü (1 = %100)
@@ -215,6 +228,13 @@ impl Default for Settings {
             glow: true,
             ambient: true,
             ambient_motion: true,
+            scene: String::new(),
+            air: vec![0.0; ambience::COUNT],
+            air_on: true,
+            air_alone: false,
+            pause_unplugged: true,
+            new_year: true,
+            new_year_seen: 0,
             accent_art: false,
             zoom: 1.0,
             start_page: StartPage::Home,
@@ -303,6 +323,11 @@ impl Settings {
             self.pan8d_rate = 0.12;
         }
         fix(&mut self.pan8d_rate, 0.02, 1.0, 0.12);
+        // yeni sesler eklenince ya da dosya elle bozulunca
+        self.air.resize(ambience::COUNT, 0.0);
+        for v in &mut self.air {
+            fix(v, 0.0, 1.0, 0.0);
+        }
         self.pill_at = self.pill_at.min(5);
         self.crossfade = self.crossfade.min(12);
         self.cache_tracks = self.cache_tracks.min(200);
@@ -336,7 +361,9 @@ mod tests {
         assert_eq!((s.look.as_str(), s.zoom, s.ambient), ("cloud", 1.0, true));
         s.zoom = f32::NAN;
         s.pan8d_rate = -4.0;
+        s.air = vec![2.0, f32::NAN];
         s.sanitize();
+        assert_eq!(s.air, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         assert_eq!((s.zoom, s.pan8d_rate), (1.0, 0.12));
     }
 

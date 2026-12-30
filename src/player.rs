@@ -3,8 +3,10 @@
 //! değilse ikinci sink'le eşit güçte geçiş (crossfade) yapılır. Konum, hızdan bağımsız SymSource sayacından okunur.
 //! Otomatik DJ'de geçiş arka planda planlanır (dj.rs); yeni parçanın sink'i önceden kurulur, sessiz bekler ve eski
 //! parça plandaki vuruşa gelince örneği örneğine birlikte başlar (CueSource). Hacim ve bas eğrileri kaynağın içindedir.
-//! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme ve çıkış cihazı değişince kaldığı yerden sürdürme.
+//! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme, çıkış cihazı değişince kaldığı yerden sürdürme ve
+//! kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
 
+use crate::ambience::{AirSource, Levels};
 use crate::audio::{Cue, CueSource, Fx, PosHandle, SymSource};
 use crate::dj::{self, Mix};
 use crate::eq::{EqShared, EqSource};
@@ -16,7 +18,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
 
@@ -24,6 +26,9 @@ const TICK: Duration = Duration::from_millis(100);
 const FAST_TICK: Duration = Duration::from_millis(25);
 /// Sistem varsayılanı izlenirken cihaz adının denetlenme aralığı
 const DEVICE_POLL: Duration = Duration::from_secs(3);
+const AIR_RETRY: Duration = Duration::from_secs(5);
+/// Parça bitince ortam sesleri bu kadar daha sürer (sıradaki o arada başlar)
+const AIR_LINGER: Duration = Duration::from_secs(10);
 /// Parça sonunda bu kadar aralıksız sessizlik varsa sıradakine geçilir
 const TAIL_SILENCE: Duration = Duration::from_millis(1300);
 const TAIL_ZONE: Duration = Duration::from_secs(40);
@@ -80,6 +85,8 @@ enum Cmd {
     Normalize(bool),
     /// çıkış cihazı adı; boş = sistem varsayılanı
     Device(String),
+    /// çalan çıkış ortadan kalkınca duraklat
+    PauseUnplugged(bool),
 }
 
 #[derive(Clone, Default)]
@@ -110,6 +117,8 @@ struct Shared {
     status: Status,
     ended: Option<u64>,
     error: Option<String>,
+    /// kulaklık çıktığı için duraklatıldı; arayüz haber verince sıfırlar
+    unplugged: bool,
 }
 
 /// Klonlanabilir: arayüz, devam ettirici ve medya tuşları aynı ses thread'ini kullanır.
@@ -118,6 +127,7 @@ pub struct Player {
     tx: Sender<Cmd>,
     shared: Arc<Mutex<Shared>>,
     fx: Arc<Fx>,
+    air: Arc<Levels>,
 }
 
 impl Player {
@@ -127,13 +137,15 @@ impl Player {
         let thread_shared = shared.clone();
         let fx = Fx::new();
         let thread_fx = fx.clone();
+        let air = Arc::new(Levels::default());
+        let thread_air = air.clone();
         thread::Builder::new()
             .name("audio".into())
             .spawn(move || {
                 let crash_shared = thread_shared.clone();
                 let crash_repaint = repaint.clone();
                 if let Err(p) = panic::catch_unwind(AssertUnwindSafe(|| {
-                    Engine::new(thread_shared, repaint, eq, tap, thread_fx).run(rx)
+                    Engine::new(thread_shared, repaint, eq, tap, thread_fx, thread_air).run(rx)
                 })) {
                     if let Ok(mut sh) = crash_shared.lock() {
                         sh.error = Some(tf!(
@@ -146,7 +158,12 @@ impl Player {
                 }
             })
             .expect("audio thread başlatılamadı");
-        Self { tx, shared, fx }
+        Self { tx, shared, fx, air }
+    }
+
+    /// Müziğin altındaki ortam seslerinin düzeyleri
+    pub fn air(&self) -> &Levels {
+        &self.air
     }
 
     pub fn load(&self, gen: u64, clip: Clip) {
@@ -208,6 +225,13 @@ impl Player {
     pub fn set_device(&self, name: &str) {
         let _ = self.tx.send(Cmd::Device(name.to_owned()));
     }
+    pub fn set_pause_unplugged(&self, on: bool) {
+        let _ = self.tx.send(Cmd::PauseUnplugged(on));
+    }
+    /// Kulaklık çıktığı için duraklatıldıysa bir kez true
+    pub fn take_unplugged(&self) -> bool {
+        std::mem::take(&mut self.shared.lock().unwrap().unplugged)
+    }
     /// A-B tekrar; parça değişince kendiliğinden kalkar
     pub fn set_loop(&self, ab: Loop) {
         let _ = self.tx.send(Cmd::Loop(ab));
@@ -251,6 +275,13 @@ pub fn output_devices() -> Vec<String> {
     v.sort();
     v.dedup();
     v
+}
+
+/// Cihaz takılı mı; liste alınamıyorsa takılı sayılır (yok yere duraklatılmasın)
+fn device_exists(name: &str) -> bool {
+    cpal::default_host()
+        .output_devices()
+        .map_or(true, |mut it| it.any(|d| d.name().is_ok_and(|n| n == name)))
 }
 
 fn default_device_name() -> Option<String> {
@@ -338,6 +369,13 @@ struct Engine {
     /// istenen cihaz; boş = sistem varsayılanı
     device: String,
     polled: Instant,
+    pause_unplugged: bool,
+    air: Arc<Levels>,
+    air_sink: Option<Sink>,
+    /// çıkış açılamadıysa her turda yeniden denenmesin
+    air_retry: Option<Instant>,
+    /// müzik en son ne zaman duyuldu
+    air_heard: Option<Instant>,
     cur: Option<Playing>,
     queued: Option<Queued>,
     fading: Option<Fading>,
@@ -362,6 +400,7 @@ impl Engine {
         eq: Arc<EqShared>,
         tap: Arc<Tap>,
         fx: Arc<Fx>,
+        air: Arc<Levels>,
     ) -> Self {
         Self {
             shared,
@@ -372,6 +411,11 @@ impl Engine {
             out: None,
             device: String::new(),
             polled: Instant::now(),
+            pause_unplugged: true,
+            air,
+            air_sink: None,
+            air_retry: None,
+            air_heard: None,
             cur: None,
             queued: None,
             fading: None,
@@ -405,12 +449,51 @@ impl Engine {
             }
             self.apply_measured();
             self.take_plans();
-            self.follow_default_device();
+            self.follow_devices();
             self.wrap_loop();
             let silent = self.tail_is_silent();
             let switched = self.switch(silent);
             self.fade_step();
             self.publish(switched);
+            self.sync_air();
+        }
+    }
+
+    /// Ortam sesleri kendi sink'inde, müzikten bağımsız sürer; ekolayzer ve efektler onlara dokunmaz
+    fn sync_air(&mut self) {
+        let music = match &self.cur {
+            Some(c) if c.sink.is_paused() => false,
+            Some(c) if !c.sink.empty() => {
+                self.air_heard = Some(Instant::now());
+                true
+            }
+            // sıradaki parça yüklenirken yağmur dinmesin
+            _ => self.air_heard.is_some_and(|t| t.elapsed() < AIR_LINGER),
+        };
+        self.air.follow(music);
+        if let Some(s) = &self.air_sink {
+            s.set_volume(self.volume);
+            if !self.air.wanted() && self.air.silent() {
+                s.stop();
+                self.air_sink = None;
+            }
+            return;
+        }
+        let waiting = self.air_retry.is_some_and(|t| t.elapsed() < AIR_RETRY);
+        if !self.air.wanted() || waiting {
+            return;
+        }
+        match self.new_sink() {
+            Ok(s) => {
+                s.set_volume(self.volume);
+                let seed = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(1, |d| d.subsec_nanos());
+                s.append(AirSource::new(self.air.clone(), seed));
+                self.air_sink = Some(s);
+                self.air_retry = None;
+            }
+            Err(_) => self.air_retry = Some(Instant::now()),
         }
     }
 
@@ -459,17 +542,35 @@ impl Engine {
             .map_err(|e| tf!("ses çıkışı açılamadı: {}", "couldn't open audio output: {}", e))
     }
 
-    /// Kulaklık takıldı/çıkarıldı: varsayılan cihaz değiştiyse sesi oraya taşı
-    fn follow_default_device(&mut self) {
-        if !self.device.is_empty() || self.polled.elapsed() < DEVICE_POLL {
+    /// Kulaklık takıldı/çıkarıldı: ses, varsayılan (ya da seçilen) cihazın olduğu yere taşınır
+    fn follow_devices(&mut self) {
+        if self.polled.elapsed() < DEVICE_POLL {
             return;
         }
         self.polled = Instant::now();
         let Some(out) = &self.out else { return };
-        let now = default_device_name();
-        if now.is_some() && now != out.default_name {
-            self.reopen();
+        let (moved, lost) = if self.device.is_empty() {
+            let now = default_device_name();
+            let moved = now.is_some() && now != out.default_name;
+            let gone = |n: &String| !device_exists(n);
+            (moved, moved && out.default_name.as_ref().is_some_and(gone))
+        } else {
+            // seçilen cihaz çıkınca varsayılana düşülür, geri gelince ona dönülür
+            let there = device_exists(&self.device);
+            let on_it = out.name.as_deref() == Some(self.device.as_str());
+            (there != on_it, on_it && !there)
+        };
+        if !moved {
+            return;
         }
+        let playing = self.cur.as_ref().is_some_and(|c| !c.sink.is_paused());
+        if lost && playing && self.pause_unplugged {
+            // kulaklıktaki müzik birdenbire hoparlörden yükselmesin
+            self.sinks().for_each(Sink::pause);
+            self.shared.lock().unwrap().unplugged = true;
+            (self.repaint)();
+        }
+        self.reopen();
     }
 
     /// Çıkışı yeniden aç; çalan ve hazırlanan parçayı kaldığı yerden yeni cihaza taşı
@@ -482,6 +583,7 @@ impl Engine {
             f.sink.stop();
         }
         let queued = self.queued.take();
+        self.air_sink = None;
         self.out = None;
         let Some((clip, at, paused)) = old else { return };
         match self.start(clip, at) {
@@ -768,6 +870,7 @@ impl Engine {
                     }
                 }
             }
+            Cmd::PauseUnplugged(on) => self.pause_unplugged = on,
             Cmd::Device(name) => {
                 if name != self.device {
                     self.device = name;

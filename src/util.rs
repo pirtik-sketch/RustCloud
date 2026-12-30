@@ -397,6 +397,11 @@ pub fn iso_to_unix(iso: &str) -> Option<i64> {
     let num = |a: usize, n: usize| iso.get(a..a + n)?.parse::<i64>().ok();
     let (y, m, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
     let (hh, mm, ss) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    Some(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss)
+}
+
+/// (yıl, ay, gün) → gün numarası (1970'ten beri)
+pub fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
     // Howard Hinnant: days_from_civil
     let y2 = if m <= 2 { y - 1 } else { y };
     let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
@@ -404,8 +409,7 @@ pub fn iso_to_unix(iso: &str) -> Option<i64> {
     let mp = (m + 9) % 12;
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hh * 3600 + mm * 60 + ss)
+    era * 146_097 + doe - 719_468
 }
 
 /// Geçen süre (saniye) → (sayı, birim): 0 az önce, 1 dakika, 2 saat, 3 gün, 4 hafta, 5 ay, 6 yıl

@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod i18n;
+mod ambience;
 mod ambient;
 mod app;
 mod audio;
@@ -26,14 +27,15 @@ mod local;
 mod loudness;
 mod lyrics;
 mod net;
+mod newyear;
 mod notify;
 mod player;
 mod probe;
 mod raster;
 mod sc;
+mod scene;
 mod session;
 mod settings;
-mod snow;
 mod stats;
 mod taskbar;
 mod theme;

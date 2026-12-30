@@ -2,6 +2,7 @@
 //! Arayüz parçaları ve kendi durumu olan özellikler alt modüllerde (personal: beğeni/takip/listeler, quickadd: tek
 //! tuşla ekleme, now + lyricsview: şimdi çalan ve sözler, eqpanel, palette, importer, together: birlikte dinleme…).
 
+mod airpanel;
 mod autodj;
 mod backdrop;
 mod card;
@@ -20,6 +21,7 @@ mod nav;
 mod now;
 mod pages;
 mod palette;
+mod party;
 mod personal;
 mod pill;
 mod playerbar;
@@ -287,6 +289,8 @@ enum NoticeAct {
     RestoreTheme(Box<themes::MyTheme>),
     /// kalınan yerden değil baştan çal
     StartOver,
+    /// kulaklık çıkınca duraklatılan müziği sürdür
+    Resume,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -616,6 +620,9 @@ pub struct App {
     notice: Option<Notice>,
     karaoke: Option<karaoke::Karaoke>,
     recap: recap::RecapView,
+    party: party::Party,
+    /// uyku zamanlayıcısı ortam seslerini de susturdu; çalmaya başlayınca kalkar
+    air_hush: Option<Instant>,
     /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
     out_device: Option<Arc<str>>,
     /// cihaz bilinmeden önce ekolayzer elle değiştirildi
@@ -802,6 +809,8 @@ impl App {
             notice: None,
             karaoke: None,
             recap: recap::RecapView::default(),
+            party: party::Party::default(),
+            air_hush: None,
             out_device: None,
             eq_touched: false,
             set: setmode::SetInfo::default(),
@@ -995,6 +1004,7 @@ impl App {
             .set_vocal_cut(self.karaoke.as_ref().map_or(s.vocal_cut, |k| k.cut));
         self.player.set_normalize(s.normalize);
         self.player.set_skip_silence(s.skip_silence);
+        self.player.set_pause_unplugged(s.pause_unplugged);
     }
 
     /// Hazır efekt ayarları: 0 normal, 1 slowed + reverb, 2 nightcore, 3 8D
@@ -2738,6 +2748,15 @@ impl App {
         if let Some(e) = self.player.take_error() {
             self.notify(e, true);
         }
+        if self.player.take_unplugged() {
+            self.notify_with(
+                t!(
+                    "Kulaklık çıktı, müziği duraklattım",
+                    "Headphones unplugged, music paused"
+                ),
+                vec![(t!("Devam et", "Resume"), NoticeAct::Resume)],
+            );
+        }
         if let Some(g) = self.player.take_ended() {
             if g == self.gen && !self.loading {
                 if let Some(id) = self.current_id() {
@@ -2763,6 +2782,7 @@ impl App {
     fn sync_continuer(&mut self) {
         let mut adopt = None;
         let mut ended = None;
+        let slept;
         {
             let mut c = self.cont.shared.lock().unwrap();
             if c.advanced {
@@ -2792,6 +2812,12 @@ impl App {
             c.cache_keep = self.settings.cache_tracks as usize;
             c.normalize = self.settings.normalize;
             c.notify = self.settings.notify_track;
+            c.new_year = self.settings.new_year;
+            c.sleep_at = match self.sleep {
+                Sleep::At(t) => Some(t),
+                _ => None,
+            };
+            slept = std::mem::take(&mut c.slept);
             // mini oynatıcı ve hap zaten hep görünür: bildirime gerek yok
             c.focused = self.was_focused || self.mini;
             // sıra ya da tekrar değiştiyse hazırlanan sıradaki geçersiz; konukken sıradakini ev sahibi belirler
@@ -2812,6 +2838,9 @@ impl App {
                     self.player.clear_queued();
                 }
             }
+        }
+        if slept {
+            self.fell_asleep();
         }
         if adopt.is_some() {
             self.resume_dirty = true;
@@ -2939,13 +2968,19 @@ impl App {
     fn tick_sleep(&mut self) {
         if let Sleep::At(t) = self.sleep {
             if Instant::now() >= t {
-                self.sleep = Sleep::Off;
                 if self.is_playing() {
                     self.player.pause();
                 }
-                self.notify(t!("Uyku zamanlayıcısı: durduruldu", "Sleep timer: paused"), false);
+                self.fell_asleep();
             }
         }
+    }
+
+    /// Uyku zamanlayıcısı müziği durdurdu (pencere gizliyken devam ettirici durdurur)
+    fn fell_asleep(&mut self) {
+        self.sleep = Sleep::Off;
+        self.air_hush = Some(Instant::now());
+        self.notify(t!("Uyku zamanlayıcısı: durduruldu", "Sleep timer: paused"), false);
     }
 
     /// Küçük pencere (mini oynatıcı) ile tam pencere arası geçiş; köşe hapı da buradan geçer (pill.rs)
@@ -3300,6 +3335,8 @@ impl eframe::App for App {
         self.keys(ctx);
         self.handle_side_buttons();
         self.tick_sleep();
+        self.sync_air();
+        self.tick_party();
         self.sync_hotkeys();
         self.sync_awake();
         self.sync_backdrop();
@@ -3319,7 +3356,8 @@ impl eframe::App for App {
         if self.notice.as_ref().is_some_and(|n| n.at.elapsed() > ttl(n)) {
             self.notice = None;
         }
-        let viz = self.viz_visible() && self.is_playing();
+        let party = self.party_on();
+        let viz = (self.viz_visible() || party) && self.is_playing();
         let drift = !viz && self.backdrop_moves();
         if viz || drift {
             self.update_viz();
@@ -3361,6 +3399,7 @@ impl eframe::App for App {
             self.palette_window(ctx);
             self.drop_hint(ctx);
         }
+        self.party_view(ctx);
 
         // pencere kapatılınca tepside çalmaya devam
         if ctx.input(|i| i.viewport().close_requested())
@@ -3402,7 +3441,10 @@ impl eframe::App for App {
             listed: cur.as_ref().is_some_and(|t| self.in_lists.contains(&t.id)),
         });
 
-        if viz || self.backdrop.fading() || self.snowing() {
+        if let Some(pace) = self.party_pace() {
+            ctx.request_repaint_after(pace);
+        }
+        if viz || self.backdrop.fading() || self.scene_moves() {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if drift {
             ctx.request_repaint_after(Duration::from_millis(50));

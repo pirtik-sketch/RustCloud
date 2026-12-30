@@ -6,6 +6,7 @@ use super::widgets::{self, toggle};
 use super::App;
 use crate::discord::Discord;
 use crate::i18n::{self, LangPref};
+use crate::scene::{self, Scene};
 use crate::settings::{Autostart, BarViz, StartPage, ThemePref};
 use crate::theme::{self, ACCENTS};
 use crate::themes;
@@ -255,15 +256,54 @@ impl App {
                     }
                 },
             ));
+        }
+        v.push(row(
+            t!("Manzara", "Scenery"),
+            t!(
+                "Arkada yaşayan görüntü. Kar, Yağmur, Sakura ve Kutup ışığı temaları kendininkiyle gelir; istediğini başka temaya da koyabilirsin.",
+                "The living picture behind the app. Snow, Rain, Sakura and Aurora bring their own; you can put any of them on another theme too."
+            ),
+            |a, ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let all = Scene::ALL.into_iter().rev().map(|s| (s.name(), s.key()));
+                let rest = [
+                    (t!("Yok", "None"), scene::OFF),
+                    (t!("Temanınki", "Theme's own"), ""),
+                ];
+                for (name, key) in all.chain(rest) {
+                    if widgets::chip(ui, name, a.settings.scene == key).clicked() {
+                        a.settings.scene = key.to_owned();
+                        a.save_settings();
+                    }
+                }
+            },
+        ));
+        if !classic || self.scene().is_some() {
             v.push(switch(
-                t!("Arka plan müzikle oynasın", "Background moves with the music"),
+                t!("Arka plan hareket etsin", "Moving background"),
                 t!(
-                    "Kapatırsan durağan kalır, işlemciyi daha az yorar. Kar temasında yağışı da durdurur.",
-                    "Turn off for a still background and less CPU use. Also stops the falling snow in the Snow theme."
+                    "Müzikle nefes alır, manzara yaşar. Kapatırsan durağan kalır, işlemciyi daha az yorar.",
+                    "Breathes with the music and keeps the scenery alive. Turn off for a still picture and less CPU use."
                 ),
                 |s| &mut s.ambient_motion,
             ));
         }
+        v.push(row(
+            t!("Yılbaşı gecesi", "New Year's Eve"),
+            t!(
+                "31 Aralık'ta geri sayım, gece yarısı havai fişekler ve yılının özeti.",
+                "A countdown on 31 December, fireworks at midnight and your year in review."
+            ),
+            |a, ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if toggle(ui, &mut a.settings.new_year).changed() {
+                    a.save_settings();
+                }
+                if widgets::pill(ui, t!("Şimdi izle", "Watch now"), false).clicked() {
+                    a.rehearse_new_year();
+                }
+            },
+        ));
         v.extend([
             switch(
                 t!(
@@ -513,6 +553,20 @@ impl App {
                         a.sound = Some(SoundTab::Fx);
                     }
                 },
+            ),
+            row(
+                t!("Ortam sesleri", "Ambience"),
+                t!("Müziğin altına yağmur, şömine, rüzgâr, deniz, yaz gecesi ya da plak cızırtısı.", "Rain, a fireplace, wind, the sea, a summer night or vinyl crackle under your music."),
+                |a, ui| {
+                    if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
+                        a.sound = Some(SoundTab::Air);
+                    }
+                },
+            ),
+            switch(
+                t!("Kulaklık çıkınca duraklat", "Pause when headphones are unplugged"),
+                t!("Müzik birdenbire hoparlörden çalmaya başlamasın.", "So the music doesn't suddenly blast from the speakers."),
+                |s| &mut s.pause_unplugged,
             ),
             switch(
                 t!("Ses seviyesini eşitle", "Even out volume"),

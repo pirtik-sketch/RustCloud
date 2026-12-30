@@ -29,6 +29,8 @@ pub enum Click {
 enum Job {
     Track(Box<Track>),
     News(Vec<Track>),
+    /// yeni yıla girildi
+    NewYear(i64),
 }
 
 struct Note {
@@ -136,6 +138,10 @@ impl Notifier {
         let _ = self.tx.send(Job::Track(Box::new(t.clone())));
     }
 
+    pub fn new_year(&self, year: i64) {
+        let _ = self.tx.send(Job::NewYear(year));
+    }
+
     /// Denetlenecek sanatçılar (boş ya da kapalıysa istek atılmaz)
     pub fn set_news(&self, on: bool, artists: Vec<u64>) {
         let mut n = self.news.lock().unwrap();
@@ -241,6 +247,17 @@ fn run(rx: Receiver<Job>, sc: Arc<Sc>, click: Arc<dyn Fn(Click) + Send + Sync>) 
                     click: Click::Feed,
                 });
             }
+            Job::NewYear(year) => screen.show(Note {
+                title: t!("Mutlu yıllar!", "Happy New Year!").to_owned(),
+                body: tf!(
+                    "{} geldi. Havai fişekler RustCloud'da seni bekliyor.",
+                    "{} is here. The fireworks are waiting for you in RustCloud.",
+                    year
+                ),
+                image: None,
+                tag: "newyear",
+                click: Click::Window,
+            }),
         }
     }
 }

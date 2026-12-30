@@ -1,5 +1,5 @@
 //! Rust, app/eqpanel.rs, sağ alttaki ses paneli — "Ekolayzer" (sürüklenen eğri, hazır ayarlar, kendi ayarların) ve
-//! "Efektler" (hız, ton, vokal kısma, yankı, 8D, seviye eşitleme) sekmeleri
+//! "Efektler" (hız, ton, vokal kısma, yankı, 8D, seviye eşitleme) sekmeleri; "Ortam" sekmesi airpanel.rs'te
 
 use super::widgets;
 use super::App;
@@ -14,6 +14,8 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, Id, Layout, Pos2, Rect, Rich
 pub(super) enum SoundTab {
     Eq,
     Fx,
+    /// ortam sesleri (airpanel.rs)
+    Air,
 }
 
 const W: f32 = 470.0;
@@ -49,6 +51,7 @@ impl App {
                             for (t, name) in [
                                 (SoundTab::Eq, t!("Ekolayzer", "Equalizer")),
                                 (SoundTab::Fx, t!("Hız ve efektler", "Speed & effects")),
+                                (SoundTab::Air, t!("Ortam", "Ambience")),
                             ] {
                                 if widgets::chip(ui, name, t == tab).clicked() {
                                     next = Some(t);
@@ -69,12 +72,23 @@ impl App {
                                         self.save_settings();
                                     }
                                 }
+                                if tab == SoundTab::Air {
+                                    let mut on = self.settings.air_on;
+                                    if widgets::toggle(ui, &mut on)
+                                        .on_hover_text(t!("Ortam seslerini aç/kapat", "Ambience on/off"))
+                                        .changed()
+                                    {
+                                        self.settings.air_on = on;
+                                        self.save_settings();
+                                    }
+                                }
                             });
                         });
                         ui.add_space(12.0);
                         match tab {
                             SoundTab::Eq => self.eq_tab(ui),
                             SoundTab::Fx => self.fx_tab(ui),
+                            SoundTab::Air => self.air_tab(ui),
                         }
                     });
             });

@@ -4,6 +4,7 @@
 use super::{widgets, App};
 use crate::ambient;
 use crate::icons::{self, Icon};
+use crate::scene::{self, Scene};
 use crate::theme::{self, Behind, Palette};
 use crate::themes::{self, Group, MyTheme, THEMES};
 use eframe::egui::{self, pos2, vec2, Color32, Rect, RichText, Rounding, Sense, Stroke};
@@ -254,8 +255,8 @@ impl App {
                 widgets::shadow(pt, mini, rad, 14.0, 70);
             }
             preview(pt, mini, &pal, rad);
-            if look == crate::snow::LOOK {
-                crate::snow::preview(pt, mini.shrink(2.0), dark);
+            if let Some(s) = Scene::of_look(look) {
+                scene::preview(s, pt, mini.shrink(2.0), dark);
             }
             let ring = if sel {
                 Stroke::new(2.0_f32, p.accent)

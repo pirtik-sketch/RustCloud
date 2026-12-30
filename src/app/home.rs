@@ -66,6 +66,7 @@ impl App {
         let card = vec2(CARD, CARD + 50.0);
         let all = t!("Tümünü gör", "View all");
         self.home_top(ui, acts);
+        self.new_year_strip(ui);
         self.recap_banner(ui);
         self.quick_picks(ui, acts);
         if self.settings.keep_places && !self.places.is_empty() {

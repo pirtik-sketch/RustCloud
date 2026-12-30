@@ -66,6 +66,10 @@ pub enum Icon {
     Pill,
     /// pikap: otomatik DJ
     Dj,
+    Drop,
+    Flame,
+    Wind,
+    Wave,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -124,6 +128,27 @@ fn arc(p: &Painter, center: Pos2, radius: f32, from_deg: f32, to_deg: f32, strok
         arc_points(center, radius, from_deg, to_deg).collect(),
         stroke,
     ));
+}
+
+/// Verilen noktalardan geçen yumuşak kapalı eğri (0..1 kutusunda)
+fn blob(p: &Painter, r: Rect, pts: &[(f32, f32)], stroke: Stroke) {
+    let n = pts.len();
+    let at = |i: usize| pos2(pts[i % n].0, pts[i % n].1).to_vec2();
+    let mut out = Vec::with_capacity(n * 5);
+    for i in 0..n {
+        let (a, b, c, d) = (at(i + n - 1), at(i), at(i + 1), at(i + 2));
+        for k in 0..5 {
+            // Catmull-Rom
+            let t = k as f32 / 5.0;
+            let q = b
+                + ((c - a) * t
+                    + (a * 2.0 - b * 5.0 + c * 4.0 - d) * t * t
+                    + (b * 3.0 - a - c * 3.0 + d) * t * t * t)
+                    * 0.5;
+            out.push(r.min + q * r.size());
+        }
+    }
+    p.add(Shape::closed_line(out, stroke));
 }
 
 pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
@@ -782,6 +807,51 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             p.circle_filled(hub, w * 0.075, c);
             p.line_segment([hub, knee], stroke);
             p.line_segment([knee, c0 + vec2(w * 0.24, h * 0.2)], stroke);
+        }
+        Icon::Drop => {
+            // sivri tepe, yuvarlak dip
+            let c0 = pos2(r.center().x, r.top() + h * 0.63);
+            let mut pts = vec![pos2(c0.x, r.top())];
+            pts.extend(arc_points(c0, w * 0.35, -28.0, 208.0));
+            p.add(Shape::closed_line(pts, stroke));
+            arc(p, c0, w * 0.18, 30.0, 95.0, stroke);
+        }
+        Icon::Flame => {
+            let out = [
+                (0.54, 0.0),
+                (0.62, 0.22),
+                (0.80, 0.42),
+                (0.86, 0.68),
+                (0.70, 0.93),
+                (0.48, 1.0),
+                (0.25, 0.93),
+                (0.13, 0.68),
+                (0.22, 0.44),
+                (0.35, 0.52),
+                (0.40, 0.25),
+            ];
+            blob(p, r, &out, stroke);
+        }
+        Icon::Wind => {
+            // iki esinti, uçları kıvrık
+            let y = |k: f32| r.top() + h * k;
+            let x = |k: f32| r.left() + w * k;
+            p.line_segment([pos2(x(0.0), y(0.40)), pos2(x(0.62), y(0.40))], stroke);
+            arc(p, pos2(x(0.62), y(0.24)), h * 0.16, 90.0, -150.0, stroke);
+            p.line_segment([pos2(x(0.14), y(0.62)), pos2(x(0.78), y(0.62))], stroke);
+            arc(p, pos2(x(0.78), y(0.79)), h * 0.17, -90.0, 150.0, stroke);
+        }
+        Icon::Wave => {
+            for k in [0.28, 0.56, 0.84] {
+                let line = (0..=16)
+                    .map(|i| {
+                        let u = i as f32 / 16.0;
+                        let y = k + 0.09 * (u * 2.0 * std::f32::consts::TAU).sin();
+                        pos2(r.left() + w * u, r.top() + h * y)
+                    })
+                    .collect();
+                p.add(Shape::line(line, stroke));
+            }
         }
         Icon::Info => {
             let c0 = r.center();

@@ -5,6 +5,7 @@ use crate::util::civil;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Bir dinleme (30 sn'den kısa dinlemeler kaydedilmez)
 #[derive(Clone, Serialize, Deserialize)]
@@ -229,6 +230,12 @@ pub fn recap(plays: &[Play], year: i64, tz: i64) -> Option<Recap> {
         active_days: days.len() as u32,
         first: (fm, fd, first.title.clone(), first.artist.clone()),
     })
+}
+
+/// Duvardaki saat: yerel saatle unix saniyesi, kesirli
+pub fn local_now() -> f64 {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH);
+    d.map_or(0.0, |d| d.as_secs_f64()) + local_offset() as f64
 }
 
 /// Yerel saat dilimi farkı (sn, yaz saati dahil)
