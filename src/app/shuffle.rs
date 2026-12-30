@@ -52,6 +52,7 @@ impl App {
         self.mixed_in.clear();
         let mut tracks = tracks;
         let mut i = i;
+        self.swap_in(&mut tracks);
         if self.settings.hide_explicit {
             let keep = tracks.get(i).map(|t| t.id);
             tracks.retain(|t| Some(t.id) == keep || !t.is_explicit());

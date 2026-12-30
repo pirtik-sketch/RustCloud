@@ -71,7 +71,7 @@ impl App {
         widgets::art(ui, art, tex, t.id, 0.0, false);
 
         // oynat
-        let is_cur = self.current_id() == Some(t.id);
+        let is_cur = self.is_current(t);
         let pc = pos2(r.left() + 50.0, r.top() + 50.0);
         let presp = ui.interact(
             Rect::from_center_size(pc, vec2(60.0, 60.0)),
@@ -163,7 +163,7 @@ impl App {
         ui.painter()
             .rect_filled(br, theme::r(0.0, 6.0), Color32::from_black_alpha(225));
         ui.painter().galley(br.min + vec2(7.0, 5.0), g, Color32::WHITE);
-        if let Some(note) = t.note() {
+        if let Some(note) = self.note_of(t) {
             black_box(
                 ui,
                 pos2(tx, br.bottom() + 6.0),
@@ -399,7 +399,7 @@ impl App {
         }
         if !t.is_file() {
             // yorum yaz: SoundCloud'da açılır; çalıyorsa o anki saniye panoya kopyalanır
-            let is_cur = self.current_id() == Some(t.id);
+            let is_cur = self.is_current(t);
             let tip = if is_cur {
                 t!(
                     "SoundCloud'da açar ve şu anki zamanı panoya kopyalar",
@@ -604,7 +604,7 @@ impl App {
                             .on_hover_text(t!("Bu ana git", "Jump here"));
                         if at.clicked() {
                             let f = ts as f32 / t.duration_ms().max(1) as f32;
-                            if self.current_id() == Some(t.id) {
+                            if self.is_current(t) {
                                 acts.push(Act::Seek(f));
                             } else {
                                 // önce çal; konuma sarma çalmaya başlayınca kullanıcıya kalır

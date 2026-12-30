@@ -1,6 +1,7 @@
 //! Rust, app/personal.rs, hesap gerektirmeyen kişisel kitaplık — uygulama içi beğeni ve takip, yerel listeler, çevrimdışı
 //! parçalar, "bunu önerme". Hepsi local.rs üzerinden bu bilgisayarda tutulur; SoundCloud hesabı varsa onun yanında çalışır.
 
+use super::otherview::Why;
 use super::pages::Act;
 use super::{App, LibTab, LocalDialog, Msg, NoticeAct, View};
 use crate::local::{self, Artist, LocalList};
@@ -539,6 +540,7 @@ impl App {
             NoticeAct::StartOver => self.start_over(),
             NoticeAct::Resume => self.player.play(),
             NoticeAct::OpenFiles => self.open_lib_tab(LibTab::Files),
+            NoticeAct::FindOther(t) => self.find_other(&t, Why::Show),
         }
     }
 

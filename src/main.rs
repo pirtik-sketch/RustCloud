@@ -30,6 +30,7 @@ mod lyrics;
 mod net;
 mod newyear;
 mod notify;
+mod other;
 mod player;
 mod probe;
 mod raster;

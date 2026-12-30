@@ -19,6 +19,7 @@ mod lyricsview;
 mod mini;
 mod nav;
 mod now;
+mod otherview;
 mod pages;
 mod palette;
 mod party;
@@ -189,6 +190,13 @@ enum Msg {
     /// bilgisayardaki dosyaların taraması bitti (None: iptal)
     Files(Option<Box<Vec<crate::files::Item>>>),
     FilesPicked(Result<Vec<std::path::PathBuf>, String>),
+    /// çalınamayan parçanın başka yüklemeleri
+    Other {
+        seq: u64,
+        track: Box<Track>,
+        why: otherview::Why,
+        res: Res<Vec<(f32, Track)>>,
+    },
     /// birlikte dinlemede ev sahibinin çaldığı ya da konuğun eklediği parça
     JamTrack {
         seq: u64,
@@ -296,6 +304,8 @@ enum NoticeAct {
     /// kulaklık çıkınca duraklatılan müziği sürdür
     Resume,
     OpenFiles,
+    /// çalınamayan parçanın başka yüklemelerini göster
+    FindOther(Box<Track>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -629,6 +639,7 @@ pub struct App {
     recap: recap::RecapView,
     party: party::Party,
     files: shelf::ShelfView,
+    others: otherview::Others,
     /// uyku zamanlayıcısı ortam seslerini de susturdu; çalmaya başlayınca kalkar
     air_hush: Option<Instant>,
     /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
@@ -820,6 +831,7 @@ impl App {
             party: party::Party::default(),
             air_hush: None,
             files: shelf::ShelfView::load(),
+            others: otherview::Others::load(),
             out_device: None,
             eq_touched: false,
             set: setmode::SetInfo::default(),
@@ -1418,7 +1430,13 @@ impl App {
 
     /// Bir rafın/listenin parçalarını sıra yapıp i. parçayı çal
     fn play_list(&mut self, tracks: Vec<Track>, i: usize) {
-        let Some(t) = tracks.get(i).cloned() else { return };
+        let Some(t) = tracks.get(i).map(|t| self.stand_in(t).clone()) else {
+            return;
+        };
+        if !t.is_playable() && self.settings.auto_other && !self.jam.is_guest() {
+            self.play_other(tracks, i);
+            return;
+        }
         if !self.check_playable(&t) {
             return;
         }
@@ -2011,6 +2029,7 @@ impl App {
             return;
         };
         self.remember_place();
+        self.others_moved_on();
         crate::files::know(&track);
         if track.is_file() && self.jam.is_host() {
             self.jam_only_here();
@@ -2038,6 +2057,7 @@ impl App {
             res: crate::cache::fetch_clip(&sc, &t, &progress, &cancel, keep, normalize),
         });
         self.fetch_wave(&track);
+        self.look_ahead();
     }
 
     fn fetch_wave(&mut self, track: &Track) {
@@ -2061,10 +2081,16 @@ impl App {
                     "SoundCloud bu parçayı şifreli yayınlıyor, yalnızca kendi sitesinde çalıyor",
                     "SoundCloud streams this track encrypted; it only plays on their site"
                 ),
-                vec![(
-                    t!("SoundCloud'da aç", "Open on SoundCloud"),
-                    NoticeAct::Listen(t.permalink_url.clone()),
-                )],
+                vec![
+                    (
+                        t!("Başka yüklemesini bul", "Find another upload"),
+                        NoticeAct::FindOther(Box::new(t.clone())),
+                    ),
+                    (
+                        t!("SoundCloud'da aç", "Open on SoundCloud"),
+                        NoticeAct::Listen(t.permalink_url.clone()),
+                    ),
+                ],
             );
         } else {
             self.notify(
@@ -2092,7 +2118,7 @@ impl App {
             return;
         }
         let playable: Vec<usize> = (0..self.page.tracks.len())
-            .filter(|&i| self.page.tracks[i].is_playable())
+            .filter(|&i| self.can_play(&self.page.tracks[i]))
             .collect();
         if playable.is_empty() {
             return;
@@ -2112,6 +2138,7 @@ impl App {
         if self.jam_suggest(&t) {
             return;
         }
+        let t = self.stand_in(&t).clone();
         let q = Arc::make_mut(&mut self.queue);
         let at = self.cur.map_or(0, |c| c + 1).min(q.len());
         q.insert(at, t);
@@ -2126,6 +2153,7 @@ impl App {
         if self.jam_suggest(&t) {
             return;
         }
+        let t = self.stand_in(&t).clone();
         Arc::make_mut(&mut self.queue).push(t);
         if self.cur.is_none() {
             let last = self.queue.len() - 1;
@@ -2141,6 +2169,8 @@ impl App {
         }
         let n = tracks.len();
         let at = self.queue.len();
+        let mut tracks = tracks;
+        self.swap_in(&mut tracks);
         Arc::make_mut(&mut self.queue).extend(tracks);
         if self.cur.is_none() {
             self.start(at);
@@ -2607,6 +2637,7 @@ impl App {
                 Msg::JamTrack { seq, by, res } => self.jam_track(seq, by, res),
                 Msg::Files(items) => self.files_ready(items),
                 Msg::FilesPicked(res) => self.files_picked(res),
+                Msg::Other { seq, track, why, res } => self.other_found(seq, *track, why, res),
                 Msg::ListenBrainzUser(res) => {
                     self.lastfm_busy = false;
                     match res {
@@ -3423,6 +3454,7 @@ impl eframe::App for App {
             self.local_dialog_window(ctx);
             self.theme_editor_window(ctx);
             self.importer_window(ctx);
+            self.other_window(ctx);
             self.jam_window(ctx);
             self.palette_window(ctx);
             self.drop_hint(ctx);

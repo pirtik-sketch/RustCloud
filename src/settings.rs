@@ -136,6 +136,8 @@ pub struct Settings {
     pub air_alone: bool,
     /// kulaklık çıkınca duraklat
     pub pause_unplugged: bool,
+    /// uygulamada çalınamayan parçanın açık yüklemesini kendiliğinden bul
+    pub auto_other: bool,
     /// yılbaşı gecesi sürprizi ve kutlaması görülen son yıl
     pub new_year: bool,
     pub new_year_seen: i64,
@@ -233,6 +235,7 @@ impl Default for Settings {
             air_on: true,
             air_alone: false,
             pause_unplugged: true,
+            auto_other: true,
             new_year: true,
             new_year_seen: 0,
             accent_art: false,

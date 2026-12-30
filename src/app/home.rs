@@ -225,7 +225,7 @@ impl App {
             let art = Rect::from_min_size(r.min, vec2(row, row));
             let tex = t.art_url("t67x67").and_then(|u| self.art_tex(&u));
             widgets::art(ui, art.shrink(theme::r(0.0, 6.0)), tex, t.id, 0.0, false);
-            let is_cur = self.current_id() == Some(t.id);
+            let is_cur = self.is_current(t);
             if hov {
                 ui.painter().circle_filled(art.center(), 15.0, p.accent);
                 icons::paint(

@@ -417,7 +417,7 @@ impl App {
             None => DragSrc::Other,
         };
         self.drag_source(&resp, t, src);
-        let is_cur = self.current_id() == Some(t.id);
+        let is_cur = self.is_current(t);
         let hov = ui.rect_contains_pointer(r) && self.drag.is_none();
         if hov || is_cur {
             ui.painter()
@@ -431,7 +431,7 @@ impl App {
             let ar = Rect::from_min_size(pos2(x, cy - side / 2.0), vec2(side, side));
             let tex = t.art_url("t67x67").and_then(|u| self.art_tex(&u));
             widgets::art(ui, ar, tex, t.id, 0.0, false);
-            if hov && t.is_playable() {
+            if hov && self.can_play(t) {
                 ui.painter()
                     .rect_filled(ar, widgets::art_radius(ar, 0.0), Color32::from_black_alpha(110));
                 icons::paint(
@@ -467,14 +467,14 @@ impl App {
         x += 30.0;
         let right_w = 210.0;
         let tw = (r.right() - x - right_w).max(60.0);
-        let tc = if !t.is_playable() {
+        let tc = if !self.can_play(t) {
             p.faint
         } else if is_cur {
             p.accent
         } else {
             p.text
         };
-        let note = t.note().unwrap_or_default();
+        let note = self.note_of(t).unwrap_or_default();
         if p.classic || compact {
             if t.is_explicit() {
                 x += widgets::explicit_badge(ui.painter(), pos2(x, cy));

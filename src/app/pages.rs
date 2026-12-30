@@ -62,6 +62,8 @@ pub(super) enum Act {
     ForgetPlace(u64),
     /// bilgisayardaki dosyayı klasöründe göster
     Reveal(Track),
+    /// çalınamayan parçanın herkese açık yüklemeleri
+    FindOther(Track),
 }
 
 impl App {
@@ -152,6 +154,7 @@ impl App {
                     self.save_settings();
                 }
                 Act::ExportLocal(id) => self.export_local(id),
+                Act::FindOther(t) => self.find_other(&t, super::otherview::Why::Show),
                 Act::Reveal(t) => {
                     if let Some(p) = crate::files::path_of(&t) {
                         crate::files::reveal(&p);
@@ -288,7 +291,7 @@ impl App {
         let tex = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
         widgets::art(ui, art, tex, t.id, 2.0, false);
         self.place_line(ui.painter(), art, t);
-        let is_cur = self.current_id() == Some(t.id);
+        let is_cur = self.is_current(t);
         if hov || is_cur {
             ui.painter()
                 .rect_filled(art, rad, Color32::from_black_alpha(if hov { 90 } else { 40 }));
@@ -341,7 +344,7 @@ impl App {
         }
         let tc = if is_cur {
             p.accent
-        } else if t.is_playable() {
+        } else if self.can_play(t) {
             p.text
         } else {
             p.faint
@@ -423,7 +426,7 @@ impl App {
         id: egui::Id,
     ) -> Option<f32> {
         let p = theme::p();
-        let is_cur = self.current_id() == Some(t.id);
+        let is_cur = self.is_current(t);
         let own = if is_cur {
             self.wave
                 .as_ref()
@@ -578,7 +581,7 @@ impl App {
             acts.push(Act::PlayList(list.to_vec(), i));
         }
         let x = art.right() + 16.0;
-        let is_cur = self.current_id() == Some(t.id);
+        let is_cur = self.is_current(&t);
         let pc = pos2(x + 20.0, top + 20.0);
         let presp = ui.interact(
             Rect::from_center_size(pc, vec2(40.0, 40.0)),
@@ -647,13 +650,13 @@ impl App {
         }
         let tc = if is_cur {
             p.accent
-        } else if t.is_playable() {
+        } else if self.can_play(&t) {
             p.text
         } else {
             p.faint
         };
         let mut title = t.title().to_owned();
-        if let Some(note) = t.note() {
+        if let Some(note) = self.note_of(&t) {
             title = format!("{title}  ·  {note}");
         }
         let mut tx = x + 52.0;
@@ -925,11 +928,7 @@ impl App {
             one_line(ui, t.artist(), theme::regular(12.0), p.secondary, w),
             p.secondary,
         );
-        let tc = if self.current_id() == Some(t.id) {
-            p.accent
-        } else {
-            p.text
-        };
+        let tc = if self.is_current(t) { p.accent } else { p.text };
         ui.painter().galley(
             pos2(x, r.top() + 20.0),
             one_line(ui, t.title(), theme::bold(13.0), tc, w),
@@ -1325,6 +1324,13 @@ impl App {
             t!("Bu parçadan radyo başlat", "Start radio from this track"),
             Act::Radio(t.clone()),
         );
+        if crate::other::needed(t) {
+            item(
+                ui,
+                t!("Başka yüklemesini bul", "Find another upload"),
+                Act::FindOther(t.clone()),
+            );
+        }
         ui.separator();
         let liked = self.is_liked(t.id);
         item(
