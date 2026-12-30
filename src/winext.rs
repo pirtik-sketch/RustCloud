@@ -34,7 +34,7 @@ mod imp {
     use super::{HotKey, HOTKEYS};
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::sync::Arc;
-    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -42,7 +42,9 @@ mod imp {
     use windows_sys::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::System::Threading::{
+        CancelWaitableTimer, CreateWaitableTimerW, GetCurrentThreadId, SetWaitableTimer,
+    };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_DOWN, VK_LEFT, VK_RIGHT,
         VK_SPACE, VK_UP,
@@ -156,6 +158,35 @@ mod imp {
     }
 
     /// Ekran kapanmasını ve uykuyu engelle/serbest bırak (hep aynı thread'den çağrılmalı)
+    /// Bilgisayarı uykudan uyandıracak zamanlayıcı; bırakılınca iptal olur. Windows'ta "uyandırma
+    /// zamanlayıcılarına izin ver" kapalıysa işe yaramaz.
+    pub struct WakeTimer(HANDLE);
+
+    impl WakeTimer {
+        /// `unix`: uyanılacak an, unix sn
+        pub fn at(unix: i64) -> Option<Self> {
+            // FILETIME: 1601'den beri 100 ns; artı değer kesin zaman demektir
+            let due = (unix + 11_644_473_600) * 10_000_000;
+            unsafe {
+                let h = CreateWaitableTimerW(std::ptr::null(), 1, std::ptr::null());
+                if h.is_null() {
+                    return None;
+                }
+                let t = Self(h);
+                (SetWaitableTimer(h, &due, 0, None, std::ptr::null(), 1) != 0).then_some(t)
+            }
+        }
+    }
+
+    impl Drop for WakeTimer {
+        fn drop(&mut self) {
+            unsafe {
+                CancelWaitableTimer(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+
     pub fn keep_awake(on: bool) {
         unsafe {
             SetThreadExecutionState(if on {
@@ -183,6 +214,14 @@ mod imp {
 
     pub fn work_area(_hwnd: isize) -> Option<[i32; 4]> {
         None
+    }
+
+    pub struct WakeTimer;
+
+    impl WakeTimer {
+        pub fn at(_unix: i64) -> Option<Self> {
+            None
+        }
     }
 
     pub fn keep_awake(_on: bool) {}

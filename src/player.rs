@@ -6,6 +6,7 @@
 //! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme, çıkış cihazı değişince kaldığı yerden sürdürme ve
 //! kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
 
+use crate::alarm::Bells;
 use crate::ambience::{AirSource, Levels};
 use crate::audio::{Cue, CueSource, Fx, PosHandle, SymSource};
 use crate::dj::{self, Mix};
@@ -15,6 +16,7 @@ use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{cpal, OutputStream, OutputStreamHandle, Sink};
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -87,6 +89,8 @@ enum Cmd {
     Device(String),
     /// çalan çıkış ortadan kalkınca duraklat
     PauseUnplugged(bool),
+    /// çalar saatin çanları (müzik çalınamıyorsa)
+    Bells(bool),
 }
 
 #[derive(Clone, Default)]
@@ -224,6 +228,9 @@ impl Player {
     }
     pub fn set_device(&self, name: &str) {
         let _ = self.tx.send(Cmd::Device(name.to_owned()));
+    }
+    pub fn set_bells(&self, on: bool) {
+        let _ = self.tx.send(Cmd::Bells(on));
     }
     pub fn set_pause_unplugged(&self, on: bool) {
         let _ = self.tx.send(Cmd::PauseUnplugged(on));
@@ -376,6 +383,8 @@ struct Engine {
     air_retry: Option<Instant>,
     /// müzik en son ne zaman duyuldu
     air_heard: Option<Instant>,
+    bells: Option<Sink>,
+    ringing: Arc<AtomicBool>,
     cur: Option<Playing>,
     queued: Option<Queued>,
     fading: Option<Fading>,
@@ -416,6 +425,8 @@ impl Engine {
             air_sink: None,
             air_retry: None,
             air_heard: None,
+            bells: None,
+            ringing: Arc::default(),
             cur: None,
             queued: None,
             fading: None,
@@ -584,7 +595,11 @@ impl Engine {
         }
         let queued = self.queued.take();
         self.air_sink = None;
+        let bells = self.bells.take().is_some();
         self.out = None;
+        if bells {
+            self.ring_bells();
+        }
         let Some((clip, at, paused)) = old else { return };
         match self.start(clip, at) {
             Ok(()) => {
@@ -596,6 +611,17 @@ impl Engine {
                 if let Some(q) = queued {
                     self.enqueue(q.gen, q.clip, q.fade, q.auto);
                 }
+            }
+            Err(e) => self.report(e),
+        }
+    }
+
+    fn ring_bells(&mut self) {
+        match self.new_sink() {
+            Ok(s) => {
+                s.set_volume(self.volume);
+                s.append(Bells::new(self.ringing.clone()));
+                self.bells = Some(s);
             }
             Err(e) => self.report(e),
         }
@@ -842,6 +868,9 @@ impl Engine {
             Cmd::Seek(to) => self.seek(to),
             Cmd::Volume(v) => {
                 self.volume = v;
+                if let Some(s) = &self.bells {
+                    s.set_volume(v);
+                }
                 // elle ayarlanan geçişte (crossfade) sesi fade_step verir
                 if self.fading.as_ref().map_or(true, |f| f.until.is_some()) {
                     self.sinks().for_each(|s| s.set_volume(v));
@@ -871,6 +900,13 @@ impl Engine {
                 }
             }
             Cmd::PauseUnplugged(on) => self.pause_unplugged = on,
+            Cmd::Bells(on) => {
+                self.ringing.store(on, Relaxed);
+                self.bells = None;
+                if on {
+                    self.ring_bells();
+                }
+            }
             Cmd::Device(name) => {
                 if name != self.device {
                     self.device = name;

@@ -38,6 +38,7 @@ mod statspage;
 mod themes_ui;
 mod together;
 mod trackpage;
+mod wakeup;
 mod widgets;
 
 use crate::continuer::Continuer;
@@ -640,6 +641,7 @@ pub struct App {
     party: party::Party,
     files: shelf::ShelfView,
     others: otherview::Others,
+    waker: wakeup::Waker,
     /// uyku zamanlayıcısı ortam seslerini de susturdu; çalmaya başlayınca kalkar
     air_hush: Option<Instant>,
     /// sesin şu an çıktığı cihaz (ilk çalmaya kadar bilinmez)
@@ -696,7 +698,8 @@ impl App {
         let sc = Arc::new(Sc::new());
         let desktop = Desktop::new();
         let notifier = Notifier::new(sc.clone(), desktop.click_handler(ctx.clone()));
-        let cont = Continuer::new(sc.clone(), player.clone(), notifier.clone());
+        let waker = desktop.waker(ctx.clone());
+        let cont = Continuer::new(sc.clone(), player.clone(), notifier.clone(), waker);
         let stored = session::load();
         let start_hidden = std::env::args().any(|a| a == "--tray");
         let mut app = Self {
@@ -832,6 +835,7 @@ impl App {
             air_hush: None,
             files: shelf::ShelfView::load(),
             others: otherview::Others::load(),
+            waker: wakeup::Waker::default(),
             out_device: None,
             eq_touched: false,
             set: setmode::SetInfo::default(),
@@ -2842,8 +2846,14 @@ impl App {
         let mut adopt = None;
         let mut ended = None;
         let slept;
+        let mut rang = None;
         {
             let mut c = self.cont.shared.lock().unwrap();
+            if let Some(since) = c.rang.take() {
+                // çalar saati devam ettirici başlattı: sıra onunki
+                rang = Some(since);
+                self.queue = c.queue.clone();
+            }
             if c.advanced {
                 c.advanced = false;
                 if c.gen > self.gen {
@@ -2877,6 +2887,7 @@ impl App {
                 _ => None,
             };
             slept = std::mem::take(&mut c.slept);
+            c.wake = if rang.is_some() { None } else { self.wake_job() };
             // mini oynatıcı ve hap zaten hep görünür: bildirime gerek yok
             c.focused = self.was_focused || self.mini;
             // sıra ya da tekrar değiştiyse hazırlanan sıradaki geçersiz; konukken sıradakini ev sahibi belirler
@@ -2900,6 +2911,12 @@ impl App {
         }
         if slept {
             self.fell_asleep();
+        }
+        match rang {
+            Some(since) if adopt.is_some() => self.adopt_ring(since),
+            // indirme sürerken uyandık ya da hiçbiri açılmadı: baştan biz çalalım
+            Some(_) => self.ring(false),
+            None => {}
         }
         if adopt.is_some() {
             self.resume_dirty = true;
@@ -3313,7 +3330,7 @@ impl App {
 
     /// Çalarken ekran kapanmasın (ayar açıksa)
     fn sync_awake(&mut self) {
-        let want = self.settings.keep_awake && self.is_playing();
+        let want = self.settings.keep_awake && self.is_playing() || self.waker.ringing();
         if want != self.awake {
             self.awake = want;
             crate::winext::keep_awake(want);
@@ -3394,6 +3411,7 @@ impl eframe::App for App {
         self.keys(ctx);
         self.handle_side_buttons();
         self.tick_sleep();
+        self.tick_alarm();
         self.sync_air();
         self.tick_party();
         self.sync_hotkeys();
@@ -3455,11 +3473,13 @@ impl eframe::App for App {
             self.theme_editor_window(ctx);
             self.importer_window(ctx);
             self.other_window(ctx);
+            self.alarm_window(ctx);
             self.jam_window(ctx);
             self.palette_window(ctx);
             self.drop_hint(ctx);
         }
         self.party_view(ctx);
+        self.wake_view(ctx);
 
         // pencere kapatılınca tepside çalmaya devam
         if ctx.input(|i| i.viewport().close_requested())
@@ -3503,6 +3523,9 @@ impl eframe::App for App {
 
         if let Some(pace) = self.party_pace() {
             ctx.request_repaint_after(pace);
+        }
+        if self.waker.ringing() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         if viz || self.backdrop.fading() || self.scene_moves() {
             ctx.request_repaint_after(Duration::from_millis(33));

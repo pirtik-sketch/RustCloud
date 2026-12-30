@@ -41,7 +41,8 @@ impl App {
                 let tools_w = if wide { 262.0 } else { 178.0 }
                     + if viz { 70.0 } else { 0.0 }
                     + if self.sleep != Sleep::Off { 32.0 } else { 0.0 }
-                    + if self.air_now().is_some() { 32.0 } else { 0.0 };
+                    + if self.air_now().is_some() { 32.0 } else { 0.0 }
+                    + if self.settings.alarm.on { 32.0 } else { 0.0 };
                 let info_w = (r.width() * 0.25).clamp(218.0, 380.0);
                 let tools = Rect::from_min_max(pos2(r.right() - tools_w, r.top()), r.max);
                 let info = Rect::from_min_max(
@@ -580,6 +581,15 @@ impl App {
                 self.sound = (!open).then_some(SoundTab::Air);
             }
         }
+        if let Some(when) = self.alarm_label() {
+            let tip = tf!("Müzikle uyan: {}", "Wake up to music: {}", when);
+            if icons::button(ui, Icon::Alarm, 30.0, true)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.waker.open = true;
+            }
+        }
         if self.sleep != Sleep::Off {
             self.sleep_icon(ui);
         }
@@ -672,6 +682,7 @@ impl App {
                     (5, Icon::Radio, t!("Bu parçadan radyo", "Radio from this track")),
                     (8, Icon::Mic, t!("Karaoke", "Karaoke")),
                     (10, Icon::Drop, t!("Ortam sesleri", "Ambience")),
+                    (11, Icon::Alarm, t!("Müzikle uyan", "Wake up to music")),
                     (6, Icon::People, t!("Birlikte dinle", "Listen together")),
                     (
                         7,
@@ -738,6 +749,7 @@ impl App {
             8 => self.open_karaoke(),
             9 => self.set_pill(true),
             10 => self.sound = Some(SoundTab::Air),
+            11 => self.waker.open = true,
             7 => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

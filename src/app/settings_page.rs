@@ -514,6 +514,22 @@ impl App {
                 t!("Belirli bir süre sonra ya da parça bitince durdur.", "Stop after a while or when the track ends."),
                 |a, ui| a.sleep_button(ui),
             ),
+            row(
+                t!("Müzikle uyan", "Wake up to music"),
+                t!("Seçtiğin saatte listeni çalar, sesi yavaşça yükseltir. Bilgisayar açık kalmalı.", "Plays your list at the time you pick, fading in slowly. The computer has to stay on."),
+                |a, ui| {
+                    let label = a.alarm_label();
+                    let text = label.clone().unwrap_or_else(|| t!("Kur", "Set").to_owned());
+                    if widgets::pill(ui, &text, label.is_some()).clicked() {
+                        a.waker.open = true;
+                    }
+                },
+            ),
+            switch(
+                t!("Çalınamayanın başka yüklemesini bul", "Find another upload when a track can't play"),
+                t!("SoundCloud'un yalnızca kendi sitesinde çaldığı parçaların açık bir kopyasını ya da senin dosyanı çalar.", "Plays an open copy, or your own file, for tracks SoundCloud keeps to its own site."),
+                |s| &mut s.auto_other,
+            ),
         ];
         if !self.blocked.is_empty() {
             v.push(row(

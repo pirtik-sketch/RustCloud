@@ -93,6 +93,9 @@ impl App {
             self.party.shift = None;
             return;
         };
+        if self.waker.ringing() {
+            return; // çalar saat kapanınca kutlarız
+        }
         let rehearsal = self.party.shift.is_some();
         if let (None, Phase::FirstDay(since)) = (&self.party.show, phase) {
             // tam gece yarısı pencere arkada da olsa başlar; sonradan, ilk bakışta baştan oynar

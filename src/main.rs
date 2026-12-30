@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod i18n;
+mod alarm;
 mod ambience;
 mod ambient;
 mod app;

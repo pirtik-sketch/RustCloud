@@ -120,6 +120,23 @@ impl Desktop {
         }
     }
 
+    /// Başka iş parçacığından pencereyi getir (çalar saat)
+    pub fn waker(&self, ctx: eframe::egui::Context) -> impl Fn() + Send + Sync + 'static {
+        let hwnd = self.hwnd.clone();
+        move || {
+            #[cfg(windows)]
+            win::show(hwnd.load(Ordering::Relaxed), true);
+            #[cfg(not(windows))]
+            let _ = &hwnd;
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn show_window(&self) {
+        #[cfg(windows)]
+        win::show(self.hwnd.load(Ordering::Relaxed), true);
+    }
+
     /// Bildirime tıklanınca: pencereyi öne getir (tepside gizliyse de)
     pub fn click_handler(&self, ctx: eframe::egui::Context) -> impl Fn(Click) + Send + Sync + 'static {
         let (hwnd, tx) = (self.hwnd.clone(), Mutex::new(self.tx.clone()));

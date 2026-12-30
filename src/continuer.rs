@@ -4,6 +4,7 @@
 //! 2) pencere gizliyken (tepsi) arayüz çalışmasa da parça bitince sıradakine geçer;
 //! 3) kullanıcı başka pencereye bakarken parça değişince bildirim ister.
 
+use crate::alarm::{self, Due};
 use crate::newyear;
 use crate::notify::Notifier;
 use crate::player::Player;
@@ -60,18 +61,44 @@ pub struct Shared {
     pub sleep_at: Option<Instant>,
     /// müzik burada durduruldu; arayüz uyanınca haberi alır
     pub slept: bool,
+    /// çalar saat; arayüz uyanmazsa burada çalar
+    pub wake: Option<WakeJob>,
+    /// çalar saat burada başladı; arayüz uyanınca devralır
+    pub rang: Option<Instant>,
     /// gece yarısı yeni yıla girilince haber verilsin
     pub new_year: bool,
     /// kullanıcı şu an uygulamaya bakıyor
     pub focused: bool,
 }
 
+/// Kurulu çalar saat
+#[derive(Clone)]
+pub struct WakeJob {
+    /// yerel saat, sn
+    pub at: i64,
+    pub tracks: Arc<Vec<Track>>,
+    pub volume: f32,
+    /// sesin yükselme süresi, sn
+    pub ramp: f32,
+}
+
+/// Arayüz (ekran kilitliyken, pencere gizliyken) kendi başlamazsa çalar saati burası çalar
+struct Ringing {
+    /// vaktin geldiği an
+    noticed: Instant,
+    started: Option<Instant>,
+}
+
+/// Pencere bu sürede uyanmazsa beklemeden çal
+const WAKE_WAIT: Duration = Duration::from_secs(5);
+
 pub struct Continuer {
     pub shared: Arc<Mutex<Shared>>,
 }
 
 impl Continuer {
-    pub fn new(sc: Arc<Sc>, player: Player, notifier: Notifier) -> Self {
+    /// `wake`: pencereyi öne getirir
+    pub fn new(sc: Arc<Sc>, player: Player, notifier: Notifier, wake: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             queue: Arc::new(Vec::new()),
             cur: None,
@@ -90,14 +117,48 @@ impl Continuer {
             notify: false,
             sleep_at: None,
             slept: false,
+            wake: None,
+            rang: None,
             new_year: false,
             focused: true,
         }));
         let s = shared.clone();
         let _ = std::thread::Builder::new()
             .name("continuer".into())
-            .spawn(move || run(s, sc, player, notifier));
+            .spawn(move || run(s, sc, player, notifier, wake));
         Self { shared }
+    }
+}
+
+/// Çalar saatin listesini arayüz olmadan başlat: ilk çalınabilen parça, hiçbiri olmazsa çanlar
+fn ring(shared: &Mutex<Shared>, sc: &Sc, player: &Player, job: &WakeJob) {
+    player.stop();
+    let v = job.volume * alarm::ramp(0.0, job.ramp);
+    player.set_volume(v * v);
+    let keep = {
+        let mut sh = shared.lock().unwrap();
+        sh.rang = Some(Instant::now());
+        sh.queue = job.tracks.clone();
+        sh.plan = None;
+        sh.cache_keep
+    };
+    let (progress, cancel) = (AtomicU32::new(0), AtomicBool::new(false));
+    for (i, t) in job.tracks.iter().enumerate().take(4) {
+        if let Ok(clip) = crate::cache::fetch_clip(sc, t, &progress, &cancel, keep, false) {
+            let mut sh = shared.lock().unwrap();
+            // indirirken arayüz uyanıp kendisi başlattıysa ona bırak
+            if sh.wake.as_ref().map(|w| w.at) != Some(job.at) {
+                return;
+            }
+            sh.gen += 1;
+            sh.cur = Some(i);
+            sh.advanced = true;
+            player.load(sh.gen, clip);
+            return;
+        }
+    }
+    if shared.lock().unwrap().wake.as_ref().map(|w| w.at) == Some(job.at) {
+        player.set_bells(true);
     }
 }
 
@@ -111,7 +172,14 @@ fn pick(sh: &Shared, cur: usize, ended_or_auto: bool) -> Option<usize> {
     pick_next(&playable, cur, sh.repeat_all)
 }
 
-fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifier) {
+fn run(
+    shared: Arc<Mutex<Shared>>,
+    sc: Arc<Sc>,
+    player: Player,
+    notifier: Notifier,
+    wake: impl Fn() + Send + 'static,
+) {
+    let mut ringing: Option<Ringing> = None;
     // bildirimi gösterilmiş (ya da gerek görülmemiş) son parça
     let mut told = 0u64;
     let mut clock = local_now();
@@ -133,6 +201,30 @@ fn run(shared: Arc<Mutex<Shared>>, sc: Arc<Sc>, player: Player, notifier: Notifi
         if asleep {
             player.pause();
             player.air().set_mode(false, false);
+        }
+
+        // --- çalar saat
+        let due = |w: &&WakeJob| alarm::due(w.at, local_now() as i64) == Due::Ring;
+        let job = shared.lock().unwrap().wake.as_ref().filter(due).cloned();
+        match job {
+            None => ringing = None, // arayüz devraldı ya da vakti gelmedi
+            Some(job) => {
+                let r = ringing.get_or_insert_with(|| {
+                    wake();
+                    Ringing {
+                        noticed: Instant::now(),
+                        started: None,
+                    }
+                });
+                let asleep = shared.lock().unwrap().ui_alive.elapsed() >= UI_STALE;
+                if let Some(t) = r.started {
+                    let v = job.volume * alarm::ramp(t.elapsed().as_secs_f32(), job.ramp);
+                    player.set_volume(v * v);
+                } else if asleep && r.noticed.elapsed() >= WAKE_WAIT {
+                    r.started = Some(Instant::now());
+                    ring(&shared, &sc, &player, &job);
+                }
+            }
         }
 
         // --- gece yarısı: pencere arkadaysa ya da gizliyse yeni yılı bildirimle kutla

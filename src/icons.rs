@@ -71,6 +71,8 @@ pub enum Icon {
     Wind,
     Wave,
     Folder,
+    /// çalar saat
+    Alarm,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -808,6 +810,29 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             p.circle_filled(hub, w * 0.075, c);
             p.line_segment([hub, knee], stroke);
             p.line_segment([knee, c0 + vec2(w * 0.24, h * 0.2)], stroke);
+        }
+        Icon::Alarm => {
+            let c0 = pos2(r.center().x, r.top() + h * 0.55);
+            p.circle_stroke(c0, w * 0.37, stroke);
+            p.line_segment([c0, c0 - vec2(0.0, h * 0.2)], stroke);
+            p.line_segment([c0, c0 + vec2(w * 0.14, h * 0.08)], stroke);
+            for s in [-1.0, 1.0] {
+                // zil kulakları ve ayaklar
+                p.line_segment(
+                    [
+                        pos2(r.center().x + s * w * 0.26, r.top() + h * 0.03),
+                        pos2(r.center().x + s * w * 0.46, r.top() + h * 0.2),
+                    ],
+                    stroke,
+                );
+                p.line_segment(
+                    [
+                        c0 + vec2(s * w * 0.26, h * 0.27),
+                        c0 + vec2(s * w * 0.36, h * 0.42),
+                    ],
+                    stroke,
+                );
+            }
         }
         Icon::Folder => {
             let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);

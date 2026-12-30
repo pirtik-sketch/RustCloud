@@ -1,5 +1,6 @@
 //! Rust, settings.rs, kalıcı ayarlar — oturum dosyasıyla aynı klasörde settings.json
 
+use crate::alarm::Alarm;
 use crate::ambience;
 use crate::eq::EqConfig;
 use crate::i18n::LangPref;
@@ -138,6 +139,8 @@ pub struct Settings {
     pub pause_unplugged: bool,
     /// uygulamada çalınamayan parçanın açık yüklemesini kendiliğinden bul
     pub auto_other: bool,
+    /// müzikle uyan
+    pub alarm: Alarm,
     /// yılbaşı gecesi sürprizi ve kutlaması görülen son yıl
     pub new_year: bool,
     pub new_year_seen: i64,
@@ -236,6 +239,7 @@ impl Default for Settings {
             air_alone: false,
             pause_unplugged: true,
             auto_other: true,
+            alarm: Alarm::default(),
             new_year: true,
             new_year_seen: 0,
             accent_art: false,
@@ -331,6 +335,7 @@ impl Settings {
         for v in &mut self.air {
             fix(v, 0.0, 1.0, 0.0);
         }
+        self.alarm.sanitize();
         self.pill_at = self.pill_at.min(5);
         self.crossfade = self.crossfade.min(12);
         self.cache_tracks = self.cache_tracks.min(200);

@@ -63,6 +63,7 @@ enum Cmd {
     NewYear,
     Air(Air),
     AddFolder,
+    Alarm,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -265,6 +266,12 @@ impl App {
             t!("Görselleştirici", "Visualizer"),
             "spektrum",
             Cmd::Visualizer,
+        );
+        add(
+            Icon::Alarm,
+            t!("Müzikle uyan", "Wake up to music"),
+            "alarm calar saat uyandir sabah",
+            Cmd::Alarm,
         );
         for m in [15u64, 30, 60] {
             add(
@@ -674,6 +681,7 @@ impl App {
             Cmd::Recap => self.open_recap(None),
             Cmd::NewYear => self.rehearse_new_year(),
             Cmd::Air(a) => self.toggle_air(a),
+            Cmd::Alarm => self.waker.open = true,
             Cmd::AddFolder => {
                 self.open_lib_tab(LibTab::Files);
                 self.pick_files(true);
