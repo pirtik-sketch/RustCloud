@@ -105,6 +105,15 @@ fn list() -> Vec<New> {
             Some(Cmd::Lib(LibTab::Local)),
         ),
         new(
+            Icon::Lyrics,
+            t!("Sözlerin okunuşu", "Reading the lyrics"),
+            t!(
+                "Korece, Kiril ve Yunan harfli sözlerin altında nasıl okunduğu yazar",
+                "Korean, Cyrillic and Greek lyrics show how they are read, line by line"
+            ),
+            None,
+        ),
+        new(
             Icon::Gear,
             t!("Yazı tipi ve renk", "Font and colour"),
             t!(
@@ -112,6 +121,15 @@ fn list() -> Vec<New> {
                 "Your own font, the Windows accent colour and three shortcut sets"
             ),
             Some(Cmd::Settings("t")),
+        ),
+        new(
+            Icon::Speaker,
+            t!("Kulaklık çıkınca", "When headphones go"),
+            t!(
+                "Müzik durur, hoparlörden bir anda çalmaya başlamaz",
+                "The music pauses instead of blasting from the speakers"
+            ),
+            Some(Cmd::Settings(t!("kulaklık", "headphones"))),
         ),
         new(
             Icon::Keyboard,
@@ -184,8 +202,10 @@ impl App {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, -20.0))
             .open(&mut open)
             .show(ctx, |ui| {
+                let tall = ctx.screen_rect().height() - 150.0;
                 egui::ScrollArea::vertical()
-                    .max_height(ctx.screen_rect().height() - 150.0)
+                    .max_height(tall)
+                    .min_scrolled_height(tall)
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         for pair in list().chunks(2) {

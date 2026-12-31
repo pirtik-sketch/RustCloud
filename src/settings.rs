@@ -176,6 +176,8 @@ pub struct Settings {
     pub karaoke_cut: f32,
     /// söz yazısı boyutu, punto
     pub lyrics_size: f32,
+    /// yabancı harfli sözlerin altında okunuşu
+    pub lyrics_reading: bool,
     pub listenbrainz_token: String,
     pub listenbrainz_user: String,
     pub listenbrainz_on: bool,
@@ -267,6 +269,7 @@ impl Default for Settings {
             pill_lyrics: true,
             karaoke_cut: 1.0,
             lyrics_size: 26.0,
+            lyrics_reading: true,
             listenbrainz_token: String::new(),
             listenbrainz_user: String::new(),
             listenbrainz_on: true,

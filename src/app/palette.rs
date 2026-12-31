@@ -360,7 +360,7 @@ impl App {
         add(
             Icon::Sparkle,
             t!("Yılbaşı gösterisi", "New Year fireworks"),
-            "mutlu yillar havai fisek 2027 party",
+            "yilbasi new year mutlu yillar havai fisek party",
             Cmd::NewYear,
         );
         add(
@@ -603,7 +603,7 @@ impl App {
                 self.settings_filter = match what {
                     "t" => t!("görünüm", "appearance").to_owned(),
                     "d" => t!("ses çıkışı", "audio output").to_owned(),
-                    _ => String::new(),
+                    what => what.to_owned(),
                 };
                 self.open_settings();
             }

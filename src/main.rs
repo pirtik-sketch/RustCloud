@@ -35,6 +35,7 @@ mod other;
 mod player;
 mod probe;
 mod raster;
+mod reading;
 mod remote;
 mod sc;
 mod scene;

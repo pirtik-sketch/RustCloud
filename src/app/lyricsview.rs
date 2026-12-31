@@ -5,10 +5,13 @@ use super::widgets::{self, one_line};
 use super::{App, Msg};
 use crate::icons::{self, Icon};
 use crate::lyrics::{self, Lyrics, Stored};
+use crate::reading;
 use crate::sc::Track;
 use crate::theme;
 use crate::util::fmt_time;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Layout, Rect, RichText, Sense};
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Kullanıcı kaydırınca bu süre boyunca kendiliğinden takip durur
@@ -30,6 +33,8 @@ pub(super) struct LyricsView {
     hands_off: Option<Instant>,
     /// elle arama penceresi
     search: Option<Search>,
+    /// yabancı harfli satırların okunuşu; hangi sözlerin
+    reading: Option<(u64, usize, Rc<Vec<String>>)>,
 }
 
 #[derive(Default)]
@@ -63,6 +68,28 @@ impl App {
                 Ok(s) => LyrState::Ready(s),
                 Err(e) => LyrState::Failed(e),
             };
+        }
+    }
+
+    /// Satırların Latin harfleriyle okunuşu; gerekmiyorsa boş
+    fn reading_of(&mut self, l: &Lyrics) -> Rc<Vec<String>> {
+        match &self.lyr.reading {
+            Some((id, n, r)) if (*id, *n) == (l.id, l.lines.len()) => r.clone(),
+            _ => {
+                let lines = l.lines.iter().map(|x| x.text.as_str());
+                let r = Rc::new(reading::lines(lines, !crate::i18n::en()));
+                self.lyr.reading = Some((l.id, l.lines.len(), r.clone()));
+                r
+            }
+        }
+    }
+
+    /// Satırların altına yazılacak okunuşlar (ayar kapalıysa boş)
+    pub(super) fn shown_reading(&mut self, l: &Lyrics) -> Rc<Vec<String>> {
+        if self.settings.lyrics_reading {
+            self.reading_of(l)
+        } else {
+            Rc::default()
         }
     }
 
@@ -203,16 +230,25 @@ impl App {
             theme::regular(size * 0.72)
         };
         let pad = if l.synced { area.height() * 0.4 } else { 12.0 };
+        let reading = self.shown_reading(l);
+        let small = theme::regular((size * if l.synced { 0.58 } else { 0.5 }).max(11.0));
         let mut y = pad;
-        let rows: Vec<(f32, std::sync::Arc<egui::Galley>)> = l
+        let rows: Vec<(f32, Arc<egui::Galley>, Option<Arc<egui::Galley>>)> = l
             .lines
             .iter()
-            .map(|x| {
+            .enumerate()
+            .map(|(i, x)| {
                 let text = if x.text.is_empty() { "♪" } else { x.text.as_str() };
                 let g = ui.painter().layout(text.to_owned(), font.clone(), p.text, w);
                 let at = y;
-                y += g.size().y + if l.synced { gap } else { gap * 0.4 };
-                (at, g)
+                y += g.size().y;
+                let under = reading.get(i).filter(|r| !r.is_empty()).map(|r| {
+                    let g = ui.painter().layout(r.clone(), small.clone(), p.text, w);
+                    y += g.size().y;
+                    g
+                });
+                y += if l.synced { gap } else { gap * 0.4 };
+                (at, g, under)
             })
             .collect();
         let total = y + if l.synced { area.height() * 0.55 } else { 80.0 };
@@ -229,7 +265,7 @@ impl App {
         if l.synced && !free {
             let target = cur
                 .and_then(|i| rows.get(i))
-                .map_or(0.0, |(at, g)| at + g.size().y / 2.0 - area.height() * 0.4)
+                .map_or(0.0, |(at, g, _)| at + g.size().y / 2.0 - area.height() * 0.4)
                 .max(0.0);
             let dt = ui.input(|i| i.stable_dt).min(0.05);
             let d = target - self.lyr.scroll;
@@ -248,25 +284,31 @@ impl App {
         let out = sa.show(ui, |ui| {
             ui.set_height(total);
             let origin = ui.max_rect().min;
-            for (i, (at, g)) in rows.iter().enumerate() {
-                let r = Rect::from_min_size(origin + vec2(12.0, *at), vec2(w, g.size().y));
-                if !ui.is_rect_visible(r) {
+            for (i, (at, g, under)) in rows.iter().enumerate() {
+                let low = under.as_ref().map_or(0.0, |u| u.size().y);
+                let whole = Rect::from_min_size(origin + vec2(12.0, *at), vec2(w, g.size().y + low));
+                if !ui.is_rect_visible(whole) {
                     continue;
                 }
+                let r = whole.with_max_y(whole.bottom() - low);
                 if !l.synced {
                     ui.painter().galley(r.min, g.clone(), p.text);
+                    if let Some(u) = under {
+                        ui.painter()
+                            .galley_with_override_text_color(r.left_bottom(), u.clone(), p.secondary);
+                    }
                     continue;
                 }
                 let resp = ui
                     .interact(
-                        r.expand2(vec2(8.0, gap * 0.4)),
+                        whole.expand2(vec2(8.0, gap * 0.4)),
                         ui.id().with(("lyr", i)),
                         Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() {
                     ui.painter().rect_filled(
-                        r.expand2(vec2(10.0, gap * 0.35)),
+                        whole.expand2(vec2(10.0, gap * 0.35)),
                         10.0,
                         theme::fade(p.text, 0.07),
                     );
@@ -284,6 +326,14 @@ impl App {
                 let dim = if free || resp.hovered() { 0.6 } else { dim };
                 ui.painter()
                     .galley_with_override_text_color(r.min, g.clone(), theme::fade(p.text, dim));
+                if let Some(u) = under {
+                    let k = if cur == Some(i) { 0.8 } else { dim };
+                    ui.painter().galley_with_override_text_color(
+                        r.left_bottom(),
+                        u.clone(),
+                        theme::fade(p.text, k),
+                    );
+                }
                 if cur == Some(i) {
                     sweep(ui, r, g, lyrics::line_progress(&l.lines, i, ms), p.text);
                 }
@@ -328,6 +378,17 @@ impl App {
         }
         if widgets::chip(ui, t!("Yanlış mı? Ara", "Wrong? Search"), false).clicked() {
             self.open_lyrics_search(t);
+        }
+        if !self.reading_of(l).is_empty()
+            && widgets::chip(ui, t!("Okunuş", "Reading"), self.settings.lyrics_reading)
+                .on_hover_text(t!(
+                    "Satırların Latin harfleriyle okunuşu",
+                    "How the lines are read, in Latin letters"
+                ))
+                .clicked()
+        {
+            self.settings.lyrics_reading = !self.settings.lyrics_reading;
+            self.save_settings();
         }
         for (label, d) in [("A+", 2.0f32), ("A−", -2.0)] {
             if widgets::chip(ui, label, false)
@@ -493,13 +554,7 @@ pub(super) fn offset_chips(ui: &mut egui::Ui, id: u64, s: &Stored) -> Option<Sto
 }
 
 /// Satırın söylenen kısmını parlak çiz: kırpma alanı harf sayısına göre ilerler
-pub(super) fn sweep(
-    ui: &egui::Ui,
-    r: Rect,
-    g: &std::sync::Arc<egui::Galley>,
-    progress: f32,
-    c: egui::Color32,
-) {
+pub(super) fn sweep(ui: &egui::Ui, r: Rect, g: &Arc<egui::Galley>, progress: f32, c: egui::Color32) {
     let total: usize = g.rows.iter().map(|x| x.glyphs.len()).sum();
     let mut left = progress.clamp(0.0, 1.0) * total as f32;
     for row in &g.rows {
