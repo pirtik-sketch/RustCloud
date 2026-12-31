@@ -284,7 +284,14 @@ pub fn output_devices() -> Vec<String> {
     v
 }
 
-/// Cihaz takılı mı; liste alınamıyorsa takılı sayılır (yok yere duraklatılmasın)
+/// Bu adla bir ses cihazı var mı; biçimleri sorulmadığı için sık sık bakılabilir
+fn device_named(name: &str) -> bool {
+    cpal::default_host()
+        .devices()
+        .map_or(true, |mut it| it.any(|d| d.name().is_ok_and(|n| n == name)))
+}
+
+/// Çıkış cihazı takılı mı; liste alınamıyorsa takılı sayılır (yok yere duraklatılmasın)
 fn device_exists(name: &str) -> bool {
     cpal::default_host()
         .output_devices()
@@ -567,8 +574,8 @@ impl Engine {
             (moved, moved && out.default_name.as_ref().is_some_and(gone))
         } else {
             // seçilen cihaz çıkınca varsayılana düşülür, geri gelince ona dönülür
-            let there = device_exists(&self.device);
             let on_it = out.name.as_deref() == Some(self.device.as_str());
+            let there = device_named(&self.device) && (on_it || device_exists(&self.device));
             (there != on_it, on_it && !there)
         };
         if !moved {
