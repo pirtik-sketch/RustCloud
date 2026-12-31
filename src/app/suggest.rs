@@ -172,9 +172,11 @@ impl App {
         if resp.clicked() && !busy {
             self.more_suggestions(id);
         }
-        // eklenenler listeden düşer, yerine sıradaki gelir
+        // eklenen ve "önerme" denen düşer, yerine sıradaki gelir
         let in_list: HashSet<u64> = self.page.tracks.iter().map(|t| t.id).collect();
-        self.suggestions.items.retain(|t| !in_list.contains(&t.id));
+        let mut left = std::mem::take(&mut self.suggestions.items);
+        left.retain(|t| !in_list.contains(&t.id));
+        self.suggestions.items = self.wanted(left);
         let items: Vec<Track> = self.suggestions.items.iter().take(SHOWN).cloned().collect();
         if items.is_empty() {
             let at = pos2(r.left() + 6.0, r.top() + HEAD + 4.0);
