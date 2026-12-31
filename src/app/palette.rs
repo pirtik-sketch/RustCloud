@@ -8,6 +8,7 @@ use super::{App, LibTab, Sleep};
 use crate::ambience::Air;
 use crate::icons::{self, Icon};
 use crate::lyrics::norm;
+use crate::settings::NowLook;
 use crate::theme;
 use eframe::egui::{self, pos2, vec2, Align2, Id, Rect, Sense};
 use std::time::{Duration, Instant};
@@ -70,6 +71,7 @@ pub(super) enum Cmd {
     Output,
     OwnSound,
     Quiz,
+    Look(NowLook),
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -419,6 +421,15 @@ impl App {
             "cihaz kulaklik device headphones",
             Cmd::Settings("d"),
         );
+        for l in super::looks::LOOKS {
+            let name = tf!("Şimdi çalıyor: {}", "Now playing: {}", super::looks::look_name(l));
+            add(
+                Icon::Expand,
+                &name,
+                "gorunum plak poster kapak sozler vinyl record look",
+                Cmd::Look(l),
+            );
+        }
         add(
             Icon::Speaker,
             t!("Sıradaki ses çıkışına geç", "Switch to the next audio output"),
@@ -639,6 +650,7 @@ impl App {
                 | Cmd::Translate
                 | Cmd::Output
                 | Cmd::OwnSound
+                | Cmd::Look(_)
         ) {
             self.close_now();
         }
@@ -656,6 +668,10 @@ impl App {
             }
             Cmd::Stats => self.open_stats(),
             Cmd::Quiz => self.open_quiz(),
+            Cmd::Look(l) => {
+                self.show_now();
+                self.set_look(l);
+            }
             Cmd::Visualizer => self.open_visualizer(),
             Cmd::Shortcuts => self.shortcuts_open = true,
             Cmd::Now(t) => self.open_now(t),

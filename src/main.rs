@@ -42,6 +42,7 @@ mod reading;
 mod remote;
 mod sc;
 mod scene;
+mod scratch;
 mod session;
 mod settings;
 mod sounds;

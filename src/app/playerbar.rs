@@ -22,13 +22,15 @@ pub(super) fn bar_h() -> f32 {
 }
 
 impl App {
-    pub(super) fn player_bar(&mut self, ctx: &egui::Context) {
+    /// `a`: görünürlük ("şimdi çalıyor"da fare durunca kaybolur)
+    pub(super) fn player_bar(&mut self, ctx: &egui::Context, a: f32) {
         let p = theme::p();
         egui::TopBottomPanel::bottom("player_bar")
             .exact_height(bar_h())
             .show_separator_line(false)
-            .frame(Frame::none().fill(p.bar))
+            .frame(Frame::none().fill(theme::fade(p.bar, a)))
             .show(ctx, |ui| {
+                ui.multiply_opacity(a);
                 let full = ui.max_rect();
                 ui.painter()
                     .hline(full.x_range(), full.top() + 0.5, Stroke::new(1.0_f32, p.outline));

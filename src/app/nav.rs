@@ -82,7 +82,7 @@ impl super::App {
             return;
         }
         if std::mem::take(&mut self.now.reopen) && !self.now.open {
-            self.now.open = true;
+            self.show_now();
         } else {
             self.go_forward();
         }

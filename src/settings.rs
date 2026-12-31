@@ -43,6 +43,20 @@ pub enum StartPage {
     Lists,
 }
 
+/// "Şimdi çalıyor" ekranının görünümü
+#[derive(Clone, Copy, PartialEq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NowLook {
+    #[default]
+    Cover,
+    /// dönen plak
+    Record,
+    /// kapak bütün pencerede
+    Poster,
+    /// yalnızca sözler
+    Lyrics,
+}
+
 /// Şarkının üstüne gelince en güzel yeri ne zaman dinletilsin
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,6 +145,7 @@ pub struct Settings {
     pub outputs: Vec<String>,
     /// en güzel yerini dinle
     pub peek: PeekMode,
+    pub now_look: NowLook,
     /// şarkı bilmecedeki en yüksek puan ve en uzun seri
     pub quiz_best: u32,
     pub quiz_streak: u32,
@@ -259,6 +274,7 @@ impl Default for Settings {
             output_device: String::new(),
             outputs: Vec::new(),
             peek: PeekMode::Alt,
+            now_look: NowLook::Cover,
             quiz_best: 0,
             quiz_streak: 0,
             eq_user: Vec::new(),

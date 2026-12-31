@@ -11,7 +11,6 @@ use crate::theme;
 use crate::util::next_rand;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Key, Modifiers, Rect, RichText, Sense, Stroke};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 
 /// Her denemede kaç saniye çalar ve bilince kaç puan
 const STEPS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, highlight::LEN];

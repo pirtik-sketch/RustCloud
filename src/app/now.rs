@@ -1,13 +1,20 @@
-//! Rust, app/now.rs, "Şimdi çalıyor" ekranı — kapağın renklerinden canlı arka plan, solda büyük kapak ve eylemler,
-//! sağda sözler / sıradaki / benzer parçalar / yorumlar. Alt çubuk yerinde kalır; F11 tam ekran.
+//! Rust, app/now.rs, "Şimdi çalıyor" ekranı — kapağın renklerinden canlı arka plan, solda büyük kapak (ya da dönen plak)
+//! ve eylemler, sağda sözler / sıradaki / benzer parçalar / yorumlar. Öteki görünümler looks.rs'te; F11 tam ekran.
 
+use super::looks::Turntable;
 use super::pages::{like_tip, small_btn, Act};
+use super::playerbar::bar_h;
 use super::widgets::{self, one_line};
 use super::{App, Msg};
 use crate::icons::{self, Icon};
 use crate::sc::{Comment, Track};
+use crate::settings::NowLook;
 use crate::theme;
-use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, Frame, Layout, Rect, RichText, Sense};
+use eframe::egui::{self, pos2, vec2, Align, Color32, Frame, Layout, Rect, RichText, Sense};
+use std::time::Instant;
+
+/// Pencere bundan genişse kapağın yanına sözler, sıra… sığar
+pub(super) const TWO_COLUMNS: f32 = 860.0;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum NowTab {
@@ -34,6 +41,10 @@ pub(super) struct Now {
     /// yalnızca kapak
     pub cover_only: bool,
     pub fullscreen: bool,
+    pub look: NowLook,
+    /// fare en son ne zaman kıpırdadı (düğmeler ona göre kaybolur)
+    pub moved: Option<Instant>,
+    pub disc: Turntable,
     /// geri tuşuyla kapandı: ileri tuşu yeniden açar
     pub reopen: bool,
     pub related: Option<(u64, Lazy<Track>)>,
@@ -42,16 +53,33 @@ pub(super) struct Now {
 
 impl App {
     pub(super) fn open_now(&mut self, tab: NowTab) {
-        self.now.open = true;
+        self.show_now();
         self.now.tab = tab;
         self.now.cover_only = false;
+        // istenen sekme seçili görünümde yoksa bu seferlik görünen birine geç
+        self.now.look = match (self.now.look, tab) {
+            (NowLook::Poster, NowTab::Lyrics) => NowLook::Lyrics,
+            (NowLook::Poster | NowLook::Lyrics, t) if t != NowTab::Lyrics => NowLook::Cover,
+            (l, _) => l,
+        };
         if tab == NowTab::Queue {
             self.queue_open = false;
         }
     }
 
+    /// Ekranı seçili görünümüyle aç
+    pub(super) fn show_now(&mut self) {
+        if !self.now.open {
+            self.now.look = self.settings.now_look;
+            self.now.moved = None;
+            self.now.disc = Turntable::default();
+        }
+        self.now.open = true;
+    }
+
     pub(super) fn close_now(&mut self) {
         self.close_karaoke();
+        self.drop_record();
         self.now.open = false;
         self.set_fullscreen(false);
     }
@@ -60,7 +88,7 @@ impl App {
         if self.now.open {
             self.close_now();
         } else {
-            self.now.open = true;
+            self.show_now();
         }
     }
 
@@ -100,41 +128,44 @@ impl App {
         }
     }
 
-    pub(super) fn now_view(&mut self, ctx: &egui::Context) {
+    /// `a`: düğmelerin görünürlüğü (bkz. looks.rs)
+    pub(super) fn now_view(&mut self, ctx: &egui::Context, a: f32) {
         let p = theme::p();
+        let look = self.now.look;
         self.now_fetch();
         let mut acts = Vec::new();
         egui::CentralPanel::default()
             .frame(Frame::none().fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
-                let full = ui.max_rect();
+                // alt çubuk kaybolunca içerik yerinden oynamasın
+                let screen = ctx.screen_rect();
+                let full = screen.with_max_y(screen.bottom() - bar_h());
                 // altta müzikle oynayan hafif çubuklar
-                if self.is_playing() {
+                let low = screen.bottom() - bar_h() * a;
+                if self.is_playing() && look != NowLook::Poster {
                     let bands = self.viz_bands.clone();
                     widgets::draw_spectrum(
                         ui.painter(),
-                        Rect::from_min_max(pos2(full.left(), full.bottom() - 90.0), full.max),
+                        Rect::from_min_max(pos2(full.left(), low - 90.0), pos2(full.right(), low)),
                         &bands,
                         theme::fade(p.text, 0.07),
                         6.0,
                     );
                 }
-                self.now_top(ui, full);
+                if a > 0.01 {
+                    self.now_top(ui, full, a);
+                }
                 let body = Rect::from_min_max(full.min + vec2(0.0, 48.0), full.max);
                 let Some(t) = self.current().cloned() else {
-                    ui.painter().text(
-                        body.center(),
-                        Align2::CENTER_CENTER,
-                        t!(
-                            "Bir parça çal; kapağı ve sözleri burada görünsün",
-                            "Play something to see its cover and lyrics here"
-                        ),
-                        theme::regular(17.0),
-                        p.secondary,
-                    );
+                    self.now_empty(ui, body);
                     return;
                 };
-                let two = body.width() > 860.0 && !self.now.cover_only;
+                match look {
+                    NowLook::Poster => return self.poster_text(ui, body, &t, a),
+                    NowLook::Lyrics => return self.lyrics_look(ui, body, &t, a),
+                    _ => {}
+                }
+                let two = body.width() > TWO_COLUMNS && !self.now.cover_only;
                 let left = if two {
                     Rect::from_min_size(body.min, vec2(body.width() * 0.43, body.height()))
                 } else {
@@ -157,8 +188,9 @@ impl App {
         self.apply_acts(acts);
     }
 
-    fn now_top(&mut self, ui: &mut egui::Ui, full: Rect) {
+    fn now_top(&mut self, ui: &mut egui::Ui, full: Rect, a: f32) {
         let p = theme::p();
+        let sides = matches!(self.now.look, NowLook::Cover | NowLook::Record);
         let bar = Rect::from_min_size(full.min + vec2(18.0, 8.0), vec2(full.width() - 36.0, 36.0));
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -166,6 +198,7 @@ impl App {
                 .layout(Layout::left_to_right(Align::Center)),
         );
         let ui = &mut child;
+        ui.multiply_opacity(a);
         if icons::button(ui, Icon::Chevron, 32.0, false)
             .on_hover_text(t!("Kapat (Esc)", "Close (Esc)"))
             .clicked()
@@ -177,6 +210,9 @@ impl App {
                 .font(theme::bold(14.0))
                 .color(p.secondary),
         );
+        if bar.width() > 640.0 {
+            self.look_switch(ui, bar.center());
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if icons::button(ui, Icon::Fullscreen, 32.0, self.now.fullscreen)
                 .on_hover_text(t!("Tam ekran (F11)", "Full screen (F11)"))
@@ -194,9 +230,10 @@ impl App {
             {
                 self.open_karaoke();
             }
-            if icons::button(ui, Icon::Expand, 32.0, self.now.cover_only)
-                .on_hover_text(t!("Yalnızca kapak", "Artwork only"))
-                .clicked()
+            if sides
+                && icons::button(ui, Icon::Expand, 32.0, self.now.cover_only)
+                    .on_hover_text(t!("Yan bilgileri gizle", "Hide the side panel"))
+                    .clicked()
             {
                 self.now.cover_only = !self.now.cover_only;
             }
@@ -215,20 +252,25 @@ impl App {
         let k = ui
             .ctx()
             .animate_bool(egui::Id::new("now_cover_k"), self.is_playing());
-        let art = Rect::from_center_size(
-            pos2(r.center().x, top + side / 2.0),
-            vec2(side, side) * (0.955 + 0.045 * k),
-        );
-        widgets::shadow(ui.painter(), art, 16.0, 60.0, 150);
-        let small = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
-        let big = t.art_url("t500x500").and_then(|u| self.art_tex(&u));
-        match big.or(small) {
-            Some(tex) => egui::Image::new((tex, art.size()))
-                .rounding(16.0)
-                .paint_at(ui, art),
-            None => widgets::art(ui, art, None, t.id, 16.0, false),
-        }
-        let left = art.left();
+        let grown = 0.955 + 0.045 * k;
+        let mid = pos2(r.center().x, top + side / 2.0);
+        let left = if self.now.look == NowLook::Record {
+            let whole = Rect::from_center_size(mid, vec2(side, side));
+            self.record_view(ui, whole, t);
+            whole.left()
+        } else {
+            let art = Rect::from_center_size(mid, vec2(side, side) * grown);
+            widgets::shadow(ui.painter(), art, 16.0, 60.0, 150);
+            let small = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
+            let big = t.art_url("t500x500").and_then(|u| self.art_tex(&u));
+            match big.or(small) {
+                Some(tex) => egui::Image::new((tex, art.size()))
+                    .rounding(16.0)
+                    .paint_at(ui, art),
+                None => widgets::art(ui, art, None, t.id, 16.0, false),
+            }
+            art.left()
+        };
         let mut y = top + side + 18.0;
         let mut tx = left;
         if t.is_explicit() {

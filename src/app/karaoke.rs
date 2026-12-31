@@ -172,7 +172,7 @@ impl App {
     }
 
     /// Sol üstte küçük kapak, ad; sağda kapat
-    fn karaoke_title(&mut self, ui: &mut egui::Ui, full: Rect, t: &Track, a: f32) {
+    pub(super) fn karaoke_title(&mut self, ui: &mut egui::Ui, full: Rect, t: &Track, a: f32) {
         let p = theme::p();
         let art = Rect::from_min_size(full.min + vec2(24.0, 18.0), vec2(42.0, 42.0));
         let tex = t.art_url("t300x300").and_then(|u| self.art_tex(&u));

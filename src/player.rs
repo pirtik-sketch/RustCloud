@@ -5,7 +5,7 @@
 //! parça plandaki vuruşa gelince örneği örneğine birlikte başlar (CueSource). Hacim ve bas eğrileri kaynağın içindedir.
 //! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme, çıkış cihazı değişince kaldığı yerden sürdürme,
 //! şarkıya özel ses (sounds.rs), duraklatırken ve atlarken yumuşak susma (gate.rs), müziği bekletip başka bir parçanın
-//! kısa bir bölümünü çalma (önizleme) ve kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
+//! kısa bir bölümünü çalma (önizleme), plağı elle çevirme (scratch.rs) ve kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
 
 use crate::alarm::Bells;
 use crate::ambience::{AirSource, Levels};
@@ -13,6 +13,7 @@ use crate::audio::{Cue, CueSource, Fx, PosHandle, SymSource};
 use crate::dj::{self, Mix};
 use crate::eq::{EqShared, EqSource};
 use crate::gate::{self, Gate, GateSource};
+use crate::scratch::{Scratch, ScratchSource};
 use crate::sounds::Live;
 use crate::viz::{Tap, TapSource};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
@@ -112,6 +113,10 @@ enum Cmd {
         gain: f32,
     },
     PeekStop,
+    /// plak tutuldu: müzik susar, ses elin hareketinden gelir
+    Grab(Arc<Scratch>),
+    /// plak bırakıldı: müzik buradan sürer
+    Release(Duration),
 }
 
 #[derive(Clone, Default)]
@@ -265,6 +270,15 @@ impl Player {
     }
     pub fn peek_stop(&self) {
         let _ = self.tx.send(Cmd::PeekStop);
+    }
+    /// Çalan plağı tut; dönen değere elin yeri yazılır (bkz. `release`)
+    pub fn grab(&self) -> Arc<Scratch> {
+        let s = Scratch::new(self.status().pos.as_secs_f64());
+        let _ = self.tx.send(Cmd::Grab(s.clone()));
+        s
+    }
+    pub fn release(&self, at: Duration) {
+        let _ = self.tx.send(Cmd::Release(at));
     }
     /// Sesi sıradaki çıkışa geçir → yeni çıkışın adı (boş: sistem varsayılanı); geçecek yer yoksa None.
     /// `pick`: aralarında gezilecekler, takılı olan ikisi yoksa hepsinde gezilir
@@ -451,6 +465,15 @@ struct Peek {
     resume: bool,
 }
 
+/// Elle tutulan plak
+struct Hand {
+    scratch: Arc<Scratch>,
+    sink: Sink,
+    gate: Arc<Gate>,
+    /// bırakınca müzik sürsün
+    resume: bool,
+}
+
 /// Arka planda biten plan: (çalan nesil, sıradaki nesil, geçiş)
 type Planned = Arc<Mutex<Vec<(u64, u64, Option<Mix>)>>>;
 
@@ -481,6 +504,7 @@ struct Engine {
     /// duraklatıldı, ses birazdan tamamen susacak
     hushing: Option<Instant>,
     peek: Option<Peek>,
+    hand: Option<Hand>,
     volume: f32,
     speed: f32,
     gen: u64,
@@ -526,6 +550,7 @@ impl Engine {
             leaving: Vec::new(),
             hushing: None,
             peek: None,
+            hand: None,
             volume: 0.64,
             speed: 1.0,
             gen: 0,
@@ -548,7 +573,8 @@ impl Engine {
         crate::audio::boost_thread();
         loop {
             let armed = self.queued.as_ref().is_some_and(|q| q.armed.is_some());
-            let quiet = self.hushing.is_some() || !self.leaving.is_empty() || self.peek.is_some();
+            let quiet = self.hushing.is_some() || !self.leaving.is_empty();
+            let quiet = quiet || self.peek.is_some() || self.hand.is_some();
             let busy = self.fading.is_some() || self.ab.is_some() || armed || quiet;
             match rx.recv_timeout(if busy { FAST_TICK } else { TICK }) {
                 Ok(cmd) => self.handle(cmd),
@@ -557,6 +583,7 @@ impl Engine {
             }
             self.settle();
             self.watch_peek();
+            self.feed_hand();
             self.apply_measured();
             self.take_plans();
             self.follow_devices();
@@ -677,6 +704,7 @@ impl Engine {
         if lost && self.playing() && self.pause_unplugged {
             // kulaklıktaki müzik birdenbire hoparlörden yükselmesin
             self.peek = None;
+            self.hand = None;
             self.sinks().for_each(Sink::pause);
             self.shared.lock().unwrap().unplugged = true;
             (self.repaint)();
@@ -688,6 +716,7 @@ impl Engine {
     fn reopen(&mut self) {
         let playing = self.playing();
         self.peek = None;
+        self.hand = None;
         self.hushing = None;
         self.leaving.clear();
         let old = self.cur.take().map(|c| (c.clip.clone(), c.pos.get(), !playing));
@@ -940,6 +969,7 @@ impl Engine {
     fn stop_all(&mut self) {
         self.disarm();
         self.peek_away(false);
+        self.hand = None;
         if let Some(c) = self.cur.take() {
             self.let_go(c.sink, c.gate);
         }
@@ -969,9 +999,9 @@ impl Engine {
         self.held() || self.cur.as_ref().is_some_and(on)
     }
 
-    /// Müzik önizleme bitsin diye bekletiliyor
+    /// Müzik önizleme bitsin ya da plak bırakılsın diye bekletiliyor
     fn held(&self) -> bool {
-        self.peek.as_ref().is_some_and(|p| p.resume)
+        self.peek.as_ref().is_some_and(|p| p.resume) || self.hand.as_ref().is_some_and(|h| h.resume)
     }
 
     fn hush(&mut self) {
@@ -986,7 +1016,9 @@ impl Engine {
     }
 
     fn set_playing(&mut self, on: bool) {
-        if self.peek.is_some() {
+        if let Some(h) = &mut self.hand {
+            h.resume = on; // plak elde: bırakınca belli olur
+        } else if self.peek.is_some() {
             // önizleme kapanırken müzik de istenen hale geçer
             self.peek_away(on);
         } else if on {
@@ -1080,6 +1112,56 @@ impl Engine {
             let resume = p.resume;
             self.peek_away(resume);
             (self.repaint)();
+        }
+    }
+
+    // ---------- plağı elle çevirme
+
+    fn grab(&mut self, scratch: Arc<Scratch>) {
+        let Some(id) = self.cur.as_ref().map(|c| c.clip.id) else {
+            return;
+        };
+        if self.hand.is_some() {
+            return;
+        }
+        let resume = self.playing();
+        let Ok(sink) = self.new_sink() else { return };
+        self.peek_away(false);
+        if resume {
+            self.hush();
+        }
+        let gate = Gate::new(true);
+        let level = crate::loudness::cached(id).filter(|_| self.normalize);
+        sink.set_volume(self.volume * level.map_or(1.0, |(l, p)| crate::loudness::gain_for(l, p)));
+        sink.append(GateSource::new(ScratchSource::new(scratch.clone()), gate.clone()));
+        self.hand = Some(Hand {
+            scratch,
+            sink,
+            gate,
+            resume,
+        });
+        self.feed_hand();
+    }
+
+    /// Elin gittiği yer çözülmemişse arka planda çöz
+    fn feed_hand(&self) {
+        let (Some(h), Some(c)) = (&self.hand, &self.cur) else {
+            return;
+        };
+        if h.scratch.wants_part() {
+            let (s, data) = (h.scratch.clone(), c.clip.data.clone());
+            let _ = thread::Builder::new().name("scratch".into()).spawn(move || {
+                let _ = panic::catch_unwind(AssertUnwindSafe(|| s.load(&data)));
+            });
+        }
+    }
+
+    fn release(&mut self, at: Duration) {
+        let Some(h) = self.hand.take() else { return };
+        self.let_go(h.sink, h.gate);
+        self.seek(at);
+        if h.resume {
+            self.unhush();
         }
     }
 
@@ -1204,6 +1286,8 @@ impl Engine {
                 let resume = self.held();
                 self.peek_away(resume);
             }
+            Cmd::Grab(s) => self.grab(s),
+            Cmd::Release(at) => self.release(at),
             Cmd::PauseUnplugged(on) => self.pause_unplugged = on,
             Cmd::Bells(on) => {
                 self.ringing.store(on, Relaxed);
@@ -1479,7 +1563,7 @@ impl Engine {
                     sh.status.paused = !self.playing();
                     sh.status.active = !c.sink.empty();
                     // duraklatılırken ya da önizleme sırasında bitti: sürdürülünce bildirilir
-                    let waits = c.sink.is_paused() || self.hushing.is_some() || self.peek.is_some();
+                    let waits = c.sink.is_paused() || self.hushing.is_some() || self.held();
                     if c.sink.empty() && !waits && !self.end_reported {
                         self.end_reported = true;
                         sh.ended = Some(self.gen);

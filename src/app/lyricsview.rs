@@ -364,7 +364,7 @@ impl App {
     /// Satırlar: çalan satır yaklaşık %40 yükseklikte durur
     fn lyrics_lines(&mut self, ui: &mut egui::Ui, area: Rect, s: &Stored, l: &Lyrics) {
         let p = theme::p();
-        let size = self.settings.lyrics_size;
+        let size = self.settings.lyrics_size * self.lyrics_zoom();
         let w = area.width() - 24.0;
         let ms = s.lyric_ms(self.pos_ms());
         let cur = if l.synced {

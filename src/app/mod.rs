@@ -15,6 +15,7 @@ mod karaoke;
 mod library;
 mod listpage;
 mod local_dialog;
+mod looks;
 mod lyricsview;
 mod mini;
 mod nav;
@@ -3362,7 +3363,9 @@ impl App {
         }
         if act(Modifiers::NONE, Key::F11) {
             let on = !self.now.fullscreen;
-            self.now.open |= on;
+            if on {
+                self.show_now();
+            }
             self.set_fullscreen(on);
         }
         // Esc önce açık küçük pencereyi kapatır, sonra tam ekranı, en son "şimdi çalıyor"u
@@ -3607,6 +3610,7 @@ impl eframe::App for App {
         }
 
         self.paint_backdrop(ctx, (self.now.open && !self.mini) || self.pill.is_some());
+        self.poster_back(ctx);
         if self.pill.is_some() {
             self.pill_view(ctx);
         } else if self.mini {
@@ -3620,9 +3624,12 @@ impl eframe::App for App {
             if !self.now.open {
                 self.header(ctx);
             }
-            self.player_bar(ctx);
+            let a = self.now_controls(ctx);
+            if a > 0.01 {
+                self.player_bar(ctx, a);
+            }
             if self.now.open {
-                self.now_view(ctx);
+                self.now_view(ctx, a);
             } else {
                 self.central(ctx);
             }
