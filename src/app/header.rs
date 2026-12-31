@@ -26,6 +26,7 @@ enum HAct {
     Import,
     Jam,
     Palette,
+    Quiz,
 }
 
 impl App {
@@ -254,6 +255,7 @@ impl App {
             }
             Some(HAct::Settings) => self.open_settings(),
             Some(HAct::Stats) => self.open_stats(),
+            Some(HAct::Quiz) => self.open_quiz(),
             Some(HAct::Shortcuts) => self.shortcuts_open = true,
             Some(HAct::Visualizer) => self.open_visualizer(),
             Some(HAct::Mini) => self.set_mini(true),
@@ -350,6 +352,7 @@ impl App {
             );
             item(ui, Icon::Clock, t!("Geçmiş", "History"), lib(LibTab::History));
             item(ui, Icon::Viz, t!("İstatistiklerin", "Your stats"), HAct::Stats);
+            item(ui, Icon::Quiz, t!("Şarkı bilmece", "Name that song"), HAct::Quiz);
             ui.separator();
             item(
                 ui,

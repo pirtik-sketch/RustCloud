@@ -131,6 +131,9 @@ pub struct Settings {
     pub outputs: Vec<String>,
     /// en güzel yerini dinle
     pub peek: PeekMode,
+    /// şarkı bilmecedeki en yüksek puan ve en uzun seri
+    pub quiz_best: u32,
+    pub quiz_streak: u32,
     pub eq_user: Vec<EqPreset>,
     /// her ses çıkışı kendi ekolayzerini hatırlasın
     pub eq_per_device: bool,
@@ -256,6 +259,8 @@ impl Default for Settings {
             output_device: String::new(),
             outputs: Vec::new(),
             peek: PeekMode::Alt,
+            quiz_best: 0,
+            quiz_streak: 0,
             eq_user: Vec::new(),
             eq_per_device: false,
             eq_devices: Vec::new(),

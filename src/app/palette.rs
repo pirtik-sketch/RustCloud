@@ -69,6 +69,7 @@ pub(super) enum Cmd {
     Translate,
     Output,
     OwnSound,
+    Quiz,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -382,6 +383,12 @@ impl App {
         );
         add(Icon::Viz, t!("İstatistiklerin", "Your stats"), "", Cmd::Stats);
         add(
+            Icon::Quiz,
+            t!("Şarkı bilmece", "Name that song"),
+            "bilmece oyun tahmin quiz game guess heardle",
+            Cmd::Quiz,
+        );
+        add(
             Icon::Sparkle,
             t!("Yılın özeti", "Year in review"),
             "2026 recap wrapped",
@@ -648,6 +655,7 @@ impl App {
                 self.open_settings();
             }
             Cmd::Stats => self.open_stats(),
+            Cmd::Quiz => self.open_quiz(),
             Cmd::Visualizer => self.open_visualizer(),
             Cmd::Shortcuts => self.shortcuts_open = true,
             Cmd::Now(t) => self.open_now(t),

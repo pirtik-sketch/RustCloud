@@ -33,6 +33,7 @@ mod playerbar;
 mod profile;
 mod queue_panel;
 mod quickadd;
+mod quiz;
 mod recap;
 mod setmode;
 mod settings_page;
@@ -208,6 +209,13 @@ enum Msg {
     /// en güzel yeri hazır (bkz. app/peek.rs)
     Peek {
         seq: u64,
+        res: Res<Box<crate::highlight::Highlight>>,
+    },
+    /// bilmecenin bir sorusunun sesi
+    Quiz {
+        seq: u64,
+        round: usize,
+        id: u64,
         res: Res<Box<crate::highlight::Highlight>>,
     },
     /// ses başka çıkışa geçti; boş ad = sistem varsayılanı, None = geçecek yer yok
@@ -391,6 +399,8 @@ enum View {
     Stats,
     /// yılın özeti
     Recap,
+    /// şarkı bilmece
+    Quiz,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -630,6 +640,7 @@ pub struct App {
     own: ownsound::OwnSound,
     /// en güzel yerini dinle
     peeks: peek::Peeks,
+    quiz: quiz::Quiz,
     importer: Option<importer::Importer>,
     jam: together::Jam,
     hotkeys: Option<crate::winext::HotKeys>,
@@ -847,6 +858,7 @@ impl App {
             phones_pick: None,
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
+            quiz: quiz::Quiz::default(),
             importer: None,
             jam: together::Jam::default(),
             hotkeys: None,
@@ -2733,6 +2745,7 @@ impl App {
                 Msg::Opened(what, list) => self.opened(&what, list),
                 Msg::Output(to) => self.output_changed(to),
                 Msg::Peek { seq, res } => self.peek_ready(seq, res),
+                Msg::Quiz { seq, round, id, res } => self.quiz_ready(seq, round, id, res),
                 Msg::Other { seq, track, why, res } => self.other_found(seq, *track, why, res),
                 Msg::ListenBrainzUser(res) => {
                     self.lastfm_busy = false;
@@ -3361,7 +3374,7 @@ impl App {
                 self.close_now();
             }
         }
-        if typing {
+        if typing || self.quiz_keys(ctx) {
             return;
         }
         if act(Modifiers::NONE, Key::Space) {
@@ -3560,6 +3573,7 @@ impl eframe::App for App {
         self.take_dropped(ctx);
         theme::tick(ctx);
         self.arm_peek(ctx);
+        self.tick_quiz();
         self.keys(ctx);
         self.handle_side_buttons();
         self.tick_sleep();

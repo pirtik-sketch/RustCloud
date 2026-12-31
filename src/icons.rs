@@ -76,6 +76,8 @@ pub enum Icon {
     Headphones,
     /// yer imi: şarkıya özel ses
     Pin,
+    /// soru işareti: şarkı bilmece
+    Quiz,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -836,6 +838,21 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                     stroke,
                 );
             }
+        }
+        Icon::Quiz => {
+            arc(
+                p,
+                pos2(r.center().x, r.top() + h * 0.27),
+                w * 0.25,
+                180.0,
+                405.0,
+                stroke,
+            );
+            let x = r.center().x;
+            let bend = pos2(x + w * 0.177, r.top() + h * 0.447);
+            p.line_segment([bend, pos2(x, r.top() + h * 0.58)], stroke);
+            p.line_segment([pos2(x, r.top() + h * 0.58), pos2(x, r.top() + h * 0.7)], stroke);
+            p.circle_filled(pos2(x, r.top() + h * 0.93), stroke.width * 0.8, c);
         }
         Icon::Pin => {
             let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);

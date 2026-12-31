@@ -214,6 +214,12 @@ impl App {
                 {
                     acts.push(Act::PlayList(self.page.tracks.clone(), 0));
                 }
+                if tab == LibTab::Likes
+                    && self.page.tracks.len() >= 4
+                    && super::widgets::pill(ui, t!("Şarkı bilmece", "Name that song"), false).clicked()
+                {
+                    self.open_quiz();
+                }
                 if tab == LibTab::Offline {
                     if let Some((left, f)) = self.pin_status() {
                         ui.label(

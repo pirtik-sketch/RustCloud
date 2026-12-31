@@ -2,7 +2,7 @@
 //! bırakınca kendi şarkın kaldığı yerden sürer. Bölümü highlight.rs bulur, müziği ses thread'i bekletir.
 
 use super::widgets::{self, one_line};
-use super::{App, Msg};
+use super::{App, Msg, View};
 use crate::highlight::{self, Highlight};
 use crate::icons::{self, Icon};
 use crate::sc::{Res, Track};
@@ -68,6 +68,7 @@ impl App {
         let mode = self.settings.peek;
         let elsewhere = self.mini
             || self.karaoke.is_some()
+            || self.page.view == View::Quiz
             || self.palette.is_some()
             || self.picker.is_some()
             || self.drag.is_some();

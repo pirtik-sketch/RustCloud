@@ -101,6 +101,7 @@ impl App {
                     View::Track => self.track_page(&mut inner, &mut acts),
                     View::Stats => self.stats_page(&mut inner, &mut acts),
                     View::Recap => self.recap_page(&mut inner, &mut acts),
+                    View::Quiz => self.quiz_page(&mut inner, &mut acts),
                 }
                 if self.page.view != View::Recap {
                     self.recap.drop_card();
