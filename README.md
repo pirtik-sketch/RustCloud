@@ -148,7 +148,7 @@ Likes and follows made in the app stay on your computer. SoundCloud's bot protec
 - Tracks are downloaded into memory before playback, so multi-hour mixes can use hundreds of MB of RAM.
 - Lyrics come from a community database, so many tracks have none, and live or remixed versions may need a manual search.
 - Auto DJ works best with music that has a steady beat; live drummers and syncopated intros can fool it.
-- Listening together, the phone remote and party mode work on the same network or VPN; there is no public server. Windows asks once whether to allow the connection: choose private networks.
+- Listening together, the phone remote and party mode work on the same network or VPN; there is no public server. The first time, Windows asks whether RustCloud may use the network: press Allow, otherwise the phone can't reach it.
 - Lyrics are translated by Google Translate, so while the translation is on, the lines of the playing song are sent there.
 - The app uses SoundCloud's unofficial web API; if SoundCloud changes it, some features may break.
 - Chinese/Japanese/Korean titles need a CJK font installed on your system (Windows has one by default).

@@ -18,6 +18,8 @@ enum Place {
     /// gidilecek bir sayfası yok (radyo, alarm…)
     Nowhere,
     List(u64),
+    /// o listenin altındaki öneriler
+    Near(u64),
     Lib(LibTab),
     Page(Box<Page>),
 }
@@ -75,6 +77,15 @@ impl App {
         })
     }
 
+    /// Kendi listenin altındaki öneriler
+    pub(super) fn origin_near(&self, id: u64) -> Option<Origin> {
+        let l = self.locals.iter().find(|l| l.id == id)?;
+        Some(Origin {
+            name: tf!("“{}” önerileri", "Suggestions for “{}”", l.name),
+            place: Place::Near(id),
+        })
+    }
+
     /// Sırayı olduğu gibi değiştir (karıştırma uygulanmaz)
     pub(super) fn swap_queue(&mut self, list: Vec<Track>, origin: Option<Origin>) {
         self.queue = Arc::new(list);
@@ -92,15 +103,17 @@ impl App {
     /// (ad, tıklanınca gidilecek yer var mı)
     pub(super) fn origin_label(&self) -> Option<(String, bool)> {
         let o = self.origin.as_ref().filter(|_| self.cur.is_some())?;
-        match o.place {
-            Place::Nowhere => Some((o.name.clone(), false)),
-            // adı değişmiş ya da silinmiş olabilir
-            Place::List(id) => Some(match self.locals.iter().find(|l| l.id == id) {
+        // liste bu arada yeniden adlandırılmış ya da silinmiş olabilir
+        let find = |id: u64| self.locals.iter().find(|l| l.id == id);
+        Some(match o.place {
+            Place::Nowhere => (o.name.clone(), false),
+            Place::List(id) => match find(id) {
                 Some(l) => (l.name.clone(), true),
                 None => (o.name.clone(), false),
-            }),
-            _ => Some((o.name.clone(), true)),
-        }
+            },
+            Place::Near(id) => (o.name.clone(), find(id).is_some()),
+            Place::Lib(_) | Place::Page(_) => (o.name.clone(), true),
+        })
     }
 
     /// Sıranın başladığı sayfaya git
@@ -109,7 +122,7 @@ impl App {
         self.queue_open = false;
         match &o.place {
             Place::Nowhere => {}
-            Place::List(id) => {
+            Place::List(id) | Place::Near(id) => {
                 let id = *id;
                 if self.page.local == Some(id) {
                     self.close_now();

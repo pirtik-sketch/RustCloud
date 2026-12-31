@@ -190,7 +190,7 @@ impl App {
             }
             return;
         }
-        let mut add = None;
+        let (mut add, mut play) = (None, None);
         for (i, t) in items.iter().enumerate() {
             let row = Rect::from_min_size(
                 pos2(r.left(), r.top() + HEAD + i as f32 * ROW),
@@ -255,12 +255,15 @@ impl App {
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
-                acts.push(Act::PlayList(items.clone(), i));
+                play = Some(i);
             }
             resp.context_menu(|ui| self.track_menu(ui, t, None, acts));
         }
         if let Some(t) = add {
             self.add_to_local(id, t);
+        } else if let Some(i) = play {
+            let from = self.origin_near(id);
+            self.play_list_from(items, i, from);
         }
     }
 }
