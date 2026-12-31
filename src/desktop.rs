@@ -335,6 +335,14 @@ impl Desktop {
     /// Medya tuşları penceresindeki bilgileri günceller: parça/durum değişince, sarınca ve çalarken arada bir
     /// (pencerenin kendi zaman çizgisi doğru kalsın).
     pub fn update_media(&mut self, track: Option<&Track>, playing: bool, pos_ms: u64, speed: f32) {
+        let tell = || self.tell_system(track, playing, pos_ms, speed);
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(tell)).is_err() {
+            // Linux'ta oturum veri yolu koparsa kütüphane panikler (bırakılırken de): medya tuşları susar, müzik sürer
+            std::mem::forget(self.controls.take());
+        }
+    }
+
+    fn tell_system(&mut self, track: Option<&Track>, playing: bool, pos_ms: u64, speed: f32) {
         let Some(c) = self.controls.as_mut() else { return };
         let id = track.map(|t| t.id);
         if id != self.last_meta {
@@ -424,6 +432,13 @@ fn window_handle(frame: &eframe::Frame) -> isize {
     }
 }
 
+/// Masaüstü oturumunun D-Bus'ı var mı (yoksa medya tuşları kütüphanesi çöker)
+#[cfg(not(windows))]
+fn session_bus() -> bool {
+    std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+        || std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| std::path::Path::new(&d).join("bus").exists())
+}
+
 fn media_controls(
     hwnd: isize,
     ctx: &eframe::egui::Context,
@@ -440,10 +455,19 @@ fn media_controls(
     #[cfg(not(windows))]
     let hwnd = {
         let _ = hwnd;
+        if !session_bus() {
+            return None;
+        }
         None
     };
+    // ikinci bir RustCloud aynı adı alamaz
+    let name = if std::env::args().any(|a| a == "--new") {
+        format!("rustcloud.instance{}", std::process::id())
+    } else {
+        "rustcloud".to_owned()
+    };
     let config = souvlaki::PlatformConfig {
-        dbus_name: "rustcloud",
+        dbus_name: &name,
         display_name: "RustCloud",
         hwnd,
     };
