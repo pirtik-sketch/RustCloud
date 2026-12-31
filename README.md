@@ -22,6 +22,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - **One-click playlists:** the **+** on every track (or `Ctrl+D` for the one playing) adds it to your quick playlist, with an Undo right there. Right-click the **+** for your other playlists, or drag a track onto one
 - Like tracks and follow artists inside the app; new tracks from the artists you follow land in your Feed
 - Playlists: create, rename, reorder by dragging, delete (with Undo), export as CSV, save a SoundCloud playlist or your queue as a local copy. Any picture can be the cover: click it, or drop an image on the playlist's page
+- **Suggestions under your own playlists:** tracks that go with the ones already there, one click to add
 - Keep tracks or whole playlists offline inside the app
 - Import a public Spotify or YouTube playlist link, a CSV/M3U file or a plain list of songs; matches are found on SoundCloud and you review them before saving
 - Back up and restore playlists, likes and follows in one file (drop the file onto the window to restore)
@@ -42,8 +43,9 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - **New Year's Eve:** in the last hour of the year a countdown appears, and at midnight fireworks and a small look back at your year. Missed it? Type "new year" in the command palette
 - **Make your own theme:** pick six colours, take them from the cover that's playing or let it surprise you, and send it to a friend as a short code
 - Accent colours, an accent taken from the cover or from Windows, your own font, adjustable interface size
-- **Now playing** screen (`Ctrl+P`, `F11` for full screen) with big artwork, lyrics, queue, related tracks and comments
-- **Lyrics** (`Ctrl+T`), synced line by line from [LRCLIB](https://lrclib.net): click a line to jump there, nudge the timing, search by hand when the match is wrong. Slowed and sped-up versions are retimed. Korean, Cyrillic and Greek lines show how they are read in Latin letters
+- **Now playing** screen (`Ctrl+P`, `F11` for full screen) with big artwork, lyrics, queue, related tracks and comments, in four looks: the cover, a **spinning record** you can grab and turn to seek, a poster, or lyrics only. The buttons fade away while the mouse rests
+- **Lyrics** (`Ctrl+T`), synced line by line from [LRCLIB](https://lrclib.net), and **word by word** where the song has it: click a line to jump there, nudge the timing, search by hand when the match is wrong. Slowed and sped-up versions are retimed. Korean, Cyrillic and Greek lines show how they are read in Latin letters
+- **Translated lyrics:** press "In English" (or "Türkçesi") and every foreign line gets its translation underneath
 - **Karaoke:** full-screen lyrics that fill in as they are sung, with the vocals turned down and a countdown in the gaps
 - **Command palette** (`Ctrl+K`): pages, playlists, settings and actions from one box
 - Mini player, and a **corner pill** (`Ctrl+Shift+M`): a tiny strip with the cover, the controls and the lyric line being sung
@@ -52,16 +54,26 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 ### Sound
 
 - **Equalizer from the bottom-right corner of the player** (`Ctrl+E`): drag the 10 bands on the curve, presets, your own saved presets, optional clipping guard, and a separate setting for each output device if you like (headphones, speakers)
+- **Pick your headphones** from about 6,000 models and the sound is corrected for them (AutoEq's measurements, built into the app). Your own equalizer still works on top
 - Speed and effects in the same panel: nightcore, slowed + reverb, 8D, transpose without changing the tempo, vocal reduction, reverb
+- **A sound of its own:** keep the speed, effects and equalizer for just this song; the next one plays as usual
 - **Auto DJ:** finds the beat of both tracks, brings the next one in on the bar at the same tempo and swaps the bass halfway. Tracks that are too far apart, or have no clear beat, get a soft fade instead
-- Gapless playback, crossfade up to 12 s, A-B repeat, skipping of silent endings
+- Gapless playback, crossfade up to 12 s, A-B repeat, skipping of silent endings. Pausing and skipping fade out softly
 - Volume levelling so quiet and loud tracks play at the same loudness (-14 LUFS)
 - **Ambience:** rain, a fireplace, wind, the sea, a summer night and vinyl crackle, mixed the way you like under the music or on their own
-- Pick the output device, or follow the system default when you plug in headphones. Unplugging them pauses the music
+- Pick the output device, or follow the system default when you plug in headphones. Unplugging them pauses the music, and `Ctrl+O` goes from headphones to speakers and back
 - Decoding and effects run about 0.8 s ahead on a high-priority thread, so playback stays smooth on a busy PC
+
+### Phone, parties and streams
+
+- **Phone remote:** press the phone icon at the top and scan the code with a phone on the same Wi-Fi. Play, skip, volume, seek, queue, search, your playlists and the lyrics open in the phone's browser; there is nothing to install
+- **Party mode:** guests scan a second code and add songs from their own phones. The queue shows who added what, everyone gets a turn, and only you can skip or change the volume
+- **Stream card:** the playing song with its cover on a clear background, as a browser source for OBS
 
 ### Discover
 
+- **Hear the best part:** hold `Alt` over any song and its most striking 15 seconds play; press `Enter` to go on from there. What was playing comes back when you let go
+- **Name that song:** a quiz from your likes. You hear one second, then a little more
 - Home shelves: quick picks, more of what you like, new from the artists you follow, SoundCloud's own selections, moods and genres
 - Radio from any track, artist stations, autoplay that keeps going with similar tracks, and a smart shuffle that mixes similar tracks into your queue
 - "Don't suggest this" for tracks and artists, and an option to hide explicit tracks
@@ -84,7 +96,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Last.fm and ListenBrainz scrobbling, Discord "Listening to" status, listening stats kept on your computer, with a calendar of the last 12 months
 - **Year in review:** minutes, top artists and tracks, your busiest day; save it as a story-sized picture in your theme's colours or turn it into a playlist. Counts only what you played in RustCloud
 - HTTP or SOCKS5 proxy, sleep timer, in-app updates
-- Picks up where you left off: the last queue and position come back on start
+- Picks up where you left off: the last queue and position come back on start. "Up next" shows which playlist or page the music is playing from, and takes you back there
 - Low resource usage: artwork is fetched small, caches are capped, and the moving background pauses while the window is in the back (or turn it off in Settings)
 
 ### Shortcuts
@@ -98,6 +110,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 | `Ctrl+T` | Lyrics | `Ctrl+S` / `Ctrl+R` | Shuffle / repeat |
 | `Ctrl+P` | Now playing | `Ctrl+B` | A-B repeat |
 | `Ctrl+Q` | Up next | `Ctrl+M` / `Ctrl+Shift+M` | Mini player / corner pill |
+| `Ctrl+O` | Next audio output | `Alt` + mouse over a song | Hear its best part |
 | `Shift+←` / `Shift+→` | Previous / next song in a set, or 30 s | `F11` | Full screen |
 | `Alt+←` / `Alt+→` or mouse side buttons | Back / forward | `Ctrl++` / `Ctrl+-` | Interface size |
 
@@ -109,7 +122,7 @@ Commands go to the RustCloud that is already open; starting it a second time jus
 RustCloud song.mp3 "D:\Music\Album" https://soundcloud.com/…   open and play
 RustCloud --play | --pause | --toggle | --next | --prev
 RustCloud --volume 40 | +5 | -5
-RustCloud --like | --add | --status | --show | --quit
+RustCloud --like | --add | --output | --status | --show | --quit
 RustCloud --tray          start in the tray
 RustCloud --new           open another one anyway
 ```
@@ -135,7 +148,8 @@ Likes and follows made in the app stay on your computer. SoundCloud's bot protec
 - Tracks are downloaded into memory before playback, so multi-hour mixes can use hundreds of MB of RAM.
 - Lyrics come from a community database, so many tracks have none, and live or remixed versions may need a manual search.
 - Auto DJ works best with music that has a steady beat; live drummers and syncopated intros can fool it.
-- Listening together needs both computers on the same network or VPN; there is no public server.
+- Listening together, the phone remote and party mode work on the same network or VPN; there is no public server. Windows asks once whether to allow the connection: choose private networks.
+- Lyrics are translated by Google Translate, so while the translation is on, the lines of the playing song are sent there.
 - The app uses SoundCloud's unofficial web API; if SoundCloud changes it, some features may break.
 - Chinese/Japanese/Korean titles need a CJK font installed on your system (Windows has one by default).
 
@@ -152,7 +166,7 @@ Diagnostics: `./RustCloud-linux-x64 --probe "query"` runs search, download, deco
 
 ## Credits
 
-Lyrics by [LRCLIB](https://lrclib.net). Several ideas came from [aeri](https://github.com/grapedjuice/aeri), a native YouTube Music client, and from other music players written in Rust ([psst](https://github.com/jpochyla/psst), [ncspot](https://github.com/hrkfdn/ncspot), [spotify-player](https://github.com/aome510/spotify-player), [termusic](https://github.com/tramhao/termusic)); no code was taken from them.
+Lyrics by [LRCLIB](https://lrclib.net). Headphone corrections by [AutoEq](https://github.com/jaakkopasanen/AutoEq) (MIT), from measurements by oratory1990, crinacle, Rtings and the others named next to each model in the app. Several ideas came from [aeri](https://github.com/grapedjuice/aeri), a native YouTube Music client, and from other music players written in Rust ([psst](https://github.com/jpochyla/psst), [ncspot](https://github.com/hrkfdn/ncspot), [spotify-player](https://github.com/aome510/spotify-player), [termusic](https://github.com/tramhao/termusic)); no code was taken from them.
 
 The well-known palettes belong to their authors: [Catppuccin](https://github.com/catppuccin/catppuccin), [Tokyo Night](https://github.com/enkia/tokyo-night-vscode-theme), [Dracula](https://draculatheme.com), [Nord](https://www.nordtheme.com), [Rosé Pine](https://rosepinetheme.com), [Gruvbox](https://github.com/morhetz/gruvbox), [Everforest](https://github.com/sainnhe/everforest), [Kanagawa](https://github.com/rebelot/kanagawa.nvim), [One Dark](https://github.com/atom/one-dark-ui), [Solarized](https://ethanschoonover.com/solarized), [Ayu](https://github.com/ayu-theme/ayu-colors).
 
