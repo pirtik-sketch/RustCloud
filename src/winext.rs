@@ -11,11 +11,12 @@ pub enum HotKey {
     VolumeDown,
     AddToList,
     Like,
+    Output,
 }
 
 /// (tuş, işlev); başına seçilen tuş takımı gelir
 #[cfg_attr(not(windows), allow(dead_code))]
-const HOTKEYS: [(&str, HotKey); 7] = [
+const HOTKEYS: [(&str, HotKey); 8] = [
     ("Space", HotKey::Toggle),
     ("→", HotKey::Next),
     ("←", HotKey::Prev),
@@ -23,6 +24,7 @@ const HOTKEYS: [(&str, HotKey); 7] = [
     ("↓", HotKey::VolumeDown),
     ("D", HotKey::AddToList),
     ("B", HotKey::Like),
+    ("O", HotKey::Output),
 ];
 
 /// Seçilebilen tuş takımları; Ctrl+Alt+ok bazı eski ekran kartlarında görüntüyü döndürür
@@ -70,6 +72,7 @@ mod imp {
             HotKey::VolumeDown => VK_DOWN as u32,
             HotKey::AddToList => 'D' as u32,
             HotKey::Like => 'B' as u32,
+            HotKey::Output => 'O' as u32,
         }
     }
 

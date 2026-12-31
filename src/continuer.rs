@@ -69,6 +69,8 @@ pub struct Shared {
     pub new_year: bool,
     /// kullanıcı şu an uygulamaya bakıyor
     pub focused: bool,
+    /// kısayolla aralarında gezilecek ses çıkışları
+    pub outputs: Vec<String>,
 }
 
 /// Kurulu çalar saat
@@ -121,6 +123,7 @@ impl Continuer {
             rang: None,
             new_year: false,
             focused: true,
+            outputs: Vec::new(),
         }));
         let s = shared.clone();
         let _ = std::thread::Builder::new()

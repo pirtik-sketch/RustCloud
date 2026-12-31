@@ -1,0 +1,174 @@
+//! Rust, gate.rs, sesi yumuşakça kapatıp açan kapı — duraklatınca, sürdürünce ve parça atlayınca ses "çat" diye kesilmez.
+//! Kapı tam kapanınca kaynaktan örnek çekilmez: müzik kaldığı örnekten sürer.
+
+use rodio::source::SeekError;
+use rodio::Source;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Tam açıktan tam kapalıya
+pub const CLOSE: Duration = Duration::from_millis(180);
+const OPEN: Duration = Duration::from_millis(120);
+
+/// Bir sink'teki kaynakların ortak kapısı
+pub struct Gate {
+    open: AtomicBool,
+    /// ses tamamen kısıldı
+    shut: AtomicBool,
+}
+
+impl Gate {
+    pub fn new(open: bool) -> Arc<Self> {
+        Arc::new(Self {
+            open: AtomicBool::new(open),
+            shut: AtomicBool::new(!open),
+        })
+    }
+    pub fn open(&self) {
+        self.shut.store(false, Relaxed);
+        self.open.store(true, Relaxed);
+    }
+    pub fn close(&self) {
+        self.shut.store(false, Relaxed);
+        self.open.store(false, Relaxed);
+    }
+    pub fn is_shut(&self) -> bool {
+        self.shut.load(Relaxed)
+    }
+}
+
+pub struct GateSource<S: Source<Item = f32>> {
+    inner: S,
+    gate: Arc<Gate>,
+    /// 0 kapalı, 1 açık
+    level: f32,
+    gain: f32,
+    up: f32,
+    down: f32,
+    channels: u16,
+    at: u16,
+}
+
+impl<S: Source<Item = f32>> GateSource<S> {
+    pub fn new(inner: S, gate: Arc<Gate>) -> Self {
+        let step = |d: Duration| 1.0 / (d.as_secs_f32() * inner.sample_rate().max(1) as f32);
+        let level = if gate.open.load(Relaxed) { 1.0 } else { 0.0 };
+        Self {
+            up: step(OPEN),
+            down: step(CLOSE),
+            channels: inner.channels().max(1),
+            inner,
+            gate,
+            level,
+            gain: level,
+            at: 0,
+        }
+    }
+
+    /// Kare başına bir kez: düzeyi hedefe doğru ilerlet
+    fn step(&mut self) {
+        let open = self.gate.open.load(Relaxed);
+        if open && self.level >= 1.0 {
+            return;
+        }
+        self.level = if open {
+            (self.level + self.up).min(1.0)
+        } else {
+            (self.level - self.down).max(0.0)
+        };
+        if !open && self.level == 0.0 {
+            self.gate.shut.store(true, Relaxed);
+        }
+        // iki ucu da yumuşak eğri
+        self.gain = self.level * self.level * (3.0 - 2.0 * self.level);
+    }
+}
+
+impl<S: Source<Item = f32>> Iterator for GateSource<S> {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if self.at == 0 {
+            self.step();
+        }
+        self.at = (self.at + 1) % self.channels;
+        if self.level == 0.0 && !self.gate.open.load(Relaxed) {
+            return Some(0.0);
+        }
+        self.inner.next().map(|x| x * self.gain)
+    }
+}
+
+impl<S: Source<Item = f32>> Source for GateSource<S> {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.inner.current_frame_len()
+    }
+    fn channels(&self) -> u16 {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> u32 {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(pos)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1 kHz'lik stereo sayaç: çekilen kareler sayılabilsin
+    struct Ones(u32);
+    impl Iterator for Ones {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.0 += 1;
+            Some(1.0)
+        }
+    }
+    impl Source for Ones {
+        fn current_frame_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> u16 {
+            2
+        }
+        fn sample_rate(&self) -> u32 {
+            1000
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+
+    #[test]
+    fn closes_smoothly_and_keeps_its_place() {
+        let gate = Gate::new(true);
+        let mut s = GateSource::new(Ones(0), gate.clone());
+        assert!((0..20).all(|_| s.next() == Some(1.0)));
+        gate.close();
+        let out: Vec<f32> = (0..400).map(|_| s.next().unwrap()).collect();
+        // iki kanal birlikte, adım adım, sıçramadan 0'a
+        assert!(out.chunks(2).all(|f| f[0] == f[1]));
+        assert!(out.windows(3).all(|w| w[0] >= w[2] && w[0] - w[2] < 0.02));
+        assert_eq!(out[380], 0.0);
+        assert!(gate.is_shut());
+        let taken = s.inner.0;
+        assert!((0..100).all(|_| s.next() == Some(0.0)));
+        assert_eq!(s.inner.0, taken); // kapalıyken müzik ilerlemez
+        gate.open();
+        assert!(!gate.is_shut());
+        let out: Vec<f32> = (0..260).map(|_| s.next().unwrap()).collect();
+        assert!(out[0] < 0.01 && out.windows(3).all(|w| w[2] >= w[0]));
+        assert_eq!(out[258], 1.0);
+        // kapalı kapıyla kurulan kaynak sessiz bekler
+        let shut = Gate::new(false);
+        assert!(shut.is_shut());
+        assert_eq!(GateSource::new(Ones(0), shut).next(), Some(0.0));
+    }
+}

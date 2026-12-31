@@ -65,6 +65,10 @@ pub(super) enum Cmd {
     AddFolder,
     Alarm,
     News,
+    Phones,
+    Translate,
+    Output,
+    OwnSound,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -162,6 +166,16 @@ impl App {
                 Cmd::OpenTrack,
             );
             add(
+                Icon::Pin,
+                if self.has_own_sound() {
+                    t!("Bu şarkının özel sesini unut", "Forget this song's own sound")
+                } else {
+                    t!("Bu şarkı hep böyle çalsın", "Always play this song like this")
+                },
+                "ozel ses hiz ekolayzer hatirla remember speed",
+                Cmd::OwnSound,
+            );
+            add(
                 Icon::Repeat,
                 t!("A-B tekrar", "A-B repeat"),
                 "dongu loop ctrl b",
@@ -218,6 +232,22 @@ impl App {
             t!("Ekolayzer", "Equalizer"),
             "eq bas tiz bass ses",
             Cmd::Sound(SoundTab::Eq),
+        );
+        add(
+            Icon::Headphones,
+            t!("Kulaklığını seç", "Pick your headphones"),
+            "duzeltme model autoeq headphones headset correction",
+            Cmd::Phones,
+        );
+        add(
+            Icon::Lyrics,
+            if self.settings.lyrics_translate {
+                t!("Söz çevirisini kapat", "Turn off lyrics translation")
+            } else {
+                t!("Sözlerin altında Türkçesi", "Translate lyrics to English")
+            },
+            "ceviri cevir soz translate",
+            Cmd::Translate,
         );
         add(
             Icon::Bolt,
@@ -383,6 +413,12 @@ impl App {
             Cmd::Settings("d"),
         );
         add(
+            Icon::Speaker,
+            t!("Sıradaki ses çıkışına geç", "Switch to the next audio output"),
+            "ctrl o cihaz kulaklik hoparlor device headphones speakers",
+            Cmd::Output,
+        );
+        add(
             Icon::Keyboard,
             t!("Klavye kısayolları", "Keyboard shortcuts"),
             "",
@@ -442,7 +478,7 @@ impl App {
                 Cmd::Search(raw),
             );
             // güçlü bir komut eşleşmesi yoksa arama en üstte
-            let at = if items.first().is_some_and(|x| x.0 >= 18) {
+            let at = if items.first().is_some_and(|x| x.0 >= 16) {
                 items.len().min(5)
             } else {
                 0
@@ -592,6 +628,10 @@ impl App {
                 | Cmd::Chapter(_)
                 | Cmd::Flow
                 | Cmd::Karaoke
+                | Cmd::Phones
+                | Cmd::Translate
+                | Cmd::Output
+                | Cmd::OwnSound
         ) {
             self.close_now();
         }
@@ -690,6 +730,31 @@ impl App {
             Cmd::Air(a) => self.toggle_air(a),
             Cmd::Alarm => self.waker.open = true,
             Cmd::News => self.open_whats_new(),
+            Cmd::Output => self.switch_output(),
+            Cmd::OwnSound => {
+                let on = !self.has_own_sound();
+                self.set_own_sound(on);
+                let msg = if on {
+                    t!(
+                        "Bu şarkı artık hep bu sesle çalacak",
+                        "This song will always play with this sound"
+                    )
+                } else {
+                    t!(
+                        "Şarkı her zamanki sesinle çalıyor",
+                        "The song is back to your usual sound"
+                    )
+                };
+                self.notify(msg, false);
+            }
+            Cmd::Phones => self.open_phones(),
+            Cmd::Translate => {
+                self.settings.lyrics_translate = !self.settings.lyrics_translate;
+                self.save_settings();
+                if self.settings.lyrics_translate {
+                    self.open_now(NowTab::Lyrics);
+                }
+            }
             Cmd::AddFolder => {
                 self.open_lib_tab(LibTab::Files);
                 self.pick(crate::files::Pick::Folders);

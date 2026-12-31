@@ -73,6 +73,9 @@ pub enum Icon {
     Folder,
     /// çalar saat
     Alarm,
+    Headphones,
+    /// yer imi: şarkıya özel ses
+    Pin,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -832,6 +835,25 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                     ],
                     stroke,
                 );
+            }
+        }
+        Icon::Pin => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            let line = [(0.14, 0.02), (0.86, 0.02), (0.86, 0.98), (0.5, 0.7), (0.14, 0.98)];
+            let pts = line.iter().map(|q| at(q.0, q.1)).collect();
+            p.add(Shape::closed_line(pts, stroke));
+        }
+        Icon::Headphones => {
+            let c0 = pos2(r.center().x, r.top() + h * 0.5);
+            arc(p, c0, w * 0.44, 180.0, 360.0, stroke);
+            for s in [-1.0f32, 1.0] {
+                let x = c0.x + s * w * 0.44;
+                p.line_segment([pos2(x, c0.y), pos2(x, r.top() + h * 0.74)], stroke);
+                let cup = Rect::from_center_size(
+                    pos2(x - s * w * 0.09, r.top() + h * 0.74),
+                    vec2(w * 0.2, h * 0.4),
+                );
+                p.rect_filled(cup, w * 0.07, c);
             }
         }
         Icon::Folder => {

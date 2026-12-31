@@ -3,14 +3,17 @@
 //! değilse ikinci sink'le eşit güçte geçiş (crossfade) yapılır. Konum, hızdan bağımsız SymSource sayacından okunur.
 //! Otomatik DJ'de geçiş arka planda planlanır (dj.rs); yeni parçanın sink'i önceden kurulur, sessiz bekler ve eski
 //! parça plandaki vuruşa gelince örneği örneğine birlikte başlar (CueSource). Hacim ve bas eğrileri kaynağın içindedir.
-//! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme, çıkış cihazı değişince kaldığı yerden sürdürme ve
-//! kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
+//! Ayrıca: A-B tekrar, sondaki sessizliği atlama, seviye eşitleme, çıkış cihazı değişince kaldığı yerden sürdürme,
+//! şarkıya özel ses (sounds.rs), duraklatırken ve atlarken yumuşak susma (gate.rs), müziği bekletip başka bir parçanın
+//! kısa bir bölümünü çalma (önizleme) ve kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
 
 use crate::alarm::Bells;
 use crate::ambience::{AirSource, Levels};
 use crate::audio::{Cue, CueSource, Fx, PosHandle, SymSource};
 use crate::dj::{self, Mix};
 use crate::eq::{EqShared, EqSource};
+use crate::gate::{self, Gate, GateSource};
+use crate::sounds::Live;
 use crate::viz::{Tap, TapSource};
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 use rodio::{cpal, OutputStream, OutputStreamHandle, Sink};
@@ -36,6 +39,8 @@ const TAIL_SILENCE: Duration = Duration::from_millis(1300);
 const TAIL_ZONE: Duration = Duration::from_secs(40);
 /// Otomatik DJ: yeni parçanın sink'i geçişten bu kadar önce kurulur (sn)
 const ARM: f64 = 2.0;
+/// Ses yumuşakça kısılırken en çok bu kadar beklenir (ses kartı örnek çekmiyorsa)
+const HUSH_MAX: Duration = Duration::from_millis(600);
 /// Otomatik DJ açıkken vuruşu eşlenemeyen parçalarda geçiş, ayarda süre seçilmemişse
 const PLAIN_FADE: Duration = Duration::from_secs(5);
 
@@ -46,6 +51,8 @@ pub struct Clip {
     pub data: Arc<[u8]>,
     /// SoundCloud'un bildirdiği süre; fMP4'te çözücünün süresi güvenilmez
     pub dur: Option<Duration>,
+    /// şarkıya özel ses
+    pub own: Option<Arc<Live>>,
 }
 
 impl Clip {
@@ -54,6 +61,7 @@ impl Clip {
             id,
             data: bytes.into(),
             dur: (dur_ms > 0).then(|| Duration::from_millis(dur_ms)),
+            own: crate::sounds::live(id),
         }
     }
 }
@@ -91,6 +99,18 @@ enum Cmd {
     PauseUnplugged(bool),
     /// çalar saatin çanları (müzik çalınamıyorsa)
     Bells(bool),
+    /// bu parça çalıyorsa ya da sıradaysa sesi değişti (kendi sesi oldu ya da kalktı)
+    Own {
+        id: u64,
+        own: Option<Arc<Live>>,
+    },
+    /// müziği beklet, bu parçanın `at` saniyesinden `len` saniye çal
+    Peek {
+        clip: Clip,
+        at: f64,
+        len: f64,
+    },
+    PeekStop,
 }
 
 #[derive(Clone, Default)]
@@ -114,6 +134,8 @@ pub struct Status {
     pub mix: Option<Mix>,
     /// otomatik DJ geçişi şu an sürüyor
     pub mixing: bool,
+    /// önizlemesi çalan parça ve kaçıncı saniyesinde olduğu
+    pub peek: Option<(u64, f64)>,
 }
 
 #[derive(Default)]
@@ -232,6 +254,34 @@ impl Player {
     pub fn set_bells(&self, on: bool) {
         let _ = self.tx.send(Cmd::Bells(on));
     }
+    /// Çalan parça kendi sesine kavuştu ya da olağan sese döndü: kaldığı yerden yeni sesiyle sürer
+    pub fn set_own(&self, id: u64, own: Option<Arc<Live>>) {
+        let _ = self.tx.send(Cmd::Own { id, own });
+    }
+    /// Müzik beklerken başka bir parçanın bir bölümünü çal; bitince ya da `peek_stop`ta müzik sürer
+    pub fn peek(&self, clip: Clip, at: f64, len: f64) {
+        let _ = self.tx.send(Cmd::Peek { clip, at, len });
+    }
+    pub fn peek_stop(&self) {
+        let _ = self.tx.send(Cmd::PeekStop);
+    }
+    /// Sesi sıradaki çıkışa geçir → yeni çıkışın adı (boş: sistem varsayılanı); geçecek yer yoksa None.
+    /// `pick`: aralarında gezilecekler, takılı olan ikisi yoksa hepsinde gezilir
+    pub fn next_output(&self, pick: &[String]) -> Option<String> {
+        let now = self.status().device;
+        let next = after(&output_devices(), pick, now.as_deref())?;
+        // varsayılana denk geliyorsa sistemi izlemeyi sürdür
+        let name = match default_device_name() {
+            Some(d) if d == next => String::new(),
+            _ => next,
+        };
+        self.set_device(&name);
+        Some(name)
+    }
+    /// Yeni parçaların kendi sesi bundan türetilir
+    pub fn fx(&self) -> Arc<Fx> {
+        self.fx.clone()
+    }
     pub fn set_pause_unplugged(&self, on: bool) {
         let _ = self.tx.send(Cmd::PauseUnplugged(on));
     }
@@ -298,7 +348,18 @@ fn device_exists(name: &str) -> bool {
         .map_or(true, |mut it| it.any(|d| d.name().is_ok_and(|n| n == name)))
 }
 
-fn default_device_name() -> Option<String> {
+/// Sıradaki çıkışın adı
+fn after(all: &[String], pick: &[String], now: Option<&str>) -> Option<String> {
+    let mut list: Vec<&String> = all.iter().filter(|d| pick.contains(d)).collect();
+    if list.len() < 2 {
+        list = all.iter().collect();
+    }
+    let at = list.iter().position(|d| Some(d.as_str()) == now);
+    let next = list.get(at.map_or(0, |i| (i + 1) % list.len()))?;
+    (Some(next.as_str()) != now).then(|| (*next).clone())
+}
+
+pub fn default_device_name() -> Option<String> {
     cpal::default_host()
         .default_output_device()
         .and_then(|d| d.name().ok())
@@ -327,6 +388,7 @@ struct Output {
 /// Çalan parça: sink + konum sayacı
 struct Playing {
     sink: Sink,
+    gate: Arc<Gate>,
     pos: PosHandle,
     total: Option<Duration>,
     clip: Clip,
@@ -356,6 +418,7 @@ impl Queued {
 /// Otomatik DJ: kurulmuş, eski parçanın plandaki yere gelmesini sessizce bekleyen sıradaki parça
 struct Armed {
     sink: Sink,
+    gate: Arc<Gate>,
     cue: Cue,
     pos: PosHandle,
     mix: Mix,
@@ -364,10 +427,27 @@ struct Armed {
 /// Sesi kısılarak biten eski parça
 struct Fading {
     sink: Sink,
+    gate: Arc<Gate>,
+    /// hızı kendi sesinden geliyor
+    own: bool,
     start: Instant,
     dur: Duration,
     /// otomatik DJ: hacim eğrisi kaynağın içinde; parça buraya gelince bırakılır
     until: Option<(PosHandle, f64)>,
+}
+
+/// Müzik beklerken çalan kısa bölüm
+struct Peek {
+    id: u64,
+    sink: Sink,
+    gate: Arc<Gate>,
+    pos: PosHandle,
+    /// parçanın bu saniyesinde biter
+    end: f64,
+    /// kapanıyor
+    leaving: bool,
+    /// bitince müzik kaldığı yerden sürsün
+    resume: bool,
 }
 
 /// Arka planda biten plan: (çalan nesil, sıradaki nesil, geçiş)
@@ -395,6 +475,11 @@ struct Engine {
     cur: Option<Playing>,
     queued: Option<Queued>,
     fading: Option<Fading>,
+    /// yumuşakça susup bırakılacaklar
+    leaving: Vec<(Sink, Arc<Gate>, Instant)>,
+    /// duraklatıldı, ses birazdan tamamen susacak
+    hushing: Option<Instant>,
+    peek: Option<Peek>,
     volume: f32,
     speed: f32,
     gen: u64,
@@ -437,6 +522,9 @@ impl Engine {
             cur: None,
             queued: None,
             fading: None,
+            leaving: Vec::new(),
+            hushing: None,
+            peek: None,
             volume: 0.64,
             speed: 1.0,
             gen: 0,
@@ -459,12 +547,15 @@ impl Engine {
         crate::audio::boost_thread();
         loop {
             let armed = self.queued.as_ref().is_some_and(|q| q.armed.is_some());
-            let busy = self.fading.is_some() || self.ab.is_some() || armed;
+            let quiet = self.hushing.is_some() || !self.leaving.is_empty() || self.peek.is_some();
+            let busy = self.fading.is_some() || self.ab.is_some() || armed || quiet;
             match rx.recv_timeout(if busy { FAST_TICK } else { TICK }) {
                 Ok(cmd) => self.handle(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            self.settle();
+            self.watch_peek();
             self.apply_measured();
             self.take_plans();
             self.follow_devices();
@@ -480,7 +571,8 @@ impl Engine {
     /// Ortam sesleri kendi sink'inde, müzikten bağımsız sürer; ekolayzer ve efektler onlara dokunmaz
     fn sync_air(&mut self) {
         let music = match &self.cur {
-            Some(c) if c.sink.is_paused() => false,
+            Some(_) if self.held() => true,
+            Some(c) if c.sink.is_paused() || self.hushing.is_some() => false,
             Some(c) if !c.sink.empty() => {
                 self.air_heard = Some(Instant::now());
                 true
@@ -581,9 +673,9 @@ impl Engine {
         if !moved {
             return;
         }
-        let playing = self.cur.as_ref().is_some_and(|c| !c.sink.is_paused());
-        if lost && playing && self.pause_unplugged {
+        if lost && self.playing() && self.pause_unplugged {
             // kulaklıktaki müzik birdenbire hoparlörden yükselmesin
+            self.peek = None;
             self.sinks().for_each(Sink::pause);
             self.shared.lock().unwrap().unplugged = true;
             (self.repaint)();
@@ -593,10 +685,11 @@ impl Engine {
 
     /// Çıkışı yeniden aç; çalan ve hazırlanan parçayı kaldığı yerden yeni cihaza taşı
     fn reopen(&mut self) {
-        let old = self
-            .cur
-            .take()
-            .map(|c| (c.clip.clone(), c.pos.get(), c.sink.is_paused()));
+        let playing = self.playing();
+        self.peek = None;
+        self.hushing = None;
+        self.leaving.clear();
+        let old = self.cur.take().map(|c| (c.clip.clone(), c.pos.get(), !playing));
         if let Some(f) = self.fading.take() {
             f.sink.stop();
         }
@@ -608,7 +701,7 @@ impl Engine {
             self.ring_bells();
         }
         let Some((clip, at, paused)) = old else { return };
-        match self.start(clip, at) {
+        match self.start(clip, at, true) {
             Ok(()) => {
                 if paused {
                     if let Some(c) = &self.cur {
@@ -636,13 +729,15 @@ impl Engine {
 
     // ---------- kaynaklar
 
-    fn decode(&self, clip: &Clip, mix: Option<&Mix>) -> Result<SymSource, String> {
+    /// `at`: başlanacak saniye; `mix` varsa yeri o belirler
+    fn decode(&self, clip: &Clip, at: f64, mix: Option<&Mix>) -> Result<SymSource, String> {
         let gain = self.gain_of(clip);
-        let (data, fx) = (clip.data.clone(), self.fx.clone());
+        let fx = clip.own.as_ref().map_or(&self.fx, |l| &l.fx).clone();
+        let data = clip.data.clone();
         // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
         match panic::catch_unwind(AssertUnwindSafe(|| match mix {
             Some(m) => SymSource::new_deck(data, fx, gain, m.deck()),
-            None => SymSource::new(data, fx, gain),
+            None => SymSource::new(data, fx, gain, at),
         })) {
             Ok(r) => r,
             Err(p) => Err(tf!("çözücü çöktü: {}", "decoder crashed: {}", panic_text(&p))),
@@ -683,24 +778,34 @@ impl Engine {
         }
     }
 
-    fn chain(&self, src: SymSource) -> TapSource<EqSource<SymSource>> {
-        TapSource::new(EqSource::new(src, self.eq.clone()), self.tap.clone())
+    fn chain(&self, src: SymSource, clip: &Clip) -> TapSource<EqSource<SymSource>> {
+        let eq = clip.own.as_ref().map_or(&self.eq, |l| &l.eq).clone();
+        TapSource::new(EqSource::new(src, eq), self.tap.clone())
     }
 
-    fn start(&mut self, clip: Clip, at: Duration) -> Result<(), String> {
+    /// Ses kartı önündeki hız katmanı; kendi sesi olan parçanın hızı çözücüsündedir
+    fn speed_of(&self, clip: &Clip) -> f32 {
+        match clip.own {
+            Some(_) => 1.0,
+            None => self.speed,
+        }
+    }
+
+    /// `open`: ses hemen tam gelsin; değilse yumuşakça açılır
+    fn start(&mut self, clip: Clip, at: Duration, open: bool) -> Result<(), String> {
         let source = self
-            .decode(&clip, None)
+            .decode(&clip, at.as_secs_f64(), None)
             .map_err(|e| tf!("ses çözülemedi: {}", "couldn't decode audio: {}", e))?;
         let sink = self.new_sink()?;
         sink.set_volume(self.volume);
-        sink.set_speed(self.speed);
+        sink.set_speed(self.speed_of(&clip));
         let (pos, total) = (source.pos_handle(), pick_total(clip.dur, source.total()));
-        if !at.is_zero() {
-            pos.seek(at);
-        }
-        sink.append(self.chain(source));
+        let gate = Gate::new(open);
+        sink.append(GateSource::new(self.chain(source, &clip), gate.clone()));
+        gate.open();
         self.cur = Some(Playing {
             sink,
+            gate,
             pos,
             total,
             clip,
@@ -709,7 +814,7 @@ impl Engine {
     }
 
     fn enqueue(&mut self, gen: u64, clip: Clip, fade: Duration, auto: bool) {
-        let source = match self.decode(&clip, None) {
+        let source = match self.decode(&clip, 0.0, None) {
             Ok(s) => s,
             Err(e) => {
                 self.report(tf!(
@@ -732,9 +837,12 @@ impl Engine {
                 out.lock().unwrap().push((after, gen, mix.ok().flatten()));
             });
         }
-        let source = if fade.is_zero() || c.total.is_none() {
+        // hız katmanı sink'in tamamına uygulanır: hızları ayrıysa aynı sink'e konamaz
+        let alike = self.speed_of(&c.clip) == self.speed_of(&clip);
+        let source = if (fade.is_zero() || c.total.is_none()) && alike {
             // boşluksuz: aynı sink'in sırasına ekle, rodio arka arkaya çalar
-            c.sink.append(self.chain(source));
+            c.sink
+                .append(GateSource::new(self.chain(source, &clip), c.gate.clone()));
             None
         } else {
             Some(source)
@@ -783,24 +891,33 @@ impl Engine {
             return;
         };
         let busy = q.armed.is_some() || self.fading.is_some() || self.ab.is_some();
-        if busy || c.sink.is_paused() || mix.out_at - pos > ARM {
+        if busy || c.sink.is_paused() || self.hushing.is_some() || mix.out_at - pos > ARM {
             return;
         }
+        let next = q.clip.clone();
         let made = self
-            .decode(&q.clip, Some(&mix))
+            .decode(&next, 0.0, Some(&mix))
             .and_then(|s| Ok((s, self.new_sink()?)));
+        let speed = self.speed_of(&next);
+        let made = made.map(|(s, sink)| (s.pos_handle(), self.chain(s, &next), sink));
         let (Some(c), Some(q)) = (&self.cur, &mut self.queued) else {
             return;
         };
         match made {
-            Ok((source, sink)) => {
-                let (cue, pos) = (c.pos.cue(mix.out_at), source.pos_handle());
+            Ok((pos, source, sink)) => {
+                let (cue, gate) = (c.pos.cue(mix.out_at), Gate::new(true));
                 sink.set_volume(self.volume);
-                sink.set_speed(self.speed);
-                let tap = TapSource::new(EqSource::new(source, self.eq.clone()), self.tap.clone());
-                sink.append(CueSource::new(tap, Some(cue.clone())));
+                sink.set_speed(speed);
+                let source = CueSource::new(source, Some(cue.clone()));
+                sink.append(GateSource::new(source, gate.clone()));
                 c.pos.set_lane(Some(mix.out_lane()));
-                q.armed = Some(Armed { sink, cue, pos, mix });
+                q.armed = Some(Armed {
+                    sink,
+                    gate,
+                    cue,
+                    pos,
+                    mix,
+                });
             }
             Err(_) => q.plan = None, // sade geçişle sürer
         }
@@ -815,15 +932,184 @@ impl Engine {
         }
     }
 
+    /// Hepsini bırak; çalan ses yumuşakça susar
     fn stop_all(&mut self) {
-        for s in self.sinks() {
-            s.stop();
+        self.disarm();
+        self.peek_away(false);
+        if let Some(c) = self.cur.take() {
+            self.let_go(c.sink, c.gate);
         }
-        self.cur = None;
-        self.fading = None;
+        if let Some(f) = self.fading.take() {
+            self.let_go(f.sink, f.gate);
+        }
         self.queued = None;
+        self.hushing = None;
         self.ab = None;
         self.end_reported = true;
+    }
+
+    // ---------- yumuşak susma
+
+    fn gates(&self) -> impl Iterator<Item = &Arc<Gate>> {
+        let armed = self.queued.iter().filter_map(|q| q.armed.as_ref());
+        self.cur
+            .iter()
+            .map(|c| &c.gate)
+            .chain(self.fading.iter().map(|f| &f.gate))
+            .chain(armed.map(|a| &a.gate))
+    }
+
+    /// Kullanıcı gözüyle müzik çalıyor mu: önizleme beklemesi duraklatma sayılmaz
+    fn playing(&self) -> bool {
+        let on = |c: &Playing| !c.sink.is_paused() && self.hushing.is_none();
+        self.held() || self.cur.as_ref().is_some_and(on)
+    }
+
+    /// Müzik önizleme bitsin diye bekletiliyor
+    fn held(&self) -> bool {
+        self.peek.as_ref().is_some_and(|p| p.resume)
+    }
+
+    fn hush(&mut self) {
+        self.gates().for_each(|g| g.close());
+        self.hushing = Some(Instant::now());
+    }
+
+    fn unhush(&mut self) {
+        self.hushing = None;
+        self.gates().for_each(|g| g.open());
+        self.sinks().for_each(Sink::play);
+    }
+
+    fn set_playing(&mut self, on: bool) {
+        if self.peek.is_some() {
+            // önizleme kapanırken müzik de istenen hale geçer
+            self.peek_away(on);
+        } else if on {
+            self.unhush();
+        } else if self.playing() {
+            self.hush();
+        }
+    }
+
+    /// Sink'i, sesi kısıldıktan sonra bırak
+    fn let_go(&mut self, sink: Sink, gate: Arc<Gate>) {
+        if !sink.is_paused() && !sink.empty() {
+            gate.close();
+            self.leaving.push((sink, gate, Instant::now()));
+        }
+    }
+
+    /// Sesi tamamen kısılanları durdur, bırakılanları kapat
+    fn settle(&mut self) {
+        let done = |g: &Gate, t: &Instant| g.is_shut() || t.elapsed() >= HUSH_MAX;
+        self.leaving.retain(|(_, g, t)| !done(g, t));
+        if self.hushing.is_some_and(|t| self.gates().all(|g| done(g, &t))) {
+            self.hushing = None;
+            self.sinks().for_each(Sink::pause);
+        }
+    }
+
+    // ---------- önizleme
+
+    fn start_peek(&mut self, clip: Clip, at: f64, len: f64) -> Result<(), String> {
+        let resume = match self.peek.take() {
+            Some(old) => {
+                self.let_go(old.sink, old.gate);
+                old.resume
+            }
+            None => {
+                let playing = self.playing();
+                if playing {
+                    self.hush();
+                }
+                playing
+            }
+        };
+        let made = self
+            .decode(&clip, at, None)
+            .and_then(|s| Ok((s, self.new_sink()?)));
+        let (source, sink) = match made {
+            Ok(m) => m,
+            Err(e) => {
+                if resume {
+                    self.unhush();
+                }
+                return Err(e);
+            }
+        };
+        let (pos, gate) = (source.pos_handle(), Gate::new(false));
+        sink.set_volume(self.volume);
+        sink.set_speed(self.speed_of(&clip));
+        sink.append(GateSource::new(self.chain(source, &clip), gate.clone()));
+        gate.open();
+        self.peek = Some(Peek {
+            id: clip.id,
+            sink,
+            gate,
+            pos,
+            end: at + len,
+            leaving: false,
+            resume,
+        });
+        Ok(())
+    }
+
+    /// Önizlemeyi kapat; `resume`: müzik sürsün
+    fn peek_away(&mut self, resume: bool) {
+        let Some(p) = self.peek.take() else { return };
+        self.let_go(p.sink, p.gate);
+        if resume {
+            self.unhush();
+        }
+    }
+
+    /// Bölümün sonuna gelindiyse yumuşakça kapat
+    fn watch_peek(&mut self) {
+        let Some(p) = &mut self.peek else { return };
+        let left = p.end - p.pos.get().as_secs_f64();
+        if !p.leaving && left <= gate::CLOSE.as_secs_f64() {
+            p.leaving = true;
+            p.gate.close();
+        }
+        if p.sink.empty() || (p.leaving && p.gate.is_shut()) {
+            let resume = p.resume;
+            self.peek_away(resume);
+            (self.repaint)();
+        }
+    }
+
+    /// Çalan parçanın sesi değişti: yeni sesiyle aynı yerden, kısa bir geçişle sürer
+    fn change_own(&mut self, id: u64, own: Option<Arc<Live>>) {
+        let same = |c: &Clip| match (&c.own, &own) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        // hazırlanan sıradaki eski sesle çözülmüştür
+        if self
+            .queued
+            .as_ref()
+            .is_some_and(|q| q.clip.id == id && !same(&q.clip))
+        {
+            self.disarm();
+            self.queued = None;
+        }
+        let playing = self.playing();
+        let Some(c) = self.cur.take_if(|c| c.clip.id == id && !same(&c.clip)) else {
+            return;
+        };
+        self.disarm();
+        self.queued = None; // eski sink'e eklenmiş olabilir
+        let mut clip = c.clip.clone();
+        clip.own = own;
+        let at = c.pos.get();
+        self.let_go(c.sink, c.gate);
+        match self.start(clip, at, false) {
+            Ok(()) if !playing || self.held() => self.sinks().for_each(Sink::pause),
+            Ok(()) => {}
+            Err(e) => self.report(e),
+        }
     }
 
     // ---------- komutlar
@@ -834,7 +1120,7 @@ impl Engine {
                 self.stop_all();
                 self.gen = gen;
                 self.shared.lock().unwrap().ended = None;
-                match self.start(clip, Duration::ZERO) {
+                match self.start(clip, Duration::ZERO, true) {
                     Ok(()) => self.end_reported = false,
                     Err(e) => self.report(e),
                 }
@@ -858,25 +1144,17 @@ impl Engine {
                     self.queued = None;
                 }
             }
-            Cmd::Toggle => {
-                if let Some(c) = &self.cur {
-                    let pause = !c.sink.is_paused();
-                    for s in self.sinks() {
-                        if pause {
-                            s.pause();
-                        } else {
-                            s.play();
-                        }
-                    }
-                }
-            }
-            Cmd::Play => self.sinks().for_each(Sink::play),
-            Cmd::Pause => self.sinks().for_each(Sink::pause),
+            Cmd::Toggle => self.set_playing(!self.playing()),
+            Cmd::Play => self.set_playing(true),
+            Cmd::Pause => self.set_playing(false),
             Cmd::Seek(to) => self.seek(to),
             Cmd::Volume(v) => {
                 self.volume = v;
                 if let Some(s) = &self.bells {
                     s.set_volume(v);
+                }
+                if let Some(p) = &self.peek {
+                    p.sink.set_volume(v);
                 }
                 // elle ayarlanan geçişte (crossfade) sesi fade_step verir
                 if self.fading.as_ref().map_or(true, |f| f.until.is_some()) {
@@ -885,8 +1163,14 @@ impl Engine {
             }
             Cmd::Speed(v) => {
                 self.speed = v.clamp(0.5, 2.0);
-                for s in self.sinks() {
-                    s.set_speed(self.speed);
+                if let Some(c) = &self.cur {
+                    c.sink.set_speed(self.speed_of(&c.clip));
+                }
+                if let Some(f) = self.fading.as_ref().filter(|f| !f.own) {
+                    f.sink.set_speed(self.speed);
+                }
+                if let Some((q, a)) = self.queued.as_ref().and_then(|q| Some((q, q.armed.as_ref()?))) {
+                    a.sink.set_speed(self.speed_of(&q.clip));
                 }
             }
             Cmd::Stop => self.stop_all(),
@@ -905,6 +1189,16 @@ impl Engine {
                         c.pos.set_gain(self.gain_of(&c.clip));
                     }
                 }
+            }
+            Cmd::Own { id, own } => self.change_own(id, own),
+            Cmd::Peek { clip, at, len } => {
+                if let Err(e) = self.start_peek(clip, at, len) {
+                    self.report(e);
+                }
+            }
+            Cmd::PeekStop => {
+                let resume = self.held();
+                self.peek_away(resume);
             }
             Cmd::PauseUnplugged(on) => self.pause_unplugged = on,
             Cmd::Bells(on) => {
@@ -1007,7 +1301,7 @@ impl Engine {
                     Go::No
                 }
             }
-            (Some(c), Some(q)) if !c.sink.is_paused() => {
+            (Some(c), Some(q)) if !c.sink.is_paused() && self.hushing.is_none() => {
                 let left = c.total.map(|t| t.saturating_sub(c.pos.get()));
                 if tail_silent || c.sink.empty() {
                     Go::Fade(Duration::ZERO)
@@ -1031,8 +1325,10 @@ impl Engine {
                 let (Some(q), Some(c)) = (self.queued.take(), self.cur.take()) else {
                     return false;
                 };
+                c.sink.set_speed(self.speed_of(&q.clip));
                 self.cur = Some(Playing {
                     sink: c.sink,
+                    gate: c.gate,
                     pos: q.pos,
                     total: q.total,
                     clip: q.clip,
@@ -1056,8 +1352,9 @@ impl Engine {
                     return false;
                 };
                 sink.set_volume(0.0);
-                sink.set_speed(self.speed);
-                sink.append(self.chain(source));
+                sink.set_speed(self.speed_of(&q.clip));
+                let gate = Gate::new(true);
+                sink.append(GateSource::new(self.chain(source, &q.clip), gate.clone()));
                 if let Some(f) = self.fading.take() {
                     f.sink.stop();
                 }
@@ -1067,6 +1364,8 @@ impl Engine {
                     } else {
                         self.fading = Some(Fading {
                             sink: old.sink,
+                            gate: old.gate,
+                            own: old.clip.own.is_some(),
                             start: Instant::now(),
                             dur: fade,
                             until: None,
@@ -1078,6 +1377,7 @@ impl Engine {
                 }
                 self.cur = Some(Playing {
                     sink,
+                    gate,
                     pos: q.pos,
                     total: q.total,
                     clip: q.clip,
@@ -1099,12 +1399,15 @@ impl Engine {
         }
         self.fading = Some(Fading {
             sink: old.sink,
+            gate: old.gate,
+            own: old.clip.own.is_some(),
             start: Instant::now(),
             dur: Duration::from_secs_f64(a.mix.len),
             until: Some((old.pos, a.mix.out_at + a.mix.len)),
         });
         self.cur = Some(Playing {
             sink: a.sink,
+            gate: a.gate,
             pos: a.pos,
             total: q.total,
             clip: q.clip,
@@ -1155,6 +1458,11 @@ impl Engine {
             sh.status.queued = self.queued.as_ref().map(|q| q.gen);
             sh.status.queued_locked = self.queued.as_ref().is_some_and(Queued::appended);
             sh.status.mixing = self.fading.as_ref().is_some_and(|f| f.until.is_some());
+            sh.status.peek = self
+                .peek
+                .as_ref()
+                .filter(|p| !p.leaving)
+                .map(|p| (p.id, p.pos.get().as_secs_f64()));
             let pos = self.cur.as_ref().map_or(0.0, |c| c.pos.get().as_secs_f64());
             sh.status.mix = self.queued.as_ref().and_then(|q| {
                 let armed = q.armed.as_ref().map(|a| a.mix);
@@ -1164,9 +1472,11 @@ impl Engine {
                 Some(c) => {
                     sh.status.pos = c.pos.get();
                     sh.status.total = c.total;
-                    sh.status.paused = c.sink.is_paused();
+                    sh.status.paused = !self.playing();
                     sh.status.active = !c.sink.empty();
-                    if c.sink.empty() && !self.end_reported {
+                    // duraklatılırken ya da önizleme sırasında bitti: sürdürülünce bildirilir
+                    let waits = c.sink.is_paused() || self.hushing.is_some() || self.peek.is_some();
+                    if c.sink.empty() && !waits && !self.end_reported {
                         self.end_reported = true;
                         sh.ended = Some(self.gen);
                         wake = true;
@@ -1193,5 +1503,30 @@ fn pick_total(hint: Option<Duration>, decoder: Option<Duration>) -> Option<Durat
         (Some(h), _) if h > Duration::from_secs(1) => Some(h),
         (_, Some(d)) if d > Duration::from_secs(5) => Some(d),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_output_goes_around() {
+        let l = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let all = l(&["Ekran", "Hoparlör", "Kulaklık"]);
+        assert_eq!(after(&all, &[], Some("Hoparlör")).as_deref(), Some("Kulaklık"));
+        assert_eq!(after(&all, &[], Some("Kulaklık")).as_deref(), Some("Ekran"));
+        // seçilen ikisi arasında gidip gelir; seçilenlerden değilse ilkine
+        let two = l(&["Kulaklık", "Hoparlör"]);
+        assert_eq!(after(&all, &two, Some("Hoparlör")).as_deref(), Some("Kulaklık"));
+        assert_eq!(after(&all, &two, Some("Kulaklık")).as_deref(), Some("Hoparlör"));
+        assert_eq!(after(&all, &two, None).as_deref(), Some("Hoparlör"));
+        // seçilenlerden biri takılı değilse hepsinde gezer
+        assert_eq!(
+            after(&all, &l(&["Araba", "Hoparlör"]), Some("Hoparlör")).as_deref(),
+            Some("Kulaklık")
+        );
+        assert_eq!(after(&l(&["Hoparlör"]), &[], Some("Hoparlör")), None);
+        assert_eq!(after(&[], &[], None), None);
     }
 }

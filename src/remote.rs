@@ -31,6 +31,8 @@ pub enum Cmd {
     VolumeStep(f32),
     Like,
     Add,
+    /// sıradaki ses çıkışına geç
+    Output,
     Show,
     Status,
     Quit,
@@ -52,6 +54,7 @@ fn help() -> &'static str {
   --next  --prev                sonraki, önceki parça
   --volume 40 | +5 | -5         ses düzeyi (0-100)
   --like  --add                 çalanı beğen, listene ekle
+  --output                      sıradaki ses çıkışına geç
   --status                      ne çalıyor
   --show  --quit                pencereyi getir, kapat
   <dosya, klasör, bağlantı>     aç ve çal
@@ -63,6 +66,7 @@ fn help() -> &'static str {
   --next  --prev                next, previous track
   --volume 40 | +5 | -5         volume (0-100)
   --like  --add                 like the playing track, add it to your playlist
+  --output                      switch to the next audio output
   --status                      what's playing
   --show  --quit                show the window, quit
   <file, folder, link>          open and play
@@ -86,6 +90,7 @@ pub fn parse(args: &[String]) -> Option<Vec<Cmd>> {
             "--prev" | "--previous" => Cmd::Prev,
             "--like" => Cmd::Like,
             "--add" => Cmd::Add,
+            "--output" => Cmd::Output,
             "--show" => Cmd::Show,
             "--status" => Cmd::Status,
             "--quit" => Cmd::Quit,

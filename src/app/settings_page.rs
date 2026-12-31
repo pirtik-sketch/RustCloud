@@ -617,11 +617,32 @@ impl App {
                 },
             ),
             row(
+                t!("Kulaklığın", "Your headphones"),
+                t!("Modelini seçersen ses ona göre düzelir; seçim ses çıkışıyla birlikte hatırlanır.", "Pick your model and the sound is corrected for it; remembered per audio output."),
+                |a, ui| {
+                    let name = a.phones_now().map(|x| x.name.clone());
+                    let label = name.as_deref().unwrap_or(t!("Seç", "Pick"));
+                    if widgets::pill(ui, label, false).clicked() {
+                        a.open_phones();
+                    }
+                },
+            ),
+            row(
                 t!("Hız ve efektler", "Speed and effects"),
                 t!("Nightcore, slowed + reverb, 8D, ton (transpoze), vokal kısma, yankı.", "Nightcore, slowed + reverb, 8D, pitch (transpose), vocal cut, reverb."),
                 |a, ui| {
                     if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
                         a.sound = Some(SoundTab::Fx);
+                    }
+                },
+            ),
+            row(
+                t!("Şarkıya özel ses", "Songs with their own sound"),
+                t!("Ses panelinde “Bu şarkı hep böyle çalsın” dediğin şarkılar.", "Songs you chose to “always play like this” in the sound panel."),
+                |a, ui| {
+                    let n = crate::sounds::list().len();
+                    if widgets::pill(ui, &tf!("{} şarkı", "{} songs", n), false).clicked() {
+                        a.own.list_open = true;
                     }
                 },
             ),
@@ -648,31 +669,51 @@ impl App {
                 t!("Ses çıkışı", "Audio output"),
                 t!("Varsayılanda bırakırsan kulaklık takınca kendiliğinden oraya geçer.", "Leave it on the default to follow your headphones automatically."),
                 |a, ui| {
-                    let id = egui::Id::new("devices");
-                    let list: Vec<String> = ui
-                        .data(|d| d.get_temp(id))
-                        .unwrap_or_else(crate::player::output_devices);
-                    ui.data_mut(|d| d.insert_temp(id, list.clone()));
+                    let list = devices(ui);
                     let def = t!("Sistem varsayılanı", "System default");
                     let cur = if a.settings.output_device.is_empty() {
                         def.to_owned()
                     } else {
                         a.settings.output_device.clone()
                     };
-                    let before = a.settings.output_device.clone();
+                    let mut pick = a.settings.output_device.clone();
                     egui::ComboBox::from_id_salt("audio_out")
                         .selected_text(cur)
                         .width(250.0)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut a.settings.output_device, String::new(), def);
+                            ui.selectable_value(&mut pick, String::new(), def);
                             for d in &list {
-                                ui.selectable_value(&mut a.settings.output_device, d.clone(), d);
+                                ui.selectable_value(&mut pick, d.clone(), d);
                             }
                         });
-                    if a.settings.output_device != before {
-                        a.player.set_device(&a.settings.output_device);
-                        a.save_settings();
-                    }
+                    a.choose_output(pick);
+                },
+            ),
+            row(
+                t!("Çıkışlar arasında geçiş", "Switching outputs"),
+                t!("Ctrl+O sesi sıradaki çıkışa geçirir. Yalnızca ikisi arasında gidip gelsin istersen onları seç.", "Ctrl+O moves the sound to the next output. Pick two to go back and forth between just those."),
+                |a, ui| {
+                    let list = devices(ui);
+                    let n = a.settings.outputs.iter().filter(|o| list.contains(o)).count();
+                    let label = match n {
+                        0 | 1 => t!("Hepsi", "All").to_owned(),
+                        n => tf!("{} çıkış", "{} outputs", n),
+                    };
+                    egui::ComboBox::from_id_salt("audio_cycle")
+                        .selected_text(label)
+                        .width(250.0)
+                        .show_ui(ui, |ui| {
+                            for d in &list {
+                                let mut on = a.settings.outputs.contains(d);
+                                if ui.checkbox(&mut on, d).changed() {
+                                    a.settings.outputs.retain(|o| o != d);
+                                    if on {
+                                        a.settings.outputs.push(d.clone());
+                                    }
+                                    a.save_settings();
+                                }
+                            }
+                        });
                 },
             ),
         ]
@@ -838,8 +879,8 @@ impl App {
             v.push(row(
                 t!("Her yerden kısayollar", "Shortcuts everywhere"),
                 &tf!(
-                    "Oyundayken de çalışır: {} çalar, ←/→ parça, ↑/↓ ses, D listeye ekler, B beğenir.",
-                    "Works in games too: {} plays, ←/→ track, ↑/↓ volume, D adds to a list, B likes.",
+                    "Oyundayken de çalışır: {} çalar, ←/→ parça, ↑/↓ ses, D listeye ekler, B beğenir, O ses çıkışını değiştirir.",
+                    "Works in games too: {} plays, ←/→ track, ↑/↓ volume, D adds to a list, B likes, O switches the output.",
                     winext::hotkey_name(self.settings.hotkey_base, t!("Boşluk", "Space"))
                 ),
                 |a, ui| {
@@ -1233,7 +1274,7 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                const ROWS: [(&str, &str, &str); 24] = [
+                const ROWS: [(&str, &str, &str); 25] = [
                     (
                         "Ctrl + K",
                         "Komut paleti: her şeyi ara",
@@ -1262,6 +1303,7 @@ impl App {
                     ("Ctrl + R", "Tekrar modu", "Repeat mode"),
                     ("Ctrl + B", "A-B tekrar: A, B, kapat", "A-B repeat: A, B, off"),
                     ("Ctrl + Q", "Sıradaki", "Up next"),
+                    ("Ctrl + O", "Sıradaki ses çıkışı", "Next audio output"),
                     ("Ctrl + M", "Mini oynatıcı", "Mini player"),
                     ("Ctrl + Shift + M", "Köşe hapı", "Corner pill"),
                     ("Ctrl + L / F", "Aramaya git", "Focus search"),
@@ -1300,6 +1342,16 @@ impl App {
             self.shortcuts_open = false;
         }
     }
+}
+
+/// Ses çıkışları; sayfa açıkken bir kez sorulur
+fn devices(ui: &egui::Ui) -> Vec<String> {
+    let id = egui::Id::new("devices");
+    let list: Vec<String> = ui
+        .data(|d| d.get_temp(id))
+        .unwrap_or_else(crate::player::output_devices);
+    ui.data_mut(|d| d.insert_temp(id, list.clone()));
+    list
 }
 
 fn theme_label(t: ThemePref) -> &'static str {

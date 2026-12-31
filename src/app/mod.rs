@@ -20,10 +20,13 @@ mod mini;
 mod nav;
 mod now;
 mod otherview;
+mod outputs;
+mod ownsound;
 mod pages;
 mod palette;
 mod party;
 mod personal;
+mod phones;
 mod pill;
 mod playerbar;
 mod profile;
@@ -201,6 +204,8 @@ enum Msg {
         found: Vec<crate::import::Match>,
     },
     ListenBrainzUser(Res<String>),
+    /// ses başka çıkışa geçti; boş ad = sistem varsayılanı, None = geçecek yer yok
+    Output(Option<String>),
     /// bilgisayardaki dosyaların taraması bitti (None: iptal)
     Files(Option<Box<Vec<crate::files::Item>>>),
     /// dışarıdan açılan dosya ya da klasördeki parçalar
@@ -613,6 +618,10 @@ pub struct App {
     palette: Option<palette::Palette>,
     /// ekolayzer/efekt paneli ve açık sekmesi
     sound: Option<eqpanel::SoundTab>,
+    /// panelde kulaklık seçme ekranı açık
+    phones_pick: Option<phones::Pick>,
+    /// şarkıya özel ses
+    own: ownsound::OwnSound,
     importer: Option<importer::Importer>,
     jam: together::Jam,
     hotkeys: Option<crate::winext::HotKeys>,
@@ -701,6 +710,7 @@ impl App {
             eq.clone(),
             tap.clone(),
         );
+        crate::sounds::init(player.fx(), eq.clone());
         player.set_volume(settings.volume * settings.volume);
         player.set_speed(settings.speed, settings.keep_pitch);
         player.set_reverb(settings.reverb, settings.room);
@@ -826,6 +836,8 @@ impl App {
             system_dark: None,
             palette: None,
             sound: None,
+            phones_pick: None,
+            own: ownsound::OwnSound::default(),
             importer: None,
             jam: together::Jam::default(),
             hotkeys: None,
@@ -872,6 +884,7 @@ impl App {
             frame: 0,
         };
         app.index_personal();
+        app.sync_phones();
         app.apply_theme();
         if app.settings.resume {
             app.restore_resume();
@@ -991,10 +1004,19 @@ impl App {
         self.settings.volume = self.volume;
         self.settings.shuffle = self.shuffle;
         self.settings.repeat = self.repeat.to_u8();
+        let usual = self.usual_sound();
         if let Some(d) = self.out_device.clone().filter(|_| self.settings.eq_per_device) {
-            self.settings.keep_eq(&d);
+            self.settings.keep_eq(&d, usual.eq);
         }
-        settings::save(&self.settings);
+        if self.has_own_sound() {
+            // paneldeki ses çalan parçanın; dosyaya her zamanki yazılır
+            let mut s = self.settings.clone();
+            usual.put(&mut s);
+            settings::save(&s);
+            crate::sounds::save();
+        } else {
+            settings::save(&self.settings);
+        }
     }
 
     fn apply_theme(&mut self) {
@@ -1071,14 +1093,13 @@ impl App {
 
     /// Hız, ton, yankı, 8D ve seviye ayarlarını ses motoruna uygula
     fn apply_fx(&mut self) {
+        if !self.tune_own() {
+            self.push_sound(&crate::sounds::Sound::of(&self.settings));
+            if let Some(k) = &self.karaoke {
+                self.player.set_vocal_cut(k.cut); // karaokede vokal kısma ayardan bağımsız
+            }
+        }
         let s = &self.settings;
-        self.player.set_speed(s.speed, s.keep_pitch);
-        self.player.set_reverb(s.reverb, s.room);
-        self.player.set_pan8d(if s.pan8d { s.pan8d_rate } else { 0.0 });
-        self.player.set_pitch(s.pitch);
-        // karaokede vokal kısma ayardan bağımsız
-        self.player
-            .set_vocal_cut(self.karaoke.as_ref().map_or(s.vocal_cut, |k| k.cut));
         self.player.set_normalize(s.normalize);
         self.player.set_skip_silence(s.skip_silence);
         self.player.set_pause_unplugged(s.pause_unplugged);
@@ -2696,6 +2717,7 @@ impl App {
                 Msg::Files(items) => self.files_ready(items),
                 Msg::Picked(what, res) => self.picked(what, res),
                 Msg::Opened(what, list) => self.opened(&what, list),
+                Msg::Output(to) => self.output_changed(to),
                 Msg::Other { seq, track, why, res } => self.other_found(seq, *track, why, res),
                 Msg::ListenBrainzUser(res) => {
                     self.lastfm_busy = false;
@@ -2945,6 +2967,9 @@ impl App {
             c.wake = if rang.is_some() { None } else { self.wake_job() };
             // mini oynatıcı ve hap zaten hep görünür: bildirime gerek yok
             c.focused = self.was_focused || self.mini;
+            if c.outputs != self.settings.outputs {
+                c.outputs = self.settings.outputs.clone();
+            }
             // sıra ya da tekrar değiştiyse hazırlanan sıradaki geçersiz; konukken sıradakini ev sahibi belirler
             if self.jam.is_guest() {
                 c.stop_after_track = true;
@@ -3291,6 +3316,9 @@ impl App {
         if act(CMD, Key::B) {
             self.loop_step();
         }
+        if act(CMD, Key::O) {
+            self.switch_output();
+        }
         if act(CMD, Key::D) {
             if let Some(t) = self.current().cloned() {
                 self.quick_add(t);
@@ -3351,6 +3379,7 @@ impl App {
                     }
                 }
                 Remote::Open(what) => self.open_from_outside(what),
+                Remote::Output(to) => self.output_changed(to),
                 Remote::Quit => self.farewell(),
                 Remote::Play => {
                     if !self.is_playing() {
@@ -3508,6 +3537,7 @@ impl eframe::App for App {
 
         self.drain();
         self.sync_continuer();
+        self.sync_own_sound();
         self.poll_player();
         self.tick_set();
         self.jam_tick();
@@ -3581,6 +3611,7 @@ impl eframe::App for App {
             self.other_window(ctx);
             self.alarm_window(ctx);
             self.whats_new_window(ctx);
+            self.own_sounds_window(ctx);
             self.jam_window(ctx);
             self.palette_window(ctx);
             self.drop_hint(ctx);

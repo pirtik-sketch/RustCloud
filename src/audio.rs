@@ -486,7 +486,7 @@ pub struct Fx {
     reverb: AtomicU32,
     room: AtomicU32,
     pan8d: AtomicU32,
-    normalize: AtomicBool,
+    normalize: Arc<AtomicBool>,
 }
 
 impl Fx {
@@ -495,11 +495,19 @@ impl Fx {
             tempo: AtomicU32::new(1.0f32.to_bits()),
             pitch: AtomicU32::new(0),
             vocal: AtomicU32::new(0),
-            normalize: AtomicBool::new(false),
+            normalize: Arc::default(),
             reverb: AtomicU32::new(0),
             room: AtomicU32::new(0.6f32.to_bits()),
             pan8d: AtomicU32::new(0),
         })
+    }
+    /// Efektleri ayrı, "seviye eşitleme" ayarı ortak (şarkıya özel ses)
+    pub fn sibling(&self) -> Arc<Self> {
+        let mut fx = Self::new();
+        if let Some(f) = Arc::get_mut(&mut fx) {
+            f.normalize = self.normalize.clone();
+        }
+        fx
     }
     fn get(a: &AtomicU32) -> f32 {
         f32::from_bits(a.load(Relaxed))
@@ -511,6 +519,14 @@ impl Fx {
     /// Tempoyu bozmadan ton, yarım ton (0 = kapalı, ±12)
     pub fn set_pitch(&self, semitones: f32) {
         self.pitch.store(semitones.clamp(-12.0, 12.0).to_bits(), Relaxed);
+    }
+    /// Plak gibi hız: tempoyla birlikte ton da değişir, üstüne `semitones`. Ses kartı önündeki hız katmanına
+    /// dokunmadığı için her parça kendi hızında çalabilir.
+    pub fn set_record(&self, speed: f32, semitones: f32) {
+        self.set_tempo(speed);
+        let bend = 12.0 * speed.clamp(0.5, 2.0).log2();
+        self.pitch
+            .store((semitones + bend).clamp(-24.0, 24.0).to_bits(), Relaxed);
     }
     /// Vokal kısma, 0..1 (0 = kapalı)
     pub fn set_vocal(&self, amount: f32) {
@@ -668,19 +684,19 @@ impl PosHandle {
 
 impl SymSource {
     /// Ses çalmak için: tampon boşalırsa (çok nadir) kısa sessizlik verir, ses kartını bekletmez
-    /// `gain`: seviye eşitleme kazancı (1 = dokunma)
-    pub fn new(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32) -> Result<Self, String> {
-        Self::build(data, fx, gain, false, None)
+    /// `gain`: seviye eşitleme kazancı (1 = dokunma), `at`: başlanacak yer (sn)
+    pub fn new(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32, at: f64) -> Result<Self, String> {
+        Self::build(data, fx, gain, false, at, None)
     }
 
     /// Otomatik DJ: parça `deck.at`ten, geçiş eğrisi ve geçici temposuyla başlar
     pub fn new_deck(data: Arc<[u8]>, fx: Arc<Fx>, gain: f32, deck: Deck) -> Result<Self, String> {
-        Self::build(data, fx, gain, false, Some(deck))
+        Self::build(data, fx, gain, false, deck.at, Some(deck))
     }
 
     /// Test/probe için: veri gelene kadar bekler
     pub fn new_blocking(bytes: Vec<u8>, fx: Arc<Fx>) -> Result<Self, String> {
-        Self::build(bytes.into(), fx, 1.0, true, None)
+        Self::build(bytes.into(), fx, 1.0, true, 0.0, None)
     }
 
     fn build(
@@ -688,11 +704,12 @@ impl SymSource {
         fx: Arc<Fx>,
         gain: f32,
         blocking: bool,
+        at: f64,
         deck: Option<Deck>,
     ) -> Result<Self, String> {
         let dec = Dec::new(data)?;
         let (channels, rate, total) = (dec.channels, dec.rate, dec.total);
-        let start = deck.map_or(0.0, |d| d.at.max(0.0));
+        let start = at.max(0.0);
         let (tx, rx) = sync_channel::<Chunk>(AHEAD_CHUNKS);
         let ctl = Arc::new(Ctl {
             seek: Mutex::new((start > 0.0).then(|| (0, Duration::from_secs_f64(start)))),
@@ -793,6 +810,8 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
     let mut media = 0u64;
     // tempo değiştirme sürüyorsa, uzatıcıya verilen ilk karenin parçadaki yeri
     let mut stretching: Option<u64> = None;
+    // plak gibi hız: uzatmadan, yalnızca yeniden örnekleyerek
+    let mut bending = false;
     // Dec::new ilk paketi zaten çözdü; tamponda bekliyor
     let mut have = !dec.buf.is_empty();
     loop {
@@ -803,6 +822,7 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             stretch.reset();
             resample.reset();
             stretching = None;
+            bending = false;
             if dec.seek_to(to, || ctl.wants_seek()).is_err() {
                 return;
             }
@@ -845,7 +865,21 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
         let mut data = Vec::with_capacity(raw.len());
         // çıkan ilk karenin parçadaki yeri: uzatıcı biraz geriden gelir
         let mut first = media;
-        let ratio = if (tempo - 1.0).abs() > 0.0004 || pitch.abs() > 0.01 {
+        // tonu r kat kaydır: önce r kat uzat, sonra r kat hızlı oku → süre aynı kalır
+        let r = 2f64.powf(pitch as f64 / 12.0);
+        let ratio = if pitch.abs() > 0.01 && (tempo as f64 / r - 1.0).abs() < 0.0005 {
+            stretched.clear();
+            if let Some(origin) = stretching.take() {
+                first = origin + stretch.finish(&mut stretched);
+            } else if !bending {
+                resample.reset();
+            }
+            bending = true;
+            stretched.extend_from_slice(raw);
+            resample.process(&stretched, r, &mut data);
+            tempo
+        } else if (tempo - 1.0).abs() > 0.0004 || pitch.abs() > 0.01 {
+            bending = false;
             let origin = *stretching.get_or_insert_with(|| {
                 stretch.reset();
                 resample.reset();
@@ -853,8 +887,6 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             });
             first = origin + stretch.pos();
             if pitch.abs() > 0.01 {
-                // tonu r kat kaydır: önce r kat uzat, sonra r kat hızlı oku → süre aynı kalır
-                let r = 2f64.powf(pitch as f64 / 12.0);
                 stretched.clear();
                 stretch.process(raw, (tempo as f64 / r) as f32, &mut stretched);
                 resample.process(&stretched, r, &mut data);
@@ -863,6 +895,7 @@ fn decode_thread(mut dec: Dec, tx: std::sync::mpsc::SyncSender<Chunk>, ctl: Arc<
             }
             tempo
         } else {
+            bending = false;
             if let Some(origin) = stretching.take() {
                 first = origin + stretch.finish(&mut data);
             }

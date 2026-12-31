@@ -3,6 +3,7 @@
 use crate::alarm::Alarm;
 use crate::ambience;
 use crate::eq::EqConfig;
+use crate::headphones::Phones;
 use crate::i18n::LangPref;
 use crate::themes::{self, MyTheme};
 use serde::{Deserialize, Serialize};
@@ -115,10 +116,14 @@ pub struct Settings {
     pub vocal_cut: f32,
     /// ses çıkış cihazının adı; boş = sistem varsayılanı
     pub output_device: String,
+    /// kısayolla (Ctrl+O) aralarında gezilecek çıkışlar; boş = hepsi
+    pub outputs: Vec<String>,
     pub eq_user: Vec<EqPreset>,
     /// her ses çıkışı kendi ekolayzerini hatırlasın
     pub eq_per_device: bool,
     pub eq_devices: Vec<DeviceEq>,
+    /// ses çıkışlarına takılı kulaklıklar ve düzeltmeleri
+    pub phones: Vec<Phones>,
     /// tema adı (themes.rs) ya da "my:<kimlik>"
     pub look: String,
     pub my_themes: Vec<MyTheme>,
@@ -236,9 +241,11 @@ impl Default for Settings {
             pitch: 0.0,
             vocal_cut: 0.0,
             output_device: String::new(),
+            outputs: Vec::new(),
             eq_user: Vec::new(),
             eq_per_device: false,
             eq_devices: Vec::new(),
+            phones: Vec::new(),
             look: themes::DEFAULT.into(),
             my_themes: Vec::new(),
             glow: true,
@@ -322,9 +329,8 @@ impl Settings {
         self.eq_devices.iter().find(|d| d.device == device).map(|d| d.eq)
     }
 
-    /// Şu anki ekolayzeri bu çıkışınki olarak sakla
-    pub fn keep_eq(&mut self, device: &str) {
-        let eq = self.eq;
+    /// Ekolayzeri bu çıkışınki olarak sakla
+    pub fn keep_eq(&mut self, device: &str, eq: EqConfig) {
         match self.eq_devices.iter_mut().find(|d| d.device == device) {
             Some(d) => d.eq = eq,
             None => self.eq_devices.push(DeviceEq {
@@ -356,6 +362,9 @@ impl Settings {
         self.air.resize(ambience::COUNT, 0.0);
         for v in &mut self.air {
             fix(v, 0.0, 1.0, 0.0);
+        }
+        for g in self.phones.iter_mut().flat_map(|p| &mut p.gains) {
+            fix(g, -12.0, 12.0, 0.0);
         }
         self.alarm.sanitize();
         self.pill_at = self.pill_at.min(5);

@@ -35,6 +35,8 @@ pub enum Remote {
     Volume,
     /// komut satırından ya da "birlikte aç"la gelen dosyalar, klasörler ya da bağlantı
     Open(Vec<String>),
+    /// ses başka çıkışa geçti (bkz. Player::next_output)
+    Output(Option<String>),
     /// açılışta çalmaya başla
     Play,
     /// süreç birazdan kapanıyor: kalınan yeri kaydet
@@ -120,6 +122,10 @@ impl Desktop {
                 }
                 HotKey::AddToList => playing().map(Remote::Add),
                 HotKey::Like => playing().map(Remote::Like),
+                HotKey::Output => {
+                    let pick = cont.lock().map(|c| c.outputs.clone()).unwrap_or_default();
+                    Some(Remote::Output(player.next_output(&pick)))
+                }
             };
             if let Some(m) = msg {
                 let _ = tx.send(m);
@@ -161,6 +167,7 @@ impl Desktop {
                 Cmd::Prev => key(HotKey::Prev),
                 Cmd::Like => key(HotKey::Like),
                 Cmd::Add => key(HotKey::AddToList),
+                Cmd::Output => key(HotKey::Output),
                 Cmd::Volume(v) => return loud(v),
                 Cmd::VolumeStep(d) => {
                     return loud(f32::from_bits(volume.load(Ordering::Relaxed)) + d);

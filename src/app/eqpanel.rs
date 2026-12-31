@@ -1,5 +1,6 @@
 //! Rust, app/eqpanel.rs, sağ alttaki ses paneli — "Ekolayzer" (sürüklenen eğri, hazır ayarlar, kendi ayarların) ve
-//! "Efektler" (hız, ton, vokal kısma, yankı, 8D, seviye eşitleme) sekmeleri; "Ortam" sekmesi airpanel.rs'te
+//! "Efektler" (hız, ton, vokal kısma, yankı, 8D, seviye eşitleme) sekmeleri; "Ortam" sekmesi airpanel.rs'te,
+//! kulaklık seçimi phones.rs'te
 
 use super::widgets;
 use super::App;
@@ -29,6 +30,7 @@ fn freq_x(hz: f32) -> f32 {
 
 impl App {
     pub(super) fn toggle_sound(&mut self, tab: SoundTab) {
+        self.phones_pick = None;
         self.sound = if self.sound == Some(tab) { None } else { Some(tab) };
     }
 
@@ -55,6 +57,7 @@ impl App {
                             ] {
                                 if widgets::chip(ui, name, t == tab).clicked() {
                                     next = Some(t);
+                                    self.phones_pick = None;
                                 }
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -85,14 +88,21 @@ impl App {
                             });
                         });
                         ui.add_space(12.0);
-                        match tab {
-                            SoundTab::Eq => self.eq_tab(ui),
-                            SoundTab::Fx => self.fx_tab(ui),
-                            SoundTab::Air => self.air_tab(ui),
-                        }
+                        // küçük pencerede sığmayan kısım kaydırılır
+                        let room = screen.height() - super::playerbar::bar_h() - 100.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt("sound_scroll")
+                            .max_height(room)
+                            .min_scrolled_height(room)
+                            .show(ui, |ui| match tab {
+                                SoundTab::Eq if self.phones_pick.is_some() => self.phones_view(ui),
+                                SoundTab::Eq => self.eq_tab(ui),
+                                SoundTab::Fx => self.fx_tab(ui),
+                                SoundTab::Air => self.air_tab(ui),
+                            });
                     });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.phones_pick.take().is_none() {
             next = None;
         }
         self.sound = next;
@@ -100,7 +110,9 @@ impl App {
 
     fn eq_changed(&mut self) {
         self.eq_touched = true;
-        self.eq.set(self.settings.eq);
+        if !self.tune_own() {
+            self.eq.set(self.settings.eq);
+        }
     }
 
     /// Ses başka bir çıkışa geçtiyse (kulaklık takıldı gibi) oranın ekolayzerini yükle
@@ -113,14 +125,14 @@ impl App {
         }
         let touched = self.out_device.is_none() && self.eq_touched;
         self.out_device = Some(name.clone());
+        self.sync_phones();
         if !self.settings.eq_per_device {
             return;
         }
         match self.settings.eq_of(&name).filter(|_| !touched) {
-            Some(eq) if eq == self.settings.eq => {}
+            Some(eq) if eq == self.usual_sound().eq => {}
             Some(eq) => {
-                self.settings.eq = eq;
-                self.eq_changed();
+                self.set_usual_eq(eq);
                 self.save_settings();
                 self.notify(tf!("Ekolayzer: {}", "Equalizer: {}", name), false);
             }
@@ -133,8 +145,7 @@ impl App {
         self.settings.eq_per_device = on;
         let saved = self.out_device.clone().and_then(|d| self.settings.eq_of(&d));
         if let (true, Some(eq)) = (on, saved) {
-            self.settings.eq = eq;
-            self.eq_changed();
+            self.set_usual_eq(eq);
         }
         self.save_settings();
     }
@@ -151,6 +162,8 @@ impl App {
     fn eq_tab(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
         self.eq_graph(ui);
+        ui.add_space(8.0);
+        self.phones_row(ui);
         ui.add_space(10.0);
         // hazır ayarlar: tek tık
         let same =
@@ -251,6 +264,7 @@ impl App {
                 }
             });
         });
+        self.own_row(ui);
         ui.add_space(8.0);
         // kendi ayarını kaydet
         widgets::hrow(ui, 34.0, |ui| {
@@ -334,6 +348,11 @@ impl App {
                 );
             }
         }
+        if let Some(x) = self.phones_now() {
+            let at = |f: f32, db: f32| pos2(x_of(f), y_of(db.clamp(-MAX_DB, MAX_DB)));
+            let corner = pos2(g.right(), full.top() + 9.0);
+            super::phones::phones_curve(&pt, corner, x, at, |k| F_LO * (F_HI / F_LO).powf(k));
+        }
         // eğri + altındaki dolgu
         let steps = 96;
         let pts: Vec<Pos2> = (0..=steps)
@@ -396,6 +415,8 @@ impl App {
                     self.settings.eq.enabled = true;
                     changed = true;
                     done = true;
+                    // panel de kaymasın
+                    ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
                 }
             }
             done |= r.drag_stopped();
@@ -619,6 +640,7 @@ impl App {
         if done {
             self.save_settings();
         }
+        self.own_row(ui);
     }
 }
 

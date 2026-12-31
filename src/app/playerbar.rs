@@ -785,12 +785,24 @@ impl App {
                 .rect_filled(r.shrink2(vec2(0.0, 3.0)), theme::r(3.0, 8.0), p.surface_hi);
         }
         ui.painter().galley(r.center() - g.size() / 2.0, g, p.text);
+        let own = self.has_own_sound();
+        if own {
+            let at = pos2(r.center().x, r.bottom() - 2.0);
+            ui.painter().circle_filled(at, 2.0, p.accent);
+        }
         if resp
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(t!(
-                "Hız ve efektler (nightcore, slowed, 8D, ton…)",
-                "Speed and effects (nightcore, slowed, 8D, pitch…)"
-            ))
+            .on_hover_text(if own {
+                t!(
+                    "Bu şarkı kendi sesiyle çalıyor",
+                    "This song plays with its own sound"
+                )
+            } else {
+                t!(
+                    "Hız ve efektler (nightcore, slowed, 8D, ton…)",
+                    "Speed and effects (nightcore, slowed, 8D, pitch…)"
+                )
+            })
             .clicked()
         {
             self.toggle_sound(SoundTab::Fx);
@@ -836,6 +848,11 @@ impl App {
             self.muted = !self.muted;
             self.apply_volume();
         }
+        if resp.secondary_clicked() {
+            // takılanlar değişmiş olabilir: liste yeniden sorulsun
+            ui.data_mut(|d| d.remove::<Vec<String>>(egui::Id::new("output_menu")));
+        }
+        resp.context_menu(|ui| self.output_menu(ui));
         let over = resp.hovered() || area.as_ref().is_some_and(|a| a.hovered());
         if over {
             let wheel = ui.input(|i| i.raw_scroll_delta.y);
