@@ -1,6 +1,7 @@
 //! Rust, app/wakeup.rs, "Müzikle uyan" — çalar saatin kurulduğu pencere ve çaldığında açılan gün doğumu ekranı.
 //! Takvim alarm.rs'te; pencere gizliyken ya da ekran kilitliyken saati devam ettirici (continuer.rs) çalar.
 
+use super::origin::Origin;
 use super::widgets;
 use super::{App, Sleep};
 use crate::alarm::{self, Due, Wake};
@@ -223,8 +224,8 @@ impl App {
             self.wake_bells(true);
             return;
         }
-        self.unshuffled = None;
-        self.queue = Arc::new(list);
+        let from = Origin::named(t!("Müzikle uyan", "Wake up to music"));
+        self.swap_queue(list, Some(from));
         self.start(0);
     }
 

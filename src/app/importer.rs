@@ -375,7 +375,7 @@ impl App {
                 )
                 .on_hover_text(t!("Dinle", "Listen"));
                 if play.clicked() {
-                    self.play_list(vec![t], 0);
+                    self.play_list_from(vec![t], 0, None);
                 } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     m.take = !m.take;
                 }

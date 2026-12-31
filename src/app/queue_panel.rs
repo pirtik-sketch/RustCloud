@@ -104,6 +104,7 @@ impl App {
                 }
             });
         });
+        self.origin_row(ui);
         ui.add_space(6.0);
         self.dj_row(ui);
         let Some(cur) = self.cur else {

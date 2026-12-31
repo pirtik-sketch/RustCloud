@@ -84,7 +84,7 @@ struct Game {
 }
 
 /// Aynı şarkının başka yüklemesi ayrı şık olmasın
-fn same_name(t: &Track) -> String {
+pub(super) fn same_name(t: &Track) -> String {
     let (_, title) = t.scrobble_names();
     let cut = title.split(['(', '[']).next().unwrap_or_default().trim();
     let s = if cut.is_empty() { &title } else { cut };

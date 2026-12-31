@@ -20,6 +20,7 @@ mod lyricsview;
 mod mini;
 mod nav;
 mod now;
+mod origin;
 mod otherview;
 mod outputs;
 mod ownsound;
@@ -42,6 +43,7 @@ mod settings_page;
 mod shelf;
 mod shuffle;
 mod statspage;
+mod suggest;
 mod themes_ui;
 mod together;
 mod trackpage;
@@ -69,6 +71,7 @@ use crate::themes;
 use crate::util::{normalize_token, pick_next};
 use crate::viz::Tap;
 use eframe::egui::{self, Color32, TextureId};
+use origin::Origin;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -219,6 +222,12 @@ enum Msg {
         round: usize,
         id: u64,
         res: Res<Box<crate::highlight::Highlight>>,
+    },
+    /// listenin altındaki öneriler (birkaç şarkının benzerleri)
+    Suggestions {
+        list: u64,
+        round: u32,
+        lists: Vec<Vec<Track>>,
     },
     /// ses başka çıkışa geçti; boş ad = sistem varsayılanı, None = geçecek yer yok
     Output(Option<String>),
@@ -645,6 +654,10 @@ pub struct App {
     quiz: quiz::Quiz,
     /// telefondan kumanda, parti modu, yayın kartı
     phone: phonelink::PhoneLink,
+    /// kendi listenin altındaki öneriler
+    suggestions: suggest::Suggestions,
+    /// çalan sıra nereden başladı
+    origin: Option<Origin>,
     importer: Option<importer::Importer>,
     jam: together::Jam,
     hotkeys: Option<crate::winext::HotKeys>,
@@ -864,6 +877,8 @@ impl App {
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
             phone: phonelink::PhoneLink::default(),
+            suggestions: suggest::Suggestions::default(),
+            origin: None,
             importer: None,
             jam: together::Jam::default(),
             hotkeys: None,
@@ -1530,6 +1545,11 @@ impl App {
 
     /// Bir rafın/listenin parçalarını sıra yapıp i. parçayı çal
     fn play_list(&mut self, tracks: Vec<Track>, i: usize) {
+        let from = self.origin_here();
+        self.play_list_from(tracks, i, from);
+    }
+
+    fn play_list_from(&mut self, tracks: Vec<Track>, i: usize, from: Option<Origin>) {
         let Some(t) = tracks.get(i).map(|t| self.stand_in(t).clone()) else {
             return;
         };
@@ -1553,6 +1573,7 @@ impl App {
         } else {
             0
         };
+        self.origin = from;
         let i = self.set_queue(tracks, i);
         self.start(i);
         self.request_smart();
@@ -2230,6 +2251,7 @@ impl App {
             playable[0]
         };
         self.queue_from = self.page.key();
+        self.origin = self.origin_here();
         let i = self.set_queue(self.page.tracks.clone(), i);
         self.start(i);
         self.request_smart();
@@ -2554,6 +2576,7 @@ impl App {
                         .collect();
                     if let Some(first) = (!fresh.is_empty()).then(|| self.queue.len()) {
                         Arc::make_mut(&mut self.queue).extend(fresh);
+                        self.origin = Some(Origin::named(t!("Otomatik oynatma", "Autoplay")));
                         self.notify(
                             t!(
                                 "Otomatik oynatma: benzer parçalar eklendi",
@@ -2663,15 +2686,14 @@ impl App {
                         list.retain(|t| t.id != seed.id && t.is_playable());
                         let n = list.len();
                         let playing = self.current_id() == Some(seed.id) && self.is_playing();
+                        let from = Origin::named(tf!("“{}” radyosu", "“{}” radio", seed.title()));
                         list.insert(0, seed);
                         if playing {
                             // zaten çalan parçadan başlatıldıysa baştan alma, yalnızca sırayı değiştir
-                            self.queue = Arc::new(list);
-                            self.unshuffled = None;
-                            self.queue_from = 0;
+                            self.swap_queue(list, Some(from));
                             self.cur = Some(0);
                         } else {
-                            self.play_list(list, 0);
+                            self.play_list_from(list, 0, Some(from));
                         }
                         self.notify(
                             tf!(
@@ -2749,6 +2771,7 @@ impl App {
                 Msg::Picked(what, res) => self.picked(what, res),
                 Msg::Opened(what, list) => self.opened(&what, list),
                 Msg::Output(to) => self.output_changed(to),
+                Msg::Suggestions { list, round, lists } => self.suggestions_ready(list, round, lists),
                 Msg::Peek { seq, res } => self.peek_ready(seq, res),
                 Msg::Quiz { seq, round, id, res } => self.quiz_ready(seq, round, id, res),
                 Msg::Other { seq, track, why, res } => self.other_found(seq, *track, why, res),
@@ -2781,7 +2804,7 @@ impl App {
                     }
                 }
                 Msg::PlayOne(res) => match res {
-                    Ok(t) => self.play_list(vec![t], 0),
+                    Ok(t) => self.play_list_from(vec![t], 0, None),
                     Err(e) => self.notify(tf!("Parça açılamadı: {}", "Couldn't open the track: {}", e), true),
                 },
                 Msg::LastFmToken(res) => {
@@ -2957,20 +2980,20 @@ impl App {
         let mut ended = None;
         let slept;
         let mut rang = None;
+        let mut replaced = None;
         let go;
         {
             let mut c = self.cont.shared.lock().unwrap();
             for e in c.edits.drain(..) {
-                if matches!(e, Edit::Replace(_)) {
-                    self.unshuffled = None;
-                    self.mixed_in.clear();
-                    self.queue_from = 0;
-                }
                 e.apply(Arc::make_mut(&mut self.queue), &mut self.cur);
+                if matches!(e, Edit::Replace(_)) {
+                    replaced = Some(t!("Telefon", "Phone"));
+                }
             }
             if let Some(since) = c.rang.take() {
                 // çalar saati devam ettirici başlattı: sıra onunki
                 rang = Some(since);
+                replaced = Some(t!("Müzikle uyan", "Wake up to music"));
                 self.queue = c.queue.clone();
             }
             if c.advanced {
@@ -3031,6 +3054,9 @@ impl App {
                     self.player.clear_queued();
                 }
             }
+        }
+        if let Some(by) = replaced {
+            self.queue_replaced(Some(Origin::named(by)));
         }
         if slept {
             self.fell_asleep();
@@ -3490,9 +3516,11 @@ impl App {
             list.retain(|t| !self.queue.iter().any(|q| q.id == t.id));
             self.add_many_to_queue(list);
         } else if self.current_id() != Some(first) || self.pstat.gen != self.gen || self.jam.is_guest() {
-            self.play_list(list, 0);
+            let from = Origin::named(t!("Açılan dosyalar", "Opened files"));
+            self.play_list_from(list, 0, Some(from));
         } else if list.len() > 1 {
             // ilk parçası zaten açık olan klasör
+            self.origin = Some(Origin::named(t!("Açılan dosyalar", "Opened files")));
             let i = self.set_queue(list, 0);
             self.start(i);
         } else if !self.is_playing() {

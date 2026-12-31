@@ -352,8 +352,7 @@ impl App {
                     _ => return,
                 };
                 if t.id == want {
-                    self.queue = Arc::new(vec![t]);
-                    self.unshuffled = None;
+                    self.swap_queue(vec![t], None);
                     self.start(0);
                 }
             }

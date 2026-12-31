@@ -6,12 +6,13 @@ use super::palette::Cmd;
 use super::widgets::{self, Strip};
 use super::{App, LibTab};
 use crate::icons::{self, Icon};
+use crate::settings::NowLook;
 use crate::theme;
 use crate::util::version_newer;
 use eframe::egui::{self, pos2, vec2, Align2, Id, Rect, Sense};
 
 /// Aşağıdaki listenin anlattığı sürüm
-const NEWS: &str = "0.11.0";
+const NEWS: &str = "0.12.0";
 const CELL: egui::Vec2 = vec2(330.0, 74.0);
 
 #[derive(Default)]
@@ -33,110 +34,128 @@ fn list() -> Vec<New> {
     let new = |icon, name, text, go| New { icon, name, text, go };
     vec![
         new(
-            Icon::Sparkle,
-            t!("Yılbaşı gecesi", "New Year's Eve"),
+            Icon::Phone,
+            t!("Telefondan kumanda", "Phone remote"),
             t!(
-                "Gece yarısı geri sayım, havai fişekler ve yılından küçük bir özet",
-                "A countdown to midnight, fireworks and a little look back at your year"
+                "Karekodu okut: çal, atla, ara, sözleri oku. Kurulacak bir şey yok",
+                "Scan the code to play, skip, search and read lyrics. Nothing to install"
             ),
-            Some(Cmd::NewYear),
+            Some(Cmd::Phone(0)),
         ),
         new(
-            Icon::Palette,
-            t!("Yaşayan temalar", "Living themes"),
+            Icon::People,
+            t!("Parti modu", "Party mode"),
             t!(
-                "Yeni Yağmur teması; Sakura'da taç yaprakları, Kutup ışığı'nda ışıklar",
-                "The new Rain theme, petals in Sakura and lights in Aurora"
+                "Misafirler kendi telefonlarından şarkı ekler, kim ne ekledi sırada yazar",
+                "Guests add songs from their own phones; the queue shows who added what"
             ),
-            Some(Cmd::Settings("t")),
+            Some(Cmd::Phone(1)),
         ),
         new(
-            Icon::Drop,
-            t!("Ortam sesleri", "Ambience"),
+            Icon::Headphones,
+            t!("En güzel yerini dinle", "Hear the best part"),
             t!(
-                "Müziğin altına yağmur, şömine, deniz… kendi karışımını kur",
-                "Rain, a fireplace, the sea… mix your own under the music"
+                "Alt basılıyken bir şarkının üstüne gel: en vurucu 15 saniyesi çalar",
+                "Hold Alt over a song to hear its best 15 seconds"
             ),
-            Some(Cmd::Sound(SoundTab::Air)),
+            Some(Cmd::Settings(t!("en güzel", "best part"))),
         ),
         new(
-            Icon::Folder,
-            t!("Dosyalarım", "My files"),
+            Icon::Dj,
+            t!("Dönen plak", "A spinning record"),
             t!(
-                "Bilgisayarındaki MP3, FLAC ve diğerleri SoundCloud parçalarıyla aynı listelerde",
-                "MP3, FLAC and more from your computer, in the same playlists as SoundCloud"
+                "“Şimdi çalıyor”da plak, poster ve sözler; plağı tut, çevirerek sar",
+                "A record, a poster and lyrics in “Now playing”; grab the record to seek"
             ),
-            Some(Cmd::Lib(LibTab::Files)),
+            Some(Cmd::Look(NowLook::Record)),
         ),
         new(
-            Icon::Refresh,
-            t!("Başka yüklemesi", "Another upload"),
+            Icon::Mic,
+            t!("Kelime kelime karaoke", "Word-by-word karaoke"),
             t!(
-                "Burada çalınamayan parçanın açık bir yüklemesi bulunur ve o çalar",
-                "When a track can't play here, an open upload of it plays instead"
+                "Sözler söylendiği anda kelime kelime dolar",
+                "Lyrics fill in word by word as they are sung"
             ),
             None,
         ),
         new(
-            Icon::Alarm,
-            t!("Müzikle uyan", "Wake up to music"),
+            Icon::Lyrics,
+            t!("Sözlerin Türkçesi", "Lyrics in your language"),
             t!(
-                "Seçtiğin liste sabah yavaşça yükselerek seni uyandırır",
-                "The playlist you choose wakes you up, slowly fading in"
+                "Yabancı sözlerin altında çevirisi yazar; sözlerde “Türkçesi”ne bas",
+                "Foreign lyrics get a translation under each line; press “In English”"
             ),
-            Some(Cmd::Alarm),
+            None,
         ),
         new(
-            Icon::Viz,
-            t!("Yılın takvimi", "Your year in a grid"),
+            Icon::Quiz,
+            t!("Şarkı bilmece", "Name that song"),
             t!(
-                "Hangi gün ne kadar dinledin, istatistiklerde gün gün",
-                "How much you listened, day by day, on the stats page"
+                "Beğendiklerinden birinin 1 saniyesi çalar; bil bakalım hangisi",
+                "You hear one second of a song you like. Which one is it?"
             ),
-            Some(Cmd::Stats),
+            Some(Cmd::Quiz),
         ),
         new(
-            Icon::Library,
-            t!("Listene kapak", "Playlist covers"),
+            Icon::Sliders,
+            t!("Kulaklığını seç", "Pick your headphones"),
             t!(
-                "Listenin sayfasında kapağa tıkla ya da üstüne bir resim bırak",
-                "Click the cover on a playlist's page, or drop a picture there"
+                "6.000 model arasından seninkini seç, ses ona göre düzelsin",
+                "Choose yours from 6,000 models and the sound is corrected for it"
+            ),
+            Some(Cmd::Phones),
+        ),
+        new(
+            Icon::Pin,
+            t!("Şarkıya özel ses", "A sound of its own"),
+            t!(
+                "Hız, yankı ve ekolayzer o şarkı için hatırlanır, sıradakine karışmaz",
+                "Speed, reverb and equalizer are remembered for one song only"
+            ),
+            Some(Cmd::Sound(SoundTab::Fx)),
+        ),
+        new(
+            Icon::Speaker,
+            t!("Çıkışı tek tuşla değiştir", "Switch outputs with a key"),
+            t!(
+                "Ctrl+O: kulaklıktan hoparlöre, hoparlörden kulaklığa",
+                "Ctrl+O goes from headphones to speakers and back"
+            ),
+            Some(Cmd::Settings(t!("çıkış", "output"))),
+        ),
+        new(
+            Icon::Plus,
+            t!("Listene yakışanlar", "Goes well with your list"),
+            t!(
+                "Listelerinin altında öneriler var; beğendiğini tek tıkla ekle",
+                "Suggestions under your playlists; add one with a single click"
             ),
             Some(Cmd::Lib(LibTab::Local)),
         ),
         new(
-            Icon::Lyrics,
-            t!("Sözlerin okunuşu", "Reading the lyrics"),
+            Icon::Viz,
+            t!("Yayın kartı", "Stream card"),
             t!(
-                "Korece, Kiril ve Yunan harfli sözlerin altında nasıl okunduğu yazar",
-                "Korean, Cyrillic and Greek lyrics show how they are read, line by line"
+                "OBS'de çalan şarkının kapağı ve adı, saydam zeminde",
+                "The playing song with its cover in OBS, on a clear background"
+            ),
+            Some(Cmd::Phone(2)),
+        ),
+        new(
+            Icon::Pause,
+            t!("Yumuşak duraklatma", "Soft pause"),
+            t!(
+                "Duraklatınca ve atlayınca ses birden kesilmez, yumuşakça iner",
+                "Pausing and skipping fade the sound instead of cutting it"
             ),
             None,
         ),
         new(
-            Icon::Gear,
-            t!("Yazı tipi ve renk", "Font and colour"),
+            Icon::Queue,
+            t!("Nereden çalıyor", "Playing from"),
             t!(
-                "Kendi yazı tipin, Windows'un vurgu rengi ve üç kısayol takımı",
-                "Your own font, the Windows accent colour and three shortcut sets"
-            ),
-            Some(Cmd::Settings("t")),
-        ),
-        new(
-            Icon::Speaker,
-            t!("Kulaklık çıkınca", "When headphones go"),
-            t!(
-                "Müzik durur, hoparlörden bir anda çalmaya başlamaz",
-                "The music pauses instead of blasting from the speakers"
-            ),
-            Some(Cmd::Settings(t!("kulaklık", "headphones"))),
-        ),
-        new(
-            Icon::Keyboard,
-            t!("Dışarıdan yönet", "Control from outside"),
-            t!(
-                "Dosyayı RustCloud ile aç, tepsiden geç, komut satırından yönet: --help",
-                "Open files with RustCloud, skip from the tray, use the command line: --help"
+                "Sıranın başladığı liste ya da sayfa yazar, tıklayınca oraya gidersin",
+                "See which playlist or page the queue came from, and jump back to it"
             ),
             None,
         ),
@@ -193,7 +212,7 @@ impl App {
         if !self.whats_new.open {
             return;
         }
-        let mut open = true;
+        let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut go = None;
         egui::Window::new(tf!("RustCloud {} sürümünde yeni", "New in RustCloud {}", NEWS))
             .id(Id::new("whats_new"))

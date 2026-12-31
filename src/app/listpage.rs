@@ -31,7 +31,8 @@ impl App {
             })
             .collect();
         let top_h = 16.0 + BANNER_H + ACTIONS_H;
-        let total = top_h + idx.len() as f32 * row_h + 90.0;
+        let more_h = self.suggestions_height();
+        let total = top_h + idx.len() as f32 * row_h + if more_h > 0.0 { more_h } else { 90.0 };
         let mut near_end = false;
         let sa = self.page_scroll(("list", self.back_stack.len()));
         let out = sa.show_viewport(ui, |ui, viewport| {
@@ -54,6 +55,11 @@ impl App {
             if filter.is_empty() {
                 let rows = Rect::from_min_size(origin + vec2(0.0, top_h), vec2(w, idx.len() as f32 * row_h));
                 self.drop_in_list(ui, rows, row_h, idx.len());
+            }
+            if more_h > 0.0 {
+                let top = top_h + idx.len() as f32 * row_h;
+                let r = Rect::from_min_size(origin + vec2(0.0, top), vec2(w, more_h));
+                self.draw_suggestions(ui, r, acts);
             }
             near_end = last + 8 >= idx.len() && filter.is_empty();
             let y = top_h + idx.len() as f32 * row_h + 24.0;

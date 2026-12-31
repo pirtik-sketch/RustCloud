@@ -756,7 +756,8 @@ impl App {
             Cmd::PlayList(id) => {
                 if let Some(l) = self.locals.iter().find(|l| l.id == id) {
                     let tracks = l.tracks.clone();
-                    self.play_list(tracks, 0);
+                    let from = self.origin_list(id);
+                    self.play_list_from(tracks, 0, from);
                 }
             }
             Cmd::Search(q) => {

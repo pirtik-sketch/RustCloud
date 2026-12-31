@@ -210,6 +210,26 @@ impl App {
                 .font(theme::bold(14.0))
                 .color(p.secondary),
         );
+        // nereden: görünüm seçiciye kadar yer varsa
+        let room = bar.center().x - 190.0 - ui.cursor().left();
+        if let Some((name, opens)) = self.origin_label().filter(|_| room > 90.0) {
+            let g = one_line(ui, &format!("·  {name}"), theme::regular(14.0), p.secondary, room);
+            let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
+            let c = if opens && resp.hovered() {
+                p.accent
+            } else {
+                p.secondary
+            };
+            ui.painter().galley_with_override_text_color(r.min, g, c);
+            if opens
+                && resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(t!("Çaldığı yere git", "Go to where it's playing from"))
+                    .clicked()
+            {
+                self.open_origin();
+            }
+        }
         if bar.width() > 640.0 {
             self.look_switch(ui, bar.center());
         }

@@ -2,6 +2,7 @@
 //! buradaki parçalar listelere, beğenilere ve sıraya SoundCloud parçalarıyla yan yana girer.
 
 use super::home::CARD;
+use super::origin::Origin;
 use super::pages::Act;
 use super::widgets;
 use super::{App, LibTab, Msg, NoticeAct, Page, View};
@@ -159,7 +160,8 @@ impl App {
             self.refresh_local_page();
         }
         if a.play {
-            self.play_list(new, 0);
+            let from = Origin::named(t!("Açılan dosyalar", "Opened files"));
+            self.play_list_from(new, 0, Some(from));
             return;
         }
         let msg = if list.is_some() {

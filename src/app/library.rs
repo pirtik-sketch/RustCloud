@@ -25,7 +25,7 @@ pub(super) fn needs_account(t: LibTab) -> bool {
     matches!(t, LibTab::Playlists | LibTab::Followers)
 }
 
-fn tab_name(t: LibTab) -> &'static str {
+pub(super) fn tab_name(t: LibTab) -> &'static str {
     match t {
         LibTab::Overview => t!("Genel Bakış", "Overview"),
         LibTab::Likes => t!("Beğeniler", "Likes"),

@@ -330,7 +330,7 @@ impl App {
             Arc::make_mut(&mut self.queue)[i] = t;
             self.start(i);
         } else {
-            self.play_list(vec![o.track], 0);
+            self.play_list_from(vec![o.track], 0, None);
         }
     }
 
