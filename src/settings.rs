@@ -178,6 +178,8 @@ pub struct Settings {
     pub lyrics_size: f32,
     /// yabancı harfli sözlerin altında okunuşu
     pub lyrics_reading: bool,
+    /// sözlerin altında arayüz diline çevirisi
+    pub lyrics_translate: bool,
     pub listenbrainz_token: String,
     pub listenbrainz_user: String,
     pub listenbrainz_on: bool,
@@ -270,6 +272,7 @@ impl Default for Settings {
             karaoke_cut: 1.0,
             lyrics_size: 26.0,
             lyrics_reading: true,
+            lyrics_translate: false,
             listenbrainz_token: String::new(),
             listenbrainz_user: String::new(),
             listenbrainz_on: true,

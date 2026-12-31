@@ -1,14 +1,19 @@
-//! Rust, lyrics.rs, şarkı sözleri — LRCLIB (lrclib.net, ücretsiz ve açık), LRC ayrıştırma, eşleştirme, disk önbelleği.
-//! SoundCloud başlıkları dağınık olduğu için ad temizlenir; "slowed"/"sped up" sürümlerde zaman damgaları
-//! parçanın süresine göre ölçeklenir. Bulunan sözler, zaman kaydırması ve ölçek lyrics/<id>.json'da saklanır.
+//! Rust, lyrics.rs, şarkı sözleri — LRCLIB (lrclib.net, ücretsiz ve açık), LRC ve kelime zamanlı "lyricsfile"
+//! ayrıştırma, eşleştirme, disk önbelleği. SoundCloud başlıkları dağınık olduğu için ad temizlenir; "slowed"/"sped up"
+//! sürümlerde zaman damgaları parçanın süresine göre ölçeklenir. Bulunan sözler, zaman kaydırması, ölçek ve çeviri
+//! lyrics/<id>.json'da saklanır.
 
 use crate::sc::{Res, Sc, Track};
+use crate::translate::Translated;
+use crate::yaml;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const API: &str = "https://lrclib.net/api";
 /// "Bulunamadı" sonucu bu kadar süre sonra yeniden denenir
 const RETRY_AFTER: i64 = 7 * 86_400;
+/// Satır zamanlı sözün kelime kelime zamanlanmış hali çıkmış mı diye bakma aralığı
+const WORDS_AGAIN: i64 = 30 * 86_400;
 /// Eşleşme puanı bunun altındaysa söz gösterilmez (yanlış şarkının sözü, hiç söz olmamasından kötü)
 const MIN_SCORE: f32 = 0.62;
 
@@ -16,15 +21,21 @@ const MIN_SCORE: f32 = 0.62;
 pub struct Word {
     pub ms: u64,
     pub text: String,
+    /// söylenip bittiği an; 0 = bilinmiyor (sonraki kelimeye kadar sürer)
+    #[serde(default)]
+    pub end: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Line {
     pub ms: u64,
     pub text: String,
-    /// kelime zamanları (yalnızca "enhanced LRC" kaynaklarda dolu)
+    /// kelime zamanları (kaynakta varsa)
     #[serde(default)]
     pub words: Vec<Word>,
+    /// satırın bittiği an; 0 = bilinmiyor
+    #[serde(default)]
+    pub end: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -39,6 +50,13 @@ pub struct Lyrics {
     pub lines: Vec<Line>,
 }
 
+impl Lyrics {
+    /// Kelimelerin de zamanı var mı
+    pub fn word_timed(&self) -> bool {
+        self.lines.iter().any(|l| l.words.len() > 1)
+    }
+}
+
 /// Diskteki kayıt: sözler + bu parçaya özel ayarlar
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,6 +66,10 @@ pub struct Stored {
     pub scale: f32,
     /// kaydedildiği an, unix sn
     pub at: i64,
+    /// kelime zamanları en son ne zaman arandı, unix sn
+    pub words_at: i64,
+    /// satırların çevirisi
+    pub translated: Option<Translated>,
 }
 
 impl Default for Stored {
@@ -57,11 +79,19 @@ impl Default for Stored {
             offset_ms: 0,
             scale: 1.0,
             at: 0,
+            words_at: 0,
+            translated: None,
         }
     }
 }
 
 impl Stored {
+    /// Bu sözlerin kelime kelime zamanlanmış hali aranmalı mı
+    pub fn wants_words(&self, now: i64) -> bool {
+        let lines_only = |l: &Lyrics| l.id > 0 && l.synced && !l.word_timed();
+        self.lyrics.as_ref().is_some_and(lines_only) && now - self.words_at > WORDS_AGAIN
+    }
+
     /// Çalan konumun (ms) söz zamanındaki karşılığı
     pub fn lyric_ms(&self, pos_ms: u64) -> i64 {
         let s = if self.scale.is_finite() && self.scale > 0.1 {
@@ -116,13 +146,19 @@ fn split_words(text: &str) -> (String, Vec<Word>) {
         match stamp(&rest[a + 1..a + len]) {
             Some(ms) => words.push(Word {
                 ms,
-                text: String::new(),
+                ..Word::default()
             }),
             None => push_word_text(&mut plain, &mut words, &rest[a..a + len + 1]),
         }
         rest = &rest[a + len + 1..];
     }
     push_word_text(&mut plain, &mut words, rest);
+    // sondaki boş damga son kelimenin bittiği andır
+    if let [.., last, stop] = &mut words[..] {
+        if stop.text.trim().is_empty() && stop.ms > last.ms {
+            last.end = stop.ms;
+        }
+    }
     words.retain(|w| !w.text.trim().is_empty());
     (plain.trim().to_owned(), words)
 }
@@ -167,6 +203,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
                 } else {
                     Vec::new()
                 },
+                end: 0,
             });
         }
     }
@@ -176,6 +213,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
             l.ms = (l.ms as i64 - shift).max(0) as u64;
             for w in &mut l.words {
                 w.ms = (w.ms as i64 - shift).max(0) as u64;
+                w.end = (w.end as i64 - shift).max(0) as u64;
             }
         }
     }
@@ -187,11 +225,89 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
 fn plain_lines(text: &str) -> Vec<Line> {
     text.lines()
         .map(|l| Line {
-            ms: 0,
             text: l.trim().to_owned(),
-            words: Vec::new(),
+            ..Line::default()
         })
         .collect()
+}
+
+// ---------------------------------------------------------------- lyricsfile
+
+/// Kelimelerin arasındaki boşlukları satırın kendi yazılışından al (bazı kayıtlarda kelimeler boşluksuz)
+fn respace(text: &str, words: &mut [Word]) {
+    let mut rest = text.trim();
+    let mut parts = Vec::with_capacity(words.len());
+    for w in words.iter() {
+        let mut used = 0;
+        let mut it = rest.char_indices().peekable();
+        for c in w.text.chars().filter(|c| !c.is_whitespace()) {
+            while it.next_if(|x| x.1.is_whitespace()).is_some() {}
+            match it.next() {
+                Some((i, x)) if x == c => used = i + x.len_utf8(),
+                _ => return, // yazılışlar farklı: kelimeler olduğu gibi kalsın
+            }
+        }
+        let tail = rest[used..].len() - rest[used..].trim_start().len();
+        parts.push(rest[..used + tail].to_owned());
+        rest = &rest[used + tail..];
+    }
+    if rest.is_empty() {
+        for (w, t) in words.iter_mut().zip(parts) {
+            w.text = t;
+        }
+    }
+}
+
+/// LRCLIB'in "lyricsfile" alanından kelime kelime zamanlı satırlar; kelime zamanı yoksa None (LRC yeter)
+fn word_lines(file: &str) -> Option<Vec<Line>> {
+    if !file.contains("words") {
+        return None;
+    }
+    let doc = yaml::parse(file)?;
+    let ms = |v: &Value| v.as_f64().filter(|x| (0.0..1e9).contains(x)).map(|x| x as u64);
+    let text = |v: &Value| match v {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        v => Some(v.to_string()),
+    };
+    let mut out = Vec::new();
+    for l in doc["lines"].as_array()? {
+        let Some(at) = ms(&l["start_ms"]) else { continue };
+        let whole = text(&l["text"]).unwrap_or_default();
+        let list = l["words"].as_array().map_or(&[][..], Vec::as_slice);
+        let mut words: Vec<Word> = Vec::with_capacity(list.len());
+        for w in list {
+            let (Some(t), Some(from)) = (text(&w["text"]), ms(&w["start_ms"])) else {
+                words.clear();
+                break;
+            };
+            match words.last_mut() {
+                Some(prev) if t.trim().is_empty() => prev.text.push_str(&t),
+                _ => words.push(Word {
+                    ms: from,
+                    text: t,
+                    end: ms(&w["end_ms"]).filter(|e| *e > from).unwrap_or(0),
+                }),
+            }
+        }
+        if words.windows(2).any(|w| w[1].ms < w[0].ms) {
+            words.clear(); // sırası bozuk: satır zamanı yeter
+        }
+        respace(&whole, &mut words);
+        if let Some(w) = words.first_mut() {
+            w.text = w.text.trim_start().to_owned();
+        }
+        let joined: String = words.iter().map(|w| w.text.as_str()).collect();
+        let line = if words.is_empty() { &whole } else { &joined };
+        out.push(Line {
+            ms: words.first().map_or(at, |w| at.min(w.ms)),
+            text: line.trim().to_owned(),
+            words,
+            end: ms(&l["end_ms"]).filter(|e| *e > at).unwrap_or(0),
+        });
+    }
+    out.sort_by_key(|l| l.ms);
+    out.iter().any(|l| l.words.len() > 1).then_some(out)
 }
 
 /// `ms` anında söylenen satır (ilk satırdan önce None)
@@ -209,14 +325,23 @@ fn next_start(lines: &[Line], i: usize) -> i64 {
         .map_or(lines[i].ms as i64 + 5000, |n| n.ms as i64)
 }
 
-/// Satırın söylenip bittiği an, ms (kelime damgası yoksa tahmini)
+/// Satırın söylenip bittiği an, ms (kaynakta yoksa tahmini)
 pub fn line_end(lines: &[Line], i: usize) -> i64 {
     let Some(l) = lines.get(i) else { return 0 };
     let start = l.ms as i64;
     let next = next_start(lines, i);
-    if l.words.len() > 1 {
-        let last = l.words.last().map_or(start, |w| w.ms as i64);
-        return next.min(last + LAST_WORD).max(last + 1);
+    if let Some(w) = l.words.last().filter(|_| l.words.len() > 1) {
+        let last = w.ms as i64;
+        let stop = match w.end.max(l.end) as i64 {
+            e if e > last => e,
+            _ => last + LAST_WORD,
+        };
+        return next.min(stop).max(last + 1);
+    }
+    // sıradaki satırın başına eşitse gerçek bitiş değil, doldurulmuş değerdir
+    let known = l.end as i64;
+    if known > start && known < next {
+        return known;
     }
     // satır arası uzun boşluklarda (enstrümantal) sona kadar yayma: söyleme hızı ~14 harf/sn kabul
     let chars = l.text.chars().count() as i64;
@@ -238,7 +363,13 @@ pub fn line_progress(lines: &[Line], i: usize, ms: i64) -> f32 {
         for (k, w) in l.words.iter().enumerate() {
             let n = w.text.chars().count();
             let from = w.ms as i64;
-            let end = l.words.get(k + 1).map_or(stop, |x| x.ms as i64).max(from + 1);
+            let next = l.words.get(k + 1).map_or(stop, |x| x.ms as i64);
+            // kelime bitip ara verildiyse sonraki kelimeye kadar beklenir
+            let end = match w.end as i64 {
+                e if e > from => next.min(e),
+                _ => next,
+            }
+            .max(from + 1);
             if ms >= end {
                 done += n;
                 continue;
@@ -434,7 +565,8 @@ fn score(want_artist: &str, want_title: &str, track_s: f64, retimed: bool, l: &L
     if t < 0.45 {
         return 0.0;
     }
-    t * 0.5 + a * 0.28 + d * 0.22 + if l.synced { 0.03 } else { 0.0 }
+    let words = if l.word_timed() { 0.02 } else { 0.0 };
+    t * 0.5 + a * 0.28 + d * 0.22 + words + if l.synced { 0.03 } else { 0.0 }
 }
 
 // ---------------------------------------------------------------- LRCLIB
@@ -442,7 +574,10 @@ fn score(want_artist: &str, want_title: &str, track_s: f64, retimed: bool, l: &L
 fn from_api(v: &Value) -> Option<Lyrics> {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_owned();
     let instrumental = v["instrumental"].as_bool().unwrap_or(false);
-    let synced = parse_lrc(v["syncedLyrics"].as_str().unwrap_or(""));
+    let synced = v["lyricsfile"]
+        .as_str()
+        .and_then(word_lines)
+        .unwrap_or_else(|| parse_lrc(v["syncedLyrics"].as_str().unwrap_or("")));
     let plain = s("plainLyrics");
     let (lines, is_synced) = if !synced.is_empty() {
         (synced, true)
@@ -523,6 +658,34 @@ fn find(sc: &Sc, t: &Track) -> Res<Option<Lyrics>> {
     Ok(best.filter(|(s, _)| *s >= MIN_SCORE).map(|(_, l)| l))
 }
 
+/// Satır zamanlı sözlerin kelime kelime zamanlanmışını ara: önce aynı kayıtta (sonradan zamanlanmış olabilir), sonra
+/// aynı şarkının başka kaydında. Bulunamasa da dönen kayıtta "bakıldı" yazar; diske arayüz yazar.
+pub fn find_words(sc: &Sc, s: &Stored, now: i64) -> Res<Stored> {
+    let mut s = s.clone();
+    let Some(have) = &s.lyrics else { return Ok(s) };
+    let same = sc.get_json(&format!("{API}/get/{}", have.id), &[])?;
+    let mut best = same.as_ref().and_then(from_api).filter(Lyrics::word_timed);
+    // elle kaydırılmış sözün zamanı başka kayıtta tutmaz
+    if best.is_none() && s.offset_ms == 0 {
+        let names = [
+            ("track_name", have.track.as_str()),
+            ("artist_name", have.artist.as_str()),
+        ];
+        let v = sc.get_json(&format!("{API}/search"), &names)?;
+        let apart = |l: &Lyrics| (l.duration - have.duration).abs();
+        best = list_of(v.as_ref())
+            .into_iter()
+            .filter(|l| l.word_timed() && apart(l) <= 2.0)
+            .filter(|l| similarity(&l.track, &have.track) > 0.85 && similarity(&l.artist, &have.artist) > 0.6)
+            .min_by(|a, b| apart(a).total_cmp(&apart(b)));
+    }
+    if best.is_some() {
+        s.lyrics = best;
+    }
+    s.words_at = now;
+    Ok(s)
+}
+
 /// Düz metin ya da LRC'den sözler
 fn from_text(t: &Track, text: &str) -> Lyrics {
     let timed = parse_lrc(text);
@@ -568,9 +731,9 @@ pub fn stored_for(t: &Track, lyrics: Option<Lyrics>, now: i64) -> Stored {
     });
     Stored {
         lyrics,
-        offset_ms: 0,
         scale,
         at: now,
+        ..Stored::default()
     }
 }
 
@@ -630,6 +793,64 @@ mod tests {
         assert!((p - 0.6).abs() < 0.02, "{p}");
         assert_eq!(line_progress(&l, 0, 9000), 0.0);
         assert_eq!(line_progress(&l, 0, 12_500), 1.0);
+        // sondaki damga son kelimenin bittiği an
+        let l = parse_lrc("[00:10.00]<00:10.00>Bir <00:10.50>iki <00:11.00>");
+        assert_eq!((l[0].words.len(), l[0].words[1].end), (2, 11_000));
+        assert_eq!(line_end(&l, 0), 11_000);
+    }
+
+    const WORDY: &str = "version: '1.0'\nmetadata:\n  title: Ad\n  artist: Biri\nlines:\n  - text: 'Bir iki, üç'\n    start_ms: \
+                         10000\n    end_ms: 14000\n    words:\n      - text: 'Bir '\n        start_ms: 10000\n        end_ms: \
+                         10400\n      - text: 'iki, '\n        start_ms: 11000\n        end_ms: 11500\n      - text: üç\n        \
+                         start_ms: 12000\n        end_ms: 13000\n  - text: satırdan ibaret\n    start_ms: 15000\n    end_ms: \
+                         17000\n  - text: yan yana\n    start_ms: 20000\n    words:\n      - text: yan\n        start_ms: \
+                         20000\n      - text: yana\n        start_ms: 20500\nplain: |\n  Bir iki, üç\n";
+
+    #[test]
+    fn lyricsfile_words_drive_the_sweep() {
+        let l = word_lines(WORDY).unwrap();
+        assert_eq!(
+            (l.len(), l[0].text.as_str(), l[0].end),
+            (3, "Bir iki, üç", 14_000)
+        );
+        assert_eq!((l[0].words[1].ms, l[0].words[1].end), (11_000, 11_500));
+        // "Bir " bitti, "iki, " henüz başlamadı: araya giren sessizlikte bekler
+        let quarter = 4.0 / 11.0;
+        for ms in [10_400, 10_700, 10_999] {
+            assert!((line_progress(&l, 0, ms) - quarter).abs() < 0.01, "{ms}");
+        }
+        assert!((line_progress(&l, 0, 11_250) - 6.5 / 11.0).abs() < 0.01);
+        assert_eq!(line_progress(&l, 0, 13_000), 1.0);
+        // kelimesiz satır verilen anda biter
+        assert_eq!(line_end(&l, 1), 17_000);
+        // boşluksuz yazılmış kelimeler satırın yazılışına oturur
+        assert_eq!(l[2].text, "yan yana");
+        assert_eq!(l[2].words[0].text, "yan ");
+    }
+
+    #[test]
+    fn lyricsfile_without_usable_words_falls_back() {
+        assert!(word_lines("version: '1.0'\nlines:\n  - text: a\n    start_ms: 1\nplain: words\n").is_none());
+        assert!(word_lines("words: [").is_none());
+        // sırası bozuk kelimeler atılır
+        let back = "lines:\n  - {text: a b, start_ms: 5, words: [{text: 'a ', start_ms: 9}, {text: b, start_ms: 6}]}\n";
+        assert!(word_lines(back).is_none());
+        let v: Value = serde_json::from_str(&format!(
+            r#"{{"id":3,"trackName":"Ad","artistName":"Biri","duration":60.0,"syncedLyrics":"[00:01.00]x","lyricsfile":{}}}"#,
+            serde_json::to_string(WORDY).unwrap()
+        ))
+        .unwrap();
+        let l = from_api(&v).unwrap();
+        assert!(l.synced && l.word_timed() && l.lines.len() == 3);
+        let mut s = Stored {
+            lyrics: Some(l),
+            ..Stored::default()
+        };
+        assert!(!s.wants_words(1_000_000_000));
+        s.lyrics.as_mut().unwrap().lines = parse_lrc("[00:01.00]x");
+        assert!(s.wants_words(1_000_000_000));
+        s.words_at = 999_999_000;
+        assert!(!s.wants_words(1_000_000_000));
     }
 
     #[test]

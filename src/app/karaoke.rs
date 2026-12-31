@@ -1,7 +1,7 @@
 //! Rust, app/karaoke.rs, karaoke — bütün ekranı kaplayan sözler, vokal kısma, boşluklarda geri sayım noktaları.
 //! Çıkınca vokal ayarı, tam ekran ve açık sekme eski haline döner.
 
-use super::lyricsview::{offset_chips, sweep, LyrState};
+use super::lyricsview::{offset_chips, sweep, under_alpha, LyrState};
 use super::now::NowTab;
 use super::widgets::{self, one_line};
 use super::App;
@@ -283,6 +283,8 @@ impl App {
             if let Some(s) = changed {
                 self.lyr.state = LyrState::Ready(s);
             }
+            ui.add_space(8.0);
+            self.translate_chip(ui);
         });
         close
     }
@@ -296,14 +298,14 @@ impl App {
         let w = area.width() * 0.88;
         let ms = s.lyric_ms(self.pos_ms());
         let (at, wait) = focus(&l.lines, ms);
-        let reading = self.shown_reading(l);
+        let under = self.under_lines(s, l);
         let centred = |text: &str, font| {
             let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, p.text, w);
             job.halign = Align::Center;
             ui.fonts(|f| f.layout_job(job))
         };
         let mut y = 0.0;
-        type Row = (f32, Arc<egui::Galley>, Option<Arc<egui::Galley>>);
+        type Row = (f32, Arc<egui::Galley>, Vec<(Arc<egui::Galley>, bool)>);
         let rows: Vec<Option<Row>> = l
             .lines
             .iter()
@@ -313,11 +315,13 @@ impl App {
                     return None;
                 }
                 let g = centred(&x.text, theme::bold(size));
-                let under = reading.get(i).filter(|r| !r.is_empty());
-                let under = under.map(|r| centred(r, theme::regular(size * 0.5)));
+                let low: Vec<_> = under
+                    .of(i)
+                    .map(|(t, tr)| (centred(t, theme::regular(size * 0.48)), tr))
+                    .collect();
                 let top = y;
-                y += g.size().y + under.as_ref().map_or(0.0, |u| u.size().y) + gap;
-                Some((top, g, under))
+                y += g.size().y + low.iter().map(|(u, _)| u.size().y).sum::<f32>() + gap;
+                Some((top, g, low))
             })
             .collect();
         let Some(Some((top, g, _))) = rows.get(at) else {
@@ -342,7 +346,7 @@ impl App {
         let middle = area.top() + area.height() * 0.44;
         let mut seek = None;
         for (i, row) in rows.iter().enumerate() {
-            let Some((top, g, under)) = row else { continue };
+            let Some((top, g, low)) = row else { continue };
             let c = pos2(area.center().x, middle + top - scroll);
             if c.y > area.bottom() + 20.0 || c.y + g.size().y < area.top() - 20.0 {
                 continue;
@@ -358,13 +362,11 @@ impl App {
                 (0.36 - 0.26 * off).max(0.08) * edge
             };
             pt.galley_with_override_text_color(c, g.clone(), theme::fade(p.text, dim));
-            if let Some(u) = under {
-                let k = if i == at { 0.8 } else { dim };
-                pt.galley_with_override_text_color(
-                    c + vec2(0.0, g.size().y),
-                    u.clone(),
-                    theme::fade(p.text, k),
-                );
+            let mut below = c + vec2(0.0, g.size().y);
+            for (u, tr) in low {
+                let k = under_alpha(*tr, i == at, dim);
+                pt.galley_with_override_text_color(below, u.clone(), theme::fade(p.text, k));
+                below.y += u.size().y;
             }
             let hit = g.rect.translate(c.to_vec2()).expand2(vec2(14.0, gap * 0.3));
             if i == at && wait.is_none() {

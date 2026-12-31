@@ -1,5 +1,5 @@
 //! Rust, app/lyricsview.rs, eş zamanlı sözler — çalan satır ortada kalır, söylendikçe dolar; satıra tıklayınca oraya sarar.
-//! Zaman kaydırma ve elle arama sonucu parçaya özel saklanır (bkz. lyrics.rs).
+//! Zaman kaydırma ve elle arama sonucu parçaya özel saklanır (bkz. lyrics.rs). Satırların altında okunuş ve çeviri.
 
 use super::widgets::{self, one_line};
 use super::{App, Msg};
@@ -8,6 +8,7 @@ use crate::lyrics::{self, Lyrics, Stored};
 use crate::reading;
 use crate::sc::Track;
 use crate::theme;
+use crate::translate::{self, Translated};
 use crate::util::fmt_time;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Layout, Rect, RichText, Sense};
 use std::rc::Rc;
@@ -35,6 +36,41 @@ pub(super) struct LyricsView {
     search: Option<Search>,
     /// yabancı harfli satırların okunuşu; hangi sözlerin
     reading: Option<(u64, usize, Rc<Vec<String>>)>,
+    /// satırların çevirisi; hangi sözlerin (translate::key)
+    translated: Option<(u64, Tr)>,
+}
+
+/// Çevirinin durumu
+enum Tr {
+    Busy,
+    /// liste boşsa söz zaten arayüzün dilinde
+    Ready(Rc<Vec<String>>),
+    Failed(String),
+}
+
+/// Satırların altındaki küçük yazılar: okunuş ve çeviri
+#[derive(Default)]
+pub(super) struct Under {
+    reading: Rc<Vec<String>>,
+    translated: Rc<Vec<String>>,
+}
+
+impl Under {
+    /// i. satırın altına yazılacaklar; (yazı, çeviri mi)
+    pub fn of(&self, i: usize) -> impl Iterator<Item = (&str, bool)> {
+        [(&self.reading, false), (&self.translated, true)]
+            .into_iter()
+            .filter_map(move |(l, tr)| Some((l.get(i).filter(|t| !t.is_empty())?.as_str(), tr)))
+    }
+}
+
+/// Satır altındaki yazının parlaklığı: söylenen satırda belirgin, diğerlerinde satırıyla birlikte sönük
+pub(super) fn under_alpha(translated: bool, now: bool, dim: f32) -> f32 {
+    match (now, translated) {
+        (true, true) => 0.92,
+        (true, false) => 0.7,
+        (false, _) => dim,
+    }
 }
 
 #[derive(Default)]
@@ -63,11 +99,122 @@ impl App {
     }
 
     pub(super) fn lyrics_ready(&mut self, id: u64, res: Result<Stored, String>) {
-        if self.lyr.id == Some(id) {
-            self.lyr.state = match res {
-                Ok(s) => LyrState::Ready(s),
-                Err(e) => LyrState::Failed(e),
-            };
+        if self.lyr.id != Some(id) {
+            return;
+        }
+        self.lyr.state = match res {
+            Ok(s) => {
+                self.seek_words(id, &s);
+                LyrState::Ready(s)
+            }
+            Err(e) => LyrState::Failed(e),
+        };
+    }
+
+    /// Sözler yalnızca satır satır zamanlıysa kelime kelime zamanlısını arkadan ara
+    fn seek_words(&self, id: u64, s: &Stored) {
+        let now = super::pages::now_unix();
+        let Some(of) = s.lyrics.as_ref().map(|l| l.id).filter(|_| s.wants_words(now)) else {
+            return;
+        };
+        let (sc, s) = (self.sc.clone(), s.clone());
+        self.spawn(move || Msg::LyricsWords {
+            id,
+            of,
+            res: lyrics::find_words(&sc, &s, now),
+        });
+    }
+
+    pub(super) fn lyrics_words(&mut self, id: u64, of: u64, res: Result<Stored, String>) {
+        let (Ok(mut new), LyrState::Ready(s)) = (res, &mut self.lyr.state) else {
+            return;
+        };
+        // bu arada parça değiştiyse, elle başka söz seçildiyse ya da kaydırıldıysa dokunma
+        let same = s.lyrics.as_ref().is_some_and(|l| l.id == of) && s.offset_ms == new.offset_ms;
+        if self.lyr.id == Some(id) && same {
+            new.translated = s.translated.take();
+            lyrics::write(id, &new);
+            *s = new;
+        }
+    }
+
+    pub(super) fn lyrics_translated(&mut self, id: u64, of: u64, res: Result<Translated, String>) {
+        let waiting = matches!(&self.lyr.translated, Some((k, Tr::Busy)) if *k == of);
+        if self.lyr.id != Some(id) || !waiting {
+            return;
+        }
+        self.lyr.translated = Some(match res {
+            Ok(t) => {
+                let lines = Rc::new(t.lines.clone());
+                if let LyrState::Ready(s) = &mut self.lyr.state {
+                    s.translated = Some(t);
+                    lyrics::write(id, s);
+                }
+                (of, Tr::Ready(lines))
+            }
+            Err(e) => (of, Tr::Failed(e)),
+        });
+    }
+
+    /// Satırların arayüz dilindeki çevirisi; kayıtta yoksa istenir, gelene kadar boş
+    fn translation_of(&mut self, s: &Stored, l: &Lyrics) -> Rc<Vec<String>> {
+        let to = if crate::i18n::en() { "en" } else { "tr" };
+        let of = translate::key(l.lines.iter().map(|x| x.text.as_str()), to);
+        match &self.lyr.translated {
+            Some((k, Tr::Ready(t))) if *k == of => return t.clone(),
+            Some((k, _)) if *k == of => return Rc::default(),
+            _ => {}
+        }
+        if let Some(t) = s.translated.as_ref().filter(|t| t.of == of) {
+            let lines = Rc::new(t.lines.clone());
+            self.lyr.translated = Some((of, Tr::Ready(lines.clone())));
+            return lines;
+        }
+        let Some(id) = self.lyr.id else {
+            return Rc::default();
+        };
+        self.lyr.translated = Some((of, Tr::Busy));
+        let lines: Vec<String> = l.lines.iter().map(|x| x.text.clone()).collect();
+        let sc = self.sc.clone();
+        self.spawn(move || Msg::LyricsTranslated {
+            id,
+            of,
+            res: translate::run(&sc, &lines, to),
+        });
+        Rc::default()
+    }
+
+    /// Çeviriyi aç/kapat düğmesi; üstüne gelince durumunu söyler
+    pub(super) fn translate_chip(&mut self, ui: &mut egui::Ui) {
+        let on = self.settings.lyrics_translate;
+        let state = self.lyr.translated.as_ref().map(|(_, t)| t).filter(|_| on);
+        let label = match state {
+            Some(Tr::Busy) => t!("Çevriliyor…", "Translating…"),
+            Some(Tr::Failed(_)) => t!("Çevrilemedi", "No translation"),
+            _ => t!("Türkçesi", "Translation"),
+        };
+        let tip = match state {
+            Some(Tr::Failed(e)) => tf!("{} · tıkla: yeniden dene", "{} · click to try again", e),
+            Some(Tr::Ready(l)) if l.is_empty() => {
+                t!("Bu söz zaten Türkçe", "These are already in English").into()
+            }
+            _ => t!(
+                "Satırların altında Türkçesi. Açıkken sözler çevrilmek üzere Google'a gönderilir.",
+                "English under each line. While on, the lyrics are sent to Google to be translated."
+            )
+            .to_owned(),
+        };
+        let retry = matches!(state, Some(Tr::Failed(_)));
+        if widgets::chip(ui, label, on && !retry)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            if retry {
+                self.lyr.translated = None;
+            } else {
+                self.settings.lyrics_translate = !on;
+                self.save_settings();
+            }
         }
     }
 
@@ -84,13 +231,16 @@ impl App {
         }
     }
 
-    /// Satırların altına yazılacak okunuşlar (ayar kapalıysa boş)
-    pub(super) fn shown_reading(&mut self, l: &Lyrics) -> Rc<Vec<String>> {
+    /// Satırların altına yazılacaklar (kapalı olan boş)
+    pub(super) fn under_lines(&mut self, s: &Stored, l: &Lyrics) -> Under {
+        let mut u = Under::default();
         if self.settings.lyrics_reading {
-            self.reading_of(l)
-        } else {
-            Rc::default()
+            u.reading = self.reading_of(l);
         }
+        if self.settings.lyrics_translate {
+            u.translated = self.translation_of(s, l);
+        }
+        u
     }
 
     pub(super) fn lyrics_found(&mut self, res: Result<Vec<Lyrics>, String>) {
@@ -230,10 +380,11 @@ impl App {
             theme::regular(size * 0.72)
         };
         let pad = if l.synced { area.height() * 0.4 } else { 12.0 };
-        let reading = self.shown_reading(l);
-        let small = theme::regular((size * if l.synced { 0.58 } else { 0.5 }).max(11.0));
+        let under = self.under_lines(s, l);
+        let small = theme::regular((size * if l.synced { 0.62 } else { 0.54 }).max(11.0));
         let mut y = pad;
-        let rows: Vec<(f32, Arc<egui::Galley>, Option<Arc<egui::Galley>>)> = l
+        type Low = Vec<(Arc<egui::Galley>, bool)>;
+        let rows: Vec<(f32, Arc<egui::Galley>, Low)> = l
             .lines
             .iter()
             .enumerate()
@@ -242,13 +393,16 @@ impl App {
                 let g = ui.painter().layout(text.to_owned(), font.clone(), p.text, w);
                 let at = y;
                 y += g.size().y;
-                let under = reading.get(i).filter(|r| !r.is_empty()).map(|r| {
-                    let g = ui.painter().layout(r.clone(), small.clone(), p.text, w);
-                    y += g.size().y;
-                    g
-                });
+                let low = under
+                    .of(i)
+                    .map(|(t, tr)| {
+                        let g = ui.painter().layout(t.to_owned(), small.clone(), p.text, w);
+                        y += g.size().y;
+                        (g, tr)
+                    })
+                    .collect();
                 y += if l.synced { gap } else { gap * 0.4 };
-                (at, g, under)
+                (at, g, low)
             })
             .collect();
         let total = y + if l.synced { area.height() * 0.55 } else { 80.0 };
@@ -284,19 +438,24 @@ impl App {
         let out = sa.show(ui, |ui| {
             ui.set_height(total);
             let origin = ui.max_rect().min;
-            for (i, (at, g, under)) in rows.iter().enumerate() {
-                let low = under.as_ref().map_or(0.0, |u| u.size().y);
+            for (i, (at, g, small)) in rows.iter().enumerate() {
+                let low: f32 = small.iter().map(|(u, _)| u.size().y).sum();
                 let whole = Rect::from_min_size(origin + vec2(12.0, *at), vec2(w, g.size().y + low));
                 if !ui.is_rect_visible(whole) {
                     continue;
                 }
                 let r = whole.with_max_y(whole.bottom() - low);
+                let beneath = |alpha: &dyn Fn(bool) -> f32| {
+                    let mut at = r.left_bottom();
+                    for (u, tr) in small {
+                        let c = theme::fade(p.text, alpha(*tr));
+                        ui.painter().galley_with_override_text_color(at, u.clone(), c);
+                        at.y += u.size().y;
+                    }
+                };
                 if !l.synced {
                     ui.painter().galley(r.min, g.clone(), p.text);
-                    if let Some(u) = under {
-                        ui.painter()
-                            .galley_with_override_text_color(r.left_bottom(), u.clone(), p.secondary);
-                    }
+                    beneath(&|tr| if tr { 0.75 } else { 0.55 });
                     continue;
                 }
                 let resp = ui
@@ -326,14 +485,7 @@ impl App {
                 let dim = if free || resp.hovered() { 0.6 } else { dim };
                 ui.painter()
                     .galley_with_override_text_color(r.min, g.clone(), theme::fade(p.text, dim));
-                if let Some(u) = under {
-                    let k = if cur == Some(i) { 0.8 } else { dim };
-                    ui.painter().galley_with_override_text_color(
-                        r.left_bottom(),
-                        u.clone(),
-                        theme::fade(p.text, k),
-                    );
-                }
+                beneath(&|tr| under_alpha(tr, cur == Some(i), dim));
                 if cur == Some(i) {
                     sweep(ui, r, g, lyrics::line_progress(&l.lines, i, ms), p.text);
                 }
@@ -390,6 +542,7 @@ impl App {
             self.settings.lyrics_reading = !self.settings.lyrics_reading;
             self.save_settings();
         }
+        self.translate_chip(ui);
         for (label, d) in [("A+", 2.0f32), ("A−", -2.0)] {
             if widgets::chip(ui, label, false)
                 .on_hover_text(t!("Yazı boyutu", "Text size"))
@@ -501,6 +654,7 @@ impl App {
             let l = list.swap_remove(i);
             let st = lyrics::stored_for(t, Some(l), super::pages::now_unix());
             lyrics::write(t.id, &st);
+            self.seek_words(t.id, &st);
             self.lyr.state = LyrState::Ready(st);
             return;
         }

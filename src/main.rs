@@ -45,10 +45,12 @@ mod stats;
 mod taskbar;
 mod theme;
 mod themes;
+mod translate;
 mod updater;
 mod util;
 mod viz;
 mod winext;
+mod yaml;
 
 use eframe::egui;
 use std::io::Write;

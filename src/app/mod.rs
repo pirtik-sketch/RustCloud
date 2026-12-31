@@ -138,6 +138,18 @@ enum Msg {
         res: Res<crate::lyrics::Stored>,
     },
     LyricsSearch(Res<Vec<crate::lyrics::Lyrics>>),
+    /// kelime kelime zamanlı hali arandı; `of`: hangi sözün
+    LyricsWords {
+        id: u64,
+        of: u64,
+        res: Res<crate::lyrics::Stored>,
+    },
+    /// satırların çevirisi; `of`: hangi sözlerin
+    LyricsTranslated {
+        id: u64,
+        of: u64,
+        res: Res<crate::translate::Translated>,
+    },
     NowRelated {
         id: u64,
         res: Res<Vec<Track>>,
@@ -2655,6 +2667,8 @@ impl App {
                 Msg::Backdrop { url, img } => self.backdrop_ready(url, img),
                 Msg::Lyrics { id, res } => self.lyrics_ready(id, res),
                 Msg::LyricsSearch(res) => self.lyrics_found(res),
+                Msg::LyricsWords { id, of, res } => self.lyrics_words(id, of, res),
+                Msg::LyricsTranslated { id, of, res } => self.lyrics_translated(id, of, res),
                 Msg::NowRelated { id, res } => {
                     self.now.related = Some((id, lazy(res)));
                 }

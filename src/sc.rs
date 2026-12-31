@@ -644,6 +644,15 @@ impl Sc {
         }
     }
 
+    /// SoundCloud dışındaki bir servise form gönder, JSON yanıtını al (çeviri)
+    pub fn post_form(&self, url: &str, form: &[(&str, &str)]) -> Res<Value> {
+        match self.agent.post(url).send_form(form) {
+            Ok(r) => r.into_json().map_err(es),
+            Err(ureq::Error::Status(code, r)) => Err(status_error("POST", url, code, r)),
+            Err(e) => Err(es(e)),
+        }
+    }
+
     /// Herkese açık bir sayfanın HTML'i (liste aktarma için)
     pub fn get_page(&self, url: &str) -> Res<String> {
         let resp = self
