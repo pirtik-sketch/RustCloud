@@ -5,6 +5,7 @@ use crate::ambience;
 use crate::eq::EqConfig;
 use crate::headphones::Phones;
 use crate::i18n::LangPref;
+use crate::phone::Keys;
 use crate::themes::{self, MyTheme};
 use serde::{Deserialize, Serialize};
 
@@ -146,6 +147,14 @@ pub struct Settings {
     /// en güzel yerini dinle
     pub peek: PeekMode,
     pub now_look: NowLook,
+    /// telefondan kumanda, parti modu, yayın kartı
+    pub phone: bool,
+    pub party: bool,
+    pub card: bool,
+    pub phone_keys: Keys,
+    /// yayın kartının görünümü (1 kart, 2 şerit, 3 yalnız yazı) ve müzik durunca gizlenmesi
+    pub card_look: u8,
+    pub card_hide: bool,
     /// şarkı bilmecedeki en yüksek puan ve en uzun seri
     pub quiz_best: u32,
     pub quiz_streak: u32,
@@ -275,6 +284,12 @@ impl Default for Settings {
             outputs: Vec::new(),
             peek: PeekMode::Alt,
             now_look: NowLook::Cover,
+            phone: false,
+            party: false,
+            card: false,
+            phone_keys: Keys::default(),
+            card_look: 1,
+            card_hide: true,
             quiz_best: 0,
             quiz_streak: 0,
             eq_user: Vec::new(),

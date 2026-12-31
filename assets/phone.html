@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#121212">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="RustCloud">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="manifest" href="/app.webmanifest">
+<title>RustCloud</title>
+<style>
+:root { --accent: #ff5500; --text: #f5f5f7; --dim: rgba(245,245,247,.62); --faint: rgba(245,245,247,.34); --card: rgba(255,255,255,.085); --press: rgba(255,255,255,.16); }
+* { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+[hidden] { display: none !important; }
+html { background: #121212; }
+html, body { height: 100%; color: var(--text); overflow: hidden; overscroll-behavior: none; }
+body { font: 15px/1.35 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; user-select: none; -webkit-user-select: none; display: flex; flex-direction: column; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+svg { display: block; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+svg .f { fill: currentColor; stroke: none; }
+#bg { position: fixed; inset: -60px; background: #1b1b1f center/cover no-repeat; filter: blur(46px) saturate(1.5) brightness(.5); transition: background-image .8s; z-index: -2; }
+#bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(rgba(18,18,18,.15), rgba(18,18,18,.82) 78%); }
+main { flex: 1; min-height: 0; position: relative; }
+section { position: absolute; inset: 0; padding: calc(env(safe-area-inset-top) + 14px) 20px 12px; display: none; flex-direction: column; }
+section.on { display: flex; }
+.scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; margin: 0 -20px; padding: 0 12px 24px; flex: 1; min-height: 0; }
+
+/* çalan */
+#cover { flex: 1; min-height: 90px; display: flex; align-items: center; justify-content: center; padding: 6px 0 18px; }
+#art { width: min(82vw, 46vh); aspect-ratio: 1; border-radius: 18px; background: #2a2a30 center/cover no-repeat; box-shadow: 0 18px 50px rgba(0,0,0,.5); transition: transform .35s cubic-bezier(.2,.8,.3,1); transform: scale(.94); }
+.play #art { transform: scale(1); }
+.name { display: flex; align-items: center; gap: 14px; }
+.name div { flex: 1; min-width: 0; }
+.name b { display: block; font-size: 22px; line-height: 1.25; font-weight: 700; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.name span { color: var(--dim); font-size: 16px; }
+.ico { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; flex: none; }
+.ico:active { background: var(--press); }
+.ico.on { color: var(--accent); }
+.ico svg { width: 24px; height: 24px; }
+#like.on svg { fill: currentColor; }
+.bar { --v: 0%; appearance: none; -webkit-appearance: none; width: 100%; height: 34px; background: none; touch-action: none; }
+.bar::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent) var(--v), rgba(255,255,255,.22) var(--v)); }
+.bar::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--accent) var(--v), rgba(255,255,255,.22) var(--v)); }
+.bar::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -6px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+.bar::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: #fff; }
+.times { display: flex; justify-content: space-between; color: var(--dim); font-size: 12px; margin-top: -6px; font-variant-numeric: tabular-nums; }
+.keys { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 6px; }
+.keys .big { width: 74px; height: 74px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.keys .big:active { transform: scale(.95); }
+.keys .big svg { width: 34px; height: 34px; }
+.keys .mid svg { width: 32px; height: 32px; }
+.keys .mid { width: 58px; height: 58px; }
+.vol { display: flex; align-items: center; gap: 12px; color: var(--dim); }
+.vol svg { width: 20px; height: 20px; flex: none; }
+
+/* listeler */
+h1 { font-size: 24px; margin: 4px 0 12px; }
+h2 { font-size: 13px; font-weight: 600; color: var(--dim); margin: 16px 8px 6px; }
+.row { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-radius: 12px; }
+.row:active { background: var(--card); }
+.row .pic { width: 48px; height: 48px; border-radius: 8px; background: #2a2a30 center/cover no-repeat; flex: none; display: grid; place-items: center; }
+.row .pic svg { width: 22px; height: 22px; color: var(--dim); }
+.row .txt { flex: 1; min-width: 0; }
+.row b, .row span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row b { font-weight: 600; }
+.row span { color: var(--dim); font-size: 13px; }
+.row i { font-style: normal; color: var(--accent); }
+.row.off { opacity: .42; }
+.row .ico { width: 40px; height: 40px; }
+.row .ico svg { width: 21px; height: 21px; }
+.empty { color: var(--dim); text-align: center; padding: 48px 24px; }
+.now-row { background: var(--card); margin-bottom: 4px; }
+.find { position: relative; margin-bottom: 8px; }
+.find input { width: 100%; height: 46px; border-radius: 14px; border: 0; outline: 0; background: var(--card); color: var(--text); font: 16px inherit; font-family: inherit; padding: 0 42px 0 16px; user-select: text; -webkit-user-select: text; }
+.find input::placeholder { color: var(--faint); }
+.find input::-webkit-search-cancel-button { display: none; }
+.find button { position: absolute; right: 2px; top: 1px; }
+.spin { width: 26px; height: 26px; border-radius: 50%; border: 3px solid var(--card); border-top-color: var(--accent); margin: 40px auto; animation: s .8s linear infinite; }
+@keyframes s { to { transform: rotate(1turn); } }
+
+/* sözler */
+#lines { padding: 30vh 20px 50vh; }
+#lines p { font-size: 25px; line-height: 1.25; font-weight: 700; padding: 9px 0; color: rgba(255,255,255,.36); transition: color .25s; }
+#lines p.on { color: #fff; }
+#lines p small { display: block; font-size: 15px; font-weight: 500; opacity: .8; padding-top: 2px; }
+#lines.flat { padding: 8px 20px 60px; }
+#lines.flat p { font-size: 17px; font-weight: 500; color: var(--text); padding: 3px 0; }
+
+nav { display: flex; padding: 4px 8px calc(env(safe-area-inset-bottom) + 6px); background: rgba(18,18,18,.55); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+nav button { flex: 1; padding: 7px 0 5px; color: var(--dim); font-size: 11px; display: grid; justify-items: center; gap: 3px; }
+nav button.on { color: var(--text); }
+nav button.on svg { color: var(--accent); }
+nav svg { width: 24px; height: 24px; }
+#toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 84px); transform: translate(-50%, 20px); width: max-content; max-width: 88vw; background: #2c2c31; color: var(--text); padding: 11px 18px; border-radius: 14px; opacity: 0; pointer-events: none; transition: .25s; box-shadow: 0 8px 30px rgba(0,0,0,.5); text-align: center; }
+#toast.on { opacity: 1; transform: translate(-50%, 0); }
+#cut { position: fixed; top: 0; left: 0; right: 0; padding: calc(env(safe-area-inset-top) + 8px) 16px 8px; background: #b3261e; text-align: center; font-size: 13px; display: none; z-index: 5; }
+#cut.on { display: block; }
+#sheet { position: fixed; inset: 0; background: rgba(0,0,0,.72); display: none; place-items: center; z-index: 6; padding: 24px; }
+#sheet.on { display: grid; }
+#sheet .box { background: #202024; border-radius: 22px; padding: 24px; width: min(100%, 340px); text-align: center; }
+#sheet img { width: 100%; border-radius: 14px; margin: 14px 0; background: #fff; }
+#sheet input { width: 100%; height: 48px; border-radius: 14px; border: 0; outline: 0; background: #323238; color: var(--text); font: 17px inherit; font-family: inherit; text-align: center; margin: 16px 0; user-select: text; -webkit-user-select: text; }
+.go { background: var(--accent); color: #fff; font-weight: 700; border-radius: 14px; height: 48px; width: 100%; }
+@media (orientation: landscape) and (max-height: 520px) {
+  #now.on { display: grid; grid-template-columns: auto 1fr; column-gap: 28px; align-content: center; }
+  #cover { grid-row: 1 / 9; padding: 0; }
+  #art { width: 62vh; }
+}
+@media (min-width: 720px) { section { left: 50%; right: auto; width: 640px; transform: translateX(-50%); } #art { width: min(420px, 46vh); } }
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<div id="cut"></div>
+<main>
+  <section id="now">
+    <div id="cover"><div id="art"></div></div>
+    <div class="name"><div><b id="title"></b><span id="artist"></span></div><button class="ico" id="like"></button></div>
+    <input class="bar" id="seek" type="range" min="0" max="1000" value="0">
+    <div class="times"><span id="t0">0:00</span><span id="t1">0:00</span></div>
+    <div class="keys">
+      <button class="ico" id="shuffle"></button><button class="ico mid" id="prev"></button><button class="big" id="play"></button><button class="ico mid" id="next"></button><button class="ico" id="repeat"></button>
+    </div>
+    <label class="vol"><span id="vicon"></span><input class="bar" id="vol" type="range" min="0" max="100" value="50"></label>
+  </section>
+  <section id="queue"><h1 id="qh"></h1><div class="scroll" id="qlist"></div></section>
+  <section id="search"><h1 id="sh"></h1><div class="find"><input id="q" type="search" autocomplete="off" autocorrect="off" enterkeyhint="search"><button class="ico" id="clear" hidden></button></div><div class="scroll" id="found"></div></section>
+  <section id="words"><div class="scroll" id="lines"></div></section>
+</main>
+<nav id="nav"></nav>
+<div id="toast"></div>
+<div id="sheet"></div>
+<script>
+'use strict';
+const EN = document.documentElement.lang === 'en';
+const L = (tr, en) => EN ? en : tr;
+const $ = id => document.getElementById(id);
+const I = {
+  play: '<path class="f" d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/>',
+  pause: '<rect class="f" x="6" y="4" width="4.4" height="16" rx="1.3"/><rect class="f" x="13.6" y="4" width="4.4" height="16" rx="1.3"/>',
+  next: '<path class="f" d="M5 5.6v12.8a1 1 0 0 0 1.55.83l9.6-6.4a1 1 0 0 0 0-1.66l-9.6-6.4A1 1 0 0 0 5 5.6z"/><path d="M19 5v14"/>',
+  prev: '<path class="f" d="M19 5.6v12.8a1 1 0 0 1-1.55.83l-9.6-6.4a1 1 0 0 1 0-1.66l9.6-6.4A1 1 0 0 1 19 5.6z"/><path d="M5 5v14"/>',
+  shuffle: '<path d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.9-1.3 4-3M13.5 10c1.100-1.800 2.400-3 4-3H21M18 4l3 3-3 3M18 14l3 3-3 3"/>',
+  repeat: '<path d="M17 2.500l3.500 3.500L17 9.500M3.500 11.500V10a4 4 0 0 1 4-4h13M7 21.500L3.500 18 7 14.500M20.500 12.500V14a4 4 0 0 1-4 4h-13"/>',
+  heart: '<path d="M12 20.500S3.500 15.700 3.500 9.300A4.800 4.800 0 0 1 12 6.300a4.800 4.800 0 0 1 8.500 3C20.500 15.700 12 20.500 12 20.500z"/>',
+  vol: '<path class="f" d="M4 9.500v5h3.500L12 19V5L7.500 9.500z"/><path d="M15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/>',
+  list: '<path d="M4 6h16M4 12h10M4 18h10"/><path class="f" d="M17 13.200v7.100a.6.6 0 0 0 .9.500l5-3.500a.6.6 0 0 0 0-1l-5-3.600a.6.6 0 0 0-.9.500z"/>',
+  find: '<circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/>',
+  words: '<path d="M4 6h16M4 11h11M4 16h14M4 21h7"/>',
+  note: '<path d="M9 18V5.500l11-2V16"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  check: '<path d="M5 12.500l4.500 4.500L19 7.500"/>',
+  after: '<path d="M4 6h16M4 12h7M4 18h7M16 11v8M12.500 15.500L16 19l3.500-3.500"/>',
+  up: '<path d="M5 5h14M12 20V10M7.500 14L12 9.500l4.500 4.500"/>',
+  clock: '<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3.500 2"/>',
+  people: '<circle cx="9" cy="8.500" r="3.500"/><path d="M2.500 20c.5-4 3-6 6.500-6s6 2 6.500 6M16 5.300a3.500 3.500 0 0 1 0 6.400M18 14.500c2 .9 3.200 2.700 3.500 5.500"/>',
+};
+const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.innerHTML = I[n]; return s; };
+const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter(k => k != null)); return e; };
+const put = (e, ...kids) => e.replaceChildren(...kids);
+const mem = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} } };
+const time = ms => { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, p = n => String(n).padStart(2, '0'); return h ? `${h}:${p(m)}:${p(s % 60)}` : `${m}:${p(s % 60)}`; };
+
+let key = location.hash.slice(1);
+if (key) { mem.set('key', key); history.replaceState(null, '', location.pathname); } else key = mem.get('key') || '';
+let role = null, st = null, seenAt = 0, tab = '', holdSeek = false, holdVol = -1e9, wordsOf = 0, lyr = null, lineNow = -1, handsOff = 0, asked = 0;
+
+const pos = () => st ? Math.min(st.pos + (st.play ? performance.now() - seenAt : 0), st.now ? st.now.dur || 1e12 : 0) : 0;
+async function get(path) { const r = await fetch(path, { headers: { 'X-Key': key } }); return r.json(); }
+async function act(c, more) {
+  try {
+    const r = await fetch('/api/do', { method: 'POST', headers: { 'X-Key': key }, body: JSON.stringify({ c, ...more }) });
+    const j = await r.json();
+    if (j.error && j.error !== 'key') toast(j.error);
+    return j;
+  } catch { toast(L('Bilgisayara ulaşılamadı', "Can't reach the computer")); return {}; }
+}
+let toastT; function toast(t) { $('toast').textContent = t; $('toast').classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => $('toast').classList.remove('on'), 2400); }
+const pic = t => !t.art ? '' : t.art === '@' ? `url("/api/cover?id=${t.id}&k=${encodeURIComponent(key)}")` : `url("${encodeURI(t.art)}")`;
+
+/* ---------- bağlantı */
+let es, lost = 0;
+function connect() {
+  if (es) es.close();
+  if (!key) return gate();
+  es = new EventSource('/api/events?k=' + encodeURIComponent(key));
+  es.addEventListener('hello', e => { const h = JSON.parse(e.data); begin(h.role); cut(''); lost = 0; });
+  es.addEventListener('bye', () => { es.close(); cut(L('Bağlantı bilgisayardan kapatıldı', 'Disconnected by the computer')); setTimeout(connect, 2500); });
+  es.onmessage = e => { st = JSON.parse(e.data); seenAt = performance.now(); draw(); };
+  es.onerror = () => {
+    lost++;
+    if (es.readyState === 2) check(); // 403 ya da sunucu yok
+    else if (lost > 1) cut(L('Bağlantı koptu, yeniden deneniyor…', 'Connection lost, retrying…'));
+  };
+}
+async function check() {
+  try { const r = await fetch('/api/lyrics', { headers: { 'X-Key': key } }); if (r.status === 403) { cut(''); return gate(); } } catch { cut(L('Bilgisayara ulaşılamıyor, yeniden deneniyor…', "Can't reach the computer, retrying…")); }
+  setTimeout(connect, 2500);
+}
+function cut(t) { $('cut').textContent = t; $('cut').classList.toggle('on', !!t); }
+function gate() {
+  put($('sheet'), el('div', 'box', el('h1', '', L('Karekodu okut', 'Scan the code')), el('p', 'empty', L('Bilgisayardaki RustCloud’da “Telefondan kumanda”yı aç ve karekodu telefonun kamerasıyla okut.', 'Open “Phone remote” in RustCloud on your computer and scan the code with your phone’s camera.'))));
+  $('sheet').className = 'on';
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && es && es.readyState === 2) connect(); });
+
+/* ---------- sekmeler */
+const TABS = { now: ['play', L('Çalan', 'Playing')], queue: ['list', L('Sıradaki', 'Up next')], search: ['find', L('Ara', 'Search')], words: ['words', L('Sözler', 'Lyrics')] };
+function begin(r) {
+  $('sheet').className = '';
+  if (r === role) return;
+  role = r;
+  const guest = r === 'Guest';
+  const tabs = guest ? ['search', 'queue', 'words'] : ['now', 'queue', 'search', 'words'];
+  put($('nav'), ...tabs.map(t => { const b = el('button', '', icon(TABS[t][0]), guest && t === 'search' ? L('Şarkı ekle', 'Add a song') : TABS[t][1]); b.dataset.t = t; b.onclick = () => show(t); return b; }));
+  $('sh').textContent = guest ? L('Şarkı ekle', 'Add a song') : L('Ara', 'Search');
+  $('q').placeholder = L('Şarkı, sanatçı ya da bağlantı', 'Song, artist or link');
+  show(guest ? 'search' : 'now');
+  if (guest && !mem.get('name')) askName();
+  if (!guest) shelves(); else tips();
+}
+function show(t) {
+  tab = t;
+  for (const s of document.querySelectorAll('section')) s.classList.toggle('on', s.id === t);
+  for (const b of $('nav').children) b.classList.toggle('on', b.dataset.t === t);
+  if (t === 'words') { lineNow = -1; words(); }
+  draw();
+}
+function askName() {
+  const i = el('input'); i.maxLength = 20; i.placeholder = L('Adın', 'Your name');
+  const ok = () => { mem.set('name', i.value.trim() || L('Misafir', 'Guest')); $('sheet').className = ''; };
+  const b = el('button', 'go', L('Partiye katıl', 'Join the party')); b.onclick = ok; i.onkeydown = e => { if (e.key === 'Enter') ok(); };
+  put($('sheet'), el('div', 'box', el('h1', '', L('Partiye hoş geldin', 'Welcome to the party')), el('span', '', L('Eklediğin şarkının yanında adın yazar.', 'Your name shows next to the songs you add.')), i, b));
+  $('sheet').className = 'on'; setTimeout(() => i.focus(), 60);
+}
+
+/* ---------- çizim */
+let drawn = {};
+const once = (k, v, f) => { if (drawn[k] !== v) { drawn[k] = v; f(v); } };
+function draw() {
+  if (!st) return;
+  const n = st.now;
+  once('color', st.color, c => document.documentElement.style.setProperty('--accent', c === '#000000' ? '#ff5500' : c));
+  once('bg', n ? pic(n).replace('t300x300', 't500x500') : '', u => { $('bg').style.backgroundImage = u; $('art').style.backgroundImage = u; });
+  once('title', n ? n.t : L('Çalan bir şey yok', 'Nothing is playing'), t => { $('title').textContent = t; document.title = n ? `${n.t} · RustCloud` : 'RustCloud'; });
+  once('artist', n ? n.a : L('Ara sekmesinden bir şarkı seç', 'Pick a song from Search'), t => $('artist').textContent = t);
+  once('play', st.play, p => { document.body.classList.toggle('play', p); put($('play'), icon(p ? 'pause' : 'play')); });
+  $('like').hidden = !n;
+  $('like').classList.toggle('on', st.like);
+  $('shuffle').classList.toggle('on', st.shuf);
+  $('repeat').classList.toggle('on', st.rep > 0);
+  once('one', st.rep === 2, one => { put($('repeat'), icon('repeat')); if (one) { const s = document.createElementNS('http://www.w3.org/2000/svg', 'text'); s.setAttribute('x', 12); s.setAttribute('y', 14.6); s.setAttribute('text-anchor', 'middle'); s.setAttribute('class', 'f'); s.setAttribute('font-size', 7.5); s.setAttribute('font-weight', 700); s.textContent = '1'; $('repeat').firstChild.append(s); } });
+  if (performance.now() - holdVol > 900) { $('vol').value = st.vol; $('vol').style.setProperty('--v', st.vol + '%'); }
+  if (tab === 'queue') queue();
+  if (tab === 'words' && n && n.id !== wordsOf) words();
+  tick();
+}
+function tick() {
+  if (!st) return;
+  const dur = st.now ? st.now.dur : 0, p = holdSeek ? $('seek').value / 1000 * dur : pos();
+  if (!holdSeek) $('seek').value = dur ? p / dur * 1000 : 0;
+  $('seek').style.setProperty('--v', $('seek').value / 10 + '%');
+  $('t0').textContent = time(p); $('t1').textContent = time(dur);
+  follow();
+}
+setInterval(tick, 250);
+
+function row(t, sub, ...tools) {
+  const p = el('div', 'pic'); if (t.art) p.style.backgroundImage = pic(t); else p.append(icon('note'));
+  const r = el('div', 'row' + (t.ok === false ? ' off' : ''), p, el('div', 'txt', el('b', '', t.t), sub), ...tools);
+  return r;
+}
+const line = t => { const s = el('span', '', [t.a, t.note].filter(Boolean).join(' · ')); if (t.by) { const i = el('i', '', t.by); s.prepend(i, t.a ? ' · ' : ''); } return s; };
+const tool = (name, tip, f) => { const b = el('button', 'ico', icon(name)); b.setAttribute('aria-label', tip); b.onclick = e => { e.stopPropagation(); f(b); }; return b; };
+function queue() {
+  const sig = JSON.stringify([st.now && st.now.id, st.next.map(t => [t.id, t.i, t.by]), st.party]);
+  if (drawn.queue === sig) return; drawn.queue = sig;
+  const host = role === 'Host', out = [];
+  if (host && st.party) { const b = el('div', 'row now-row', el('div', 'pic', icon('people')), el('div', 'txt', el('b', '', L('Parti açık', 'Party is on')), el('span', '', L('Misafir karekodunu göster', 'Show the guest code')))); b.onclick = guestCode; out.push(b); }
+  if (st.now) { out.push(el('h2', '', L('Şimdi çalıyor', 'Now playing'))); out.push(Object.assign(row(st.now, line(st.now)), { className: 'row now-row' })); }
+  if (st.next.length) out.push(el('h2', '', L('Sıradaki', 'Up next')));
+  for (const t of st.next) {
+    const r = row(t, line(t), ...(host ? [t.i > st.next[0].i ? tool('up', L('Öne al', 'Move to top'), () => act('move', { i: t.i, id: t.id, to: st.next[0].i })) : null, tool('x', L('Sıradan çıkar', 'Remove'), () => act('remove', { i: t.i, id: t.id }))].filter(Boolean) : []));
+    if (host) r.onclick = () => act('jump', { i: t.i, id: t.id });
+    out.push(r);
+  }
+  if (!st.next.length) out.push(el('p', 'empty', host ? L('Sırada başka şarkı yok.', 'Nothing else is queued.') : L('Sıra boş, ilk şarkıyı sen ekle!', 'The queue is empty. Add the first song!')));
+  put($('qlist'), ...out);
+}
+function guestCode() {
+  const i = el('img'); i.src = `/api/qr?k=${encodeURIComponent(key)}`; i.alt = '';
+  put($('sheet'), el('div', 'box', el('h1', '', L('Partiye katıl', 'Join the party')), el('span', '', L('Aynı Wi-Fi’deki herkes kamerayla okutup şarkı ekleyebilir.', 'Anyone on this Wi-Fi can scan it and add songs.')), i));
+  $('sheet').className = 'on'; $('sheet').onclick = () => { $('sheet').className = ''; $('sheet').onclick = null; };
+}
+
+/* ---------- arama */
+let typing;
+$('q').oninput = () => { clearTimeout(typing); $('clear').hidden = !$('q').value; typing = setTimeout(search, 380); };
+$('q').onkeydown = e => { if (e.key === 'Enter') { clearTimeout(typing); search(); $('q').blur(); } };
+async function search() {
+  const q = $('q').value.trim(), me = ++asked;
+  if (q.length < 2) return role === 'Host' ? shelves() : tips();
+  put($('found'), el('div', 'spin'));
+  let j; try { j = await get('/api/search?q=' + encodeURIComponent(q)); } catch { j = { error: L('Bilgisayara ulaşılamadı', "Can't reach the computer") }; }
+  if (me === asked) tracks(j, L('Sonuç yok.', 'No results.'));
+}
+function tracks(j, none, from) {
+  if (j.error) return put($('found'), el('p', 'empty', j.error));
+  const host = role === 'Host', out = [];
+  if (from) { const b = el('div', 'row', el('div', 'pic', icon('prev')), el('div', 'txt', el('b', '', from.name), el('span', '', L('Listelere dön', 'Back to lists')))); b.onclick = shelves; out.push(b); }
+  for (const t of j.list) {
+    const add = how => async b => { const r = await act(how, { id: t.id, name: mem.get('name') || '' }); if (r.ok) { put(b, icon('check')); b.classList.add('on'); toast(r.place ? (r.place === 1 ? L('Eklendi, sıradaki şarkı bu!', 'Added, it plays next!') : L(`Eklendi, ${r.place}. sırada`, `Added at number ${r.place}`)) : how === 'after' ? L('Sıradaki olarak eklendi', 'Will play next') : L('Sıraya eklendi', 'Added to the queue')); } };
+    const r = row(t, line(t), ...(t.ok === false ? [] : host ? [tool('after', L('Sıradaki olarak çal', 'Play next'), add('after')), tool('plus', L('Sıraya ekle', 'Add to queue'), add('add'))] : [tool('plus', L('Sıraya ekle', 'Add to queue'), add('add'))]));
+    if (t.ok !== false) r.onclick = host ? () => { from ? act('play', { list: from.id, id: t.id }) : act('now', { id: t.id }); show('now'); } : () => r.querySelector('button').click();
+    out.push(r);
+  }
+  if (!j.list.length) out.push(el('p', 'empty', none));
+  put($('found'), ...out); $('found').scrollTop = 0;
+}
+async function shelves() {
+  const me = ++asked; let j; try { j = await get('/api/lists'); } catch { return; }
+  if (me !== asked) return;
+  const name = l => l.id === 'likes' ? L('Beğendiklerin', 'Your likes') : l.id === 'history' ? L('Son çalınanlar', 'Recently played') : l.name;
+  put($('found'), el('h2', '', L('Listelerin', 'Your playlists')), ...j.lists.filter(l => l.n).map(l => {
+    const b = el('div', 'row', el('div', 'pic', icon(l.id === 'likes' ? 'heart' : l.id === 'history' ? 'clock' : 'list')), el('div', 'txt', el('b', '', name(l)), el('span', '', L(`${l.n} şarkı`, `${l.n} songs`))), tool('play', L('Çal', 'Play'), () => { act('play', { list: l.id }); show('now'); }));
+    b.onclick = async () => { const me = ++asked; put($('found'), el('div', 'spin')); const j = await get('/api/list?id=' + encodeURIComponent(l.id)); if (me === asked) tracks(j, L('Liste boş.', 'The list is empty.'), { id: l.id, name: name(l) }); };
+    return b;
+  }));
+}
+function tips() { ++asked; put($('found'), el('p', 'empty', L('Sevdiğin bir şarkıyı ara, “+”ya bas; sırası gelince çalsın.', 'Search for a song you love and tap “+”; it plays when its turn comes.'))); }
+
+/* ---------- sözler */
+async function words() {
+  const id = st && st.now ? st.now.id : 0;
+  if (id === wordsOf && lyr) return; wordsOf = id; lyr = null; lineNow = -1;
+  $('lines').className = 'scroll'; put($('lines'), el('div', 'spin'));
+  let j; try { j = await get('/api/lyrics'); } catch { j = { none: true }; }
+  if (wordsOf !== id) return;
+  if (!j.lines) { wordsOf = j.error ? 0 : id; return put($('lines'), el('p', 'empty', id ? L('Bu şarkının sözü bulunamadı.', 'No lyrics found for this song.') : L('Çalan bir şey yok', 'Nothing is playing'))); }
+  lyr = j; $('lines').className = 'scroll' + (j.timed ? '' : ' flat');
+  put($('lines'), ...j.lines.map(l => { const p = el('p', '', l.t || '♪', l.tr ? el('small', '', l.tr) : null); if (j.timed && role === 'Host') p.onclick = () => { act('seek', { v: l.ms }); handsOff = 0; }; return p; }));
+  $('lines').scrollTop = 0; follow();
+}
+$('lines').addEventListener('touchmove', () => handsOff = performance.now() + 4000, { passive: true });
+$('lines').addEventListener('wheel', () => handsOff = performance.now() + 4000, { passive: true });
+function follow() {
+  if (tab !== 'words' || !lyr || !lyr.timed) return;
+  const p = pos() + 150; let k = -1; for (let i = 0; i < lyr.lines.length && lyr.lines[i].ms <= p; i++) k = i;
+  if (k === lineNow) return; lineNow = k;
+  const ps = $('lines').children; for (let i = 0; i < ps.length; i++) ps[i].classList.toggle('on', i === k);
+  if (k >= 0 && performance.now() > handsOff) { const e = ps[k], b = $('lines'); b.scrollTo({ top: e.offsetTop - b.clientHeight * .36, behavior: 'smooth' }); }
+}
+
+/* ---------- düğmeler */
+put($('prev'), icon('prev')); put($('next'), icon('next')); put($('shuffle'), icon('shuffle')); put($('like'), icon('heart')); put($('vicon'), icon('vol')); put($('clear'), icon('x'));
+$('qh').textContent = L('Sıra', 'Queue');
+$('play').onclick = () => { if (st) { st.pos = pos(); seenAt = performance.now(); st.play = !st.play; draw(); } act('toggle'); };
+$('next').onclick = () => act('next'); $('prev').onclick = () => act('prev');
+$('like').onclick = () => { if (st && st.now) { st.like = !st.like; draw(); act('like', { id: st.now.id }); } };
+$('shuffle').onclick = () => { st.shuf = !st.shuf; draw(); act('shuffle', { v: st.shuf ? 1 : 0 }); };
+$('repeat').onclick = () => { st.rep = (st.rep + 1) % 3; draw(); act('repeat', { v: st.rep }); };
+$('clear').onclick = () => { $('q').value = ''; $('clear').hidden = true; search(); };
+$('seek').oninput = () => { holdSeek = true; tick(); };
+$('seek').onchange = () => { const v = $('seek').value / 1000 * (st && st.now ? st.now.dur : 0); holdSeek = false; if (st) { st.pos = v; seenAt = performance.now(); } act('seek', { v }); tick(); };
+let volT = 0, volNext; const sendVol = () => { volT = performance.now(); act('volume', { v: +$('vol').value }); };
+$('vol').oninput = () => { holdVol = performance.now(); $('vol').style.setProperty('--v', $('vol').value + '%'); clearTimeout(volNext); const wait = 90 - (performance.now() - volT); if (wait <= 0) sendVol(); else volNext = setTimeout(sendVol, wait); };
+connect();
+</script>
+</body>
+</html>

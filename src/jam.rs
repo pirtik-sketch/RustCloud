@@ -155,7 +155,7 @@ pub fn decode(code: &str) -> Option<(Ipv4Addr, u16, u32)> {
 }
 
 /// `to` adresine hangi ağ bağdaştırıcısından gidileceği (paket göndermez; yalnızca yönlendirme tablosuna bakar)
-fn route(to: Ipv4Addr) -> Option<Ipv4Addr> {
+pub fn route(to: Ipv4Addr) -> Option<Ipv4Addr> {
     let s = UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect((to, 80)).ok()?;
     match s.local_addr().ok()?.ip() {

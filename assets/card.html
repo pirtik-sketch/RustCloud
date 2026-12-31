@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<title>RustCloud</title>
+<style>
+:root { --accent: #ff5500; }
+* { box-sizing: border-box; margin: 0; }
+html, body { background: transparent; overflow: hidden; height: 100%; }
+body { font: 600 22px/1.25 "Segoe UI", -apple-system, Roboto, Arial, sans-serif; color: #fff; display: flex; align-items: flex-end; padding: 10px; }
+#card { position: relative; display: flex; align-items: center; gap: 18px; width: 100%; max-width: 560px; padding: 14px; border-radius: 22px; background: rgba(16,16,18,.82); overflow: hidden; opacity: 0; transform: translateY(24px); transition: opacity .5s, transform .5s cubic-bezier(.2,.8,.3,1); }
+#card.on { opacity: 1; transform: none; }
+#glow { position: absolute; inset: -40px; background: center/cover no-repeat; filter: blur(38px) saturate(1.5) brightness(.45); }
+#art { position: relative; width: 104px; height: 104px; border-radius: 14px; background: #2a2a30 center/cover no-repeat; flex: none; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+#txt { position: relative; flex: 1; min-width: 0; }
+.fade { transition: opacity .3s; } .swap .fade { opacity: 0; }
+#title, #artist { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#title { font-size: 25px; font-weight: 700; } #artist { font-size: 18px; font-weight: 500; opacity: .75; margin-top: 2px; }
+#line { height: 5px; border-radius: 3px; background: rgba(255,255,255,.22); margin-top: 14px; overflow: hidden; }
+#line div { height: 100%; width: 0; background: var(--accent); border-radius: 3px; }
+/* şerit */
+.s2 #card { max-width: none; padding: 8px 14px; border-radius: 14px; gap: 12px; } .s2 #art { width: 46px; height: 46px; border-radius: 8px; }
+.s2 #txt { display: flex; align-items: baseline; gap: 12px; } .s2 #title { font-size: 20px; max-width: 60%; } .s2 #artist { font-size: 17px; } .s2 #line { position: absolute; left: 0; right: 0; bottom: -10px; height: 3px; margin: 0; }
+/* yalnız yazı */
+.s3 #card { background: none; padding: 0; overflow: visible; } .s3 #glow, .s3 #art, .s3 #line { display: none; } .s3 #title, .s3 #artist { text-shadow: 0 2px 8px rgba(0,0,0,.75), 0 0 2px rgba(0,0,0,.8); }
+</style>
+</head>
+<body>
+<div id="card"><div id="glow"></div><div id="art" class="fade"></div><div id="txt" class="fade"><div id="title"></div><div id="artist"></div><div id="line"><div id="bar"></div></div></div></div>
+<script>
+'use strict';
+// adresin sonu: #anahtar.görünüm.gizlen
+const [key, look = '1', hide = '1'] = location.hash.slice(1).split('.');
+const $ = id => document.getElementById(id);
+document.body.className = 's' + look;
+let st, seen = 0, shown = null;
+const pic = t => !t.art ? '' : t.art === '@' ? `url("/api/cover?id=${t.id}&k=${encodeURIComponent(key)}")` : `url("${encodeURI(t.art)}")`;
+function fill() { const n = st.now; $('title').textContent = n.t; $('artist').textContent = n.a; $('art').style.backgroundImage = $('glow').style.backgroundImage = pic(n); }
+function draw() {
+  const n = st.now, on = !!n && (st.play || hide === '0');
+  document.documentElement.style.setProperty('--accent', st.color === '#000000' ? '#ff5500' : st.color);
+  if (n && n.id !== shown) {
+    const first = shown === null || !$('card').classList.contains('on'); shown = n.id;
+    if (first) fill(); else { document.body.classList.add('swap'); setTimeout(() => { fill(); document.body.classList.remove('swap'); }, 320); }
+  }
+  $('card').classList.toggle('on', on);
+}
+setInterval(() => { if (!st || !st.now) return; const p = st.pos + (st.play ? performance.now() - seen : 0); $('bar').style.width = Math.min(100, p / (st.now.dur || 1) * 100) + '%'; }, 200);
+function connect() {
+  const es = new EventSource('/api/events?k=' + encodeURIComponent(key));
+  es.onmessage = e => { st = JSON.parse(e.data); seen = performance.now(); draw(); };
+  es.onerror = () => { $('card').classList.remove('on'); shown = null; if (es.readyState === 2) setTimeout(connect, 4000); };
+}
+connect();
+</script>
+</body>
+</html>

@@ -257,7 +257,13 @@ impl App {
         );
         ui.painter().galley(
             pos2(tx, rect.center().y + 3.0),
-            one_line(ui, t.artist(), theme::regular(12.0), p.secondary, w),
+            match self.added_tag(t.id) {
+                Some(who) => {
+                    let text = format!("{who}  ·  {}", t.artist());
+                    one_line(ui, &text, theme::regular(12.0), p.accent, w)
+                }
+                None => one_line(ui, t.artist(), theme::regular(12.0), p.secondary, w),
+            },
             p.secondary,
         );
         let mut out = None;

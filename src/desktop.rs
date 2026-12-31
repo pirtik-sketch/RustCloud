@@ -1,7 +1,7 @@
 //! Rust, desktop.rs, masaüstü entegrasyonu — medya tuşları (souvlaki: Windows SMTC / Linux MPRIS),
 //! Windows tepsi simgesi, pencereyi gizle/göster (Win32), bilgisayarla başlatma
 
-use crate::continuer::Shared as ContShared;
+use crate::continuer::{Go, Shared as ContShared};
 use crate::notify::Click;
 use crate::player::Player;
 use crate::remote::Cmd;
@@ -21,8 +21,6 @@ const TIMELINE_EVERY: Duration = Duration::from_secs(5);
 /// Pencere dışından gelen istekler
 #[derive(Debug, Clone)]
 pub enum Remote {
-    Next,
-    Prev,
     Show,
     /// kısayolla listeye ekle / beğen (basıldığı anda çalan parça)
     Add(Box<Track>),
@@ -83,6 +81,11 @@ impl Desktop {
         self.volume.store(v.to_bits(), Ordering::Relaxed);
     }
 
+    /// Ses düzeyinin paylaşılan hali (telefondan kumanda)
+    pub fn volume_cell(&self) -> Arc<AtomicU32> {
+        self.volume.clone()
+    }
+
     pub fn shared_volume(&self) -> f32 {
         f32::from_bits(self.volume.load(Ordering::Relaxed)).clamp(0.0, 1.0)
     }
@@ -106,13 +109,8 @@ impl Desktop {
                     player.toggle();
                     None
                 }
-                HotKey::Next => {
-                    if let Ok(mut c) = cont.lock() {
-                        c.skip_next = true;
-                    }
-                    Some(Remote::Next)
-                }
-                HotKey::Prev => Some(Remote::Prev),
+                HotKey::Next => go(&cont, Go::Next),
+                HotKey::Prev => go(&cont, Go::Prev),
                 HotKey::VolumeUp | HotKey::VolumeDown => {
                     let d = if k == HotKey::VolumeUp { 0.05 } else { -0.05 };
                     let v = (f32::from_bits(volume.load(Ordering::Relaxed)) + d).clamp(0.0, 1.0);
@@ -254,13 +252,8 @@ impl Desktop {
                     player.toggle();
                     None
                 }
-                Button::Next => {
-                    if let Ok(mut c) = cont.lock() {
-                        c.skip_next = true;
-                    }
-                    Some(Remote::Next)
-                }
-                Button::Prev => Some(Remote::Prev),
+                Button::Next => go(&cont, Go::Next),
+                Button::Prev => go(&cont, Go::Prev),
                 Button::Like => playing().map(Remote::ToggleLike),
                 Button::Add => playing().map(Remote::Add),
             };
@@ -429,6 +422,14 @@ fn exit_now() -> ! {
     std::process::exit(0)
 }
 
+/// Parça geçme isteği: arayüz uyuyorsa devam ettirici yapar. Arayüze ayrıca ileti gerekmez (None)
+fn go(cont: &Mutex<ContShared>, g: Go) -> Option<Remote> {
+    if let Ok(mut c) = cont.lock() {
+        c.go.push(g);
+    }
+    None
+}
+
 fn status_text(player: &Player, cont: &Mutex<ContShared>) -> String {
     let st = player.status();
     let track = cont.lock().ok().and_then(|c| c.queue.get(c.cur?).cloned());
@@ -506,13 +507,10 @@ fn media_controls(
             E::Play => player.play(),
             E::Pause => player.pause(),
             E::Next => {
-                if let Ok(mut c) = cont.lock() {
-                    c.skip_next = true;
-                }
-                let _ = tx.send(Remote::Next);
+                go(&cont, Go::Next);
             }
             E::Previous => {
-                let _ = tx.send(Remote::Prev);
+                go(&cont, Go::Prev);
             }
             // sistem medya penceresindeki zaman çizgisinden sarma
             E::SetPosition(p) => player.seek(p.0),

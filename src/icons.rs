@@ -78,6 +78,7 @@ pub enum Icon {
     Pin,
     /// soru işareti: şarkı bilmece
     Quiz,
+    Phone,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -838,6 +839,15 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                     stroke,
                 );
             }
+        }
+        Icon::Phone => {
+            let b = Rect::from_center_size(r.center(), vec2(w * 0.62, h));
+            p.rect_stroke(b, w * 0.14, stroke);
+            let y = b.bottom() - h * 0.17;
+            p.line_segment(
+                [pos2(b.center().x - w * 0.09, y), pos2(b.center().x + w * 0.09, y)],
+                stroke,
+            );
         }
         Icon::Quiz => {
             arc(

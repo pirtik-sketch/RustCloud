@@ -22,6 +22,103 @@ const PREFETCH_LEAD: Duration = Duration::from_secs(30);
 /// Otomatik DJ geçişi parçanın sonundan ~1 dk önce bile başlayabilir; indirme ve çözümleme de zaman alır
 const DJ_LEAD: Duration = Duration::from_secs(85);
 
+/// Kısayol, medya tuşu ya da telefondan gelen istek: arayüz uyanıksa o yapar, uyuyorsa devam ettirici
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Go {
+    Next,
+    Prev,
+    /// sıradaki bu parça; sıra bu arada değişmiş olabilir diye kimliğiyle
+    Jump {
+        at: usize,
+        id: u64,
+    },
+}
+
+/// Sırada arayüz dışından (telefon) yapılan değişiklik: buradaki sıraya hemen, arayüzünkine ilk karede uygulanır
+#[derive(Clone)]
+pub enum Edit {
+    Insert {
+        at: usize,
+        tracks: Vec<Track>,
+    },
+    Remove {
+        at: usize,
+        id: u64,
+    },
+    Move {
+        from: usize,
+        to: usize,
+        id: u64,
+    },
+    /// yepyeni sıra; çalan parça kalmaz
+    Replace(Vec<Track>),
+}
+
+/// Parçanın sıradaki yeri: söylenen yerde değilse kimliğinden bulunur
+pub fn find(queue: &[Track], at: usize, id: u64) -> Option<usize> {
+    if queue.get(at).is_some_and(|t| t.id == id) {
+        return Some(at);
+    }
+    queue.iter().position(|t| t.id == id)
+}
+
+impl Edit {
+    pub fn apply(&self, queue: &mut Vec<Track>, cur: &mut Option<usize>) {
+        match self {
+            Edit::Insert { at, tracks } => {
+                let at = (*at).min(queue.len());
+                queue.splice(at..at, tracks.iter().cloned());
+                if let Some(c) = cur.as_mut().filter(|c| at <= **c) {
+                    *c += tracks.len();
+                }
+            }
+            Edit::Remove { at, id } => {
+                let Some(i) = find(queue, *at, *id).filter(|i| Some(*i) != *cur) else {
+                    return;
+                };
+                queue.remove(i);
+                if let Some(c) = cur.as_mut().filter(|c| i < **c) {
+                    *c -= 1;
+                }
+            }
+            Edit::Move { from, to, id } => {
+                let Some(i) = find(queue, *from, *id) else {
+                    return;
+                };
+                let t = queue.remove(i);
+                let to = (*to).min(queue.len());
+                queue.insert(to, t);
+                if let Some(c) = cur {
+                    *c = match *c {
+                        c if c == i => to,
+                        c if i < c && to >= c => c - 1,
+                        c if i > c && to <= c => c + 1,
+                        c => c,
+                    };
+                }
+            }
+            Edit::Replace(tracks) => {
+                queue.clone_from(tracks);
+                *cur = None;
+            }
+        }
+    }
+}
+
+/// Sırayı değiştir; hazırlanan sıradaki artık geçersiz olabilir
+pub fn edit(shared: &Mutex<Shared>, player: &Player, e: Edit) {
+    let mut sh = shared.lock().unwrap();
+    let mut cur = sh.cur;
+    e.apply(Arc::make_mut(&mut sh.queue), &mut cur);
+    sh.cur = cur;
+    sh.edits.push(e);
+    // boşluksuz eklenmiş hazırlık geri alınamaz: o parça yine de sıradaki olur
+    if sh.plan.is_some() && !player.status().queued_locked {
+        sh.plan = None;
+        player.clear_queued();
+    }
+}
+
 /// Hazırlanan sıradaki parça
 #[derive(Clone, Copy, PartialEq)]
 pub struct Plan {
@@ -42,8 +139,12 @@ pub struct Shared {
     /// uyku zamanlayıcısı "parça bitince" modunda
     pub stop_after_track: bool,
     pub ui_alive: Instant,
-    /// arayüz uyurken medya tuşundan gelen "sonraki" isteği
-    pub skip_next: bool,
+    /// bekleyen istekler: ilk uyanan (arayüz ya da burası) yapar
+    pub go: Vec<Go>,
+    /// arayüzün sırasına da uygulanacak değişiklikler
+    pub edits: Vec<Edit>,
+    /// birlikte dinlerken konuğuz: çalanı ev sahibi seçer
+    pub locked: bool,
     /// devam ettirici yeni bir parçaya geçti; arayüz uyanınca bunu benimser
     pub advanced: bool,
     pub plan: Option<Plan>,
@@ -98,10 +199,9 @@ pub struct Continuer {
     pub shared: Arc<Mutex<Shared>>,
 }
 
-impl Continuer {
-    /// `wake`: pencereyi öne getirir
-    pub fn new(sc: Arc<Sc>, player: Player, notifier: Notifier, wake: impl Fn() + Send + 'static) -> Self {
-        let shared = Arc::new(Mutex::new(Shared {
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
             queue: Arc::new(Vec::new()),
             cur: None,
             gen: 0,
@@ -109,7 +209,9 @@ impl Continuer {
             repeat_one: false,
             stop_after_track: false,
             ui_alive: Instant::now(),
-            skip_next: false,
+            go: Vec::new(),
+            edits: Vec::new(),
+            locked: false,
             advanced: false,
             plan: None,
             fade: Duration::ZERO,
@@ -124,7 +226,14 @@ impl Continuer {
             new_year: false,
             focused: true,
             outputs: Vec::new(),
-        }));
+        }
+    }
+}
+
+impl Continuer {
+    /// `wake`: pencereyi öne getirir
+    pub fn new(sc: Arc<Sc>, player: Player, notifier: Notifier, wake: impl Fn() + Send + 'static) -> Self {
+        let shared: Arc<Mutex<Shared>> = Arc::default();
         let s = shared.clone();
         let _ = std::thread::Builder::new()
             .name("continuer".into())
@@ -173,6 +282,32 @@ fn pick(sh: &Shared, cur: usize, ended_or_auto: bool) -> Option<usize> {
     }
     let playable: Vec<bool> = sh.queue.iter().map(Track::is_playable).collect();
     pick_next(&playable, cur, sh.repeat_all)
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    To(usize),
+    Rewind,
+}
+
+/// Birikmiş istekler art arda uygulanınca varılan parça
+fn follow(sh: &Shared, go: &[Go], pos: Duration) -> Option<Step> {
+    let mut at = None;
+    for g in go {
+        let from = at.or(sh.cur);
+        let to = match g {
+            Go::Next => from.and_then(|c| pick(sh, c, false)),
+            Go::Prev if at.is_none() && pos > Duration::from_secs(3) => return Some(Step::Rewind),
+            Go::Prev => from.and_then(|c| (0..c).rev().find(|i| sh.queue[*i].is_playable())),
+            Go::Jump { at, id } => find(&sh.queue, *at, *id),
+        };
+        at = to.or(at);
+    }
+    match at {
+        Some(i) => Some(Step::To(i)),
+        None if go.contains(&Go::Prev) => Some(Step::Rewind), // öncesi yok: başa sar
+        None => None,
+    }
 }
 
 fn run(
@@ -339,18 +474,30 @@ fn run(
                 continue; // arayüz uyanık: işi o yapar
             }
             let ended = player.peek_ended() == Some(sh.gen);
-            let skip = std::mem::take(&mut sh.skip_next);
-            if !(ended || skip) {
+            let mut go = std::mem::take(&mut sh.go);
+            if sh.locked {
+                go.clear();
+            }
+            if !ended && go.is_empty() {
                 continue;
             }
-            if ended && sh.stop_after_track {
+            if ended && go.is_empty() && sh.stop_after_track {
                 sh.stop_after_track = false;
                 continue;
             }
-            let Some(cur) = sh.cur else { continue };
-            let Some(i) = pick(&sh, cur, ended) else {
-                continue;
+            let i = if go.is_empty() {
+                sh.cur.and_then(|c| pick(&sh, c, true))
+            } else {
+                match follow(&sh, &go, st.pos) {
+                    Some(Step::To(i)) => Some(i),
+                    Some(Step::Rewind) => {
+                        player.seek(Duration::ZERO);
+                        None
+                    }
+                    None => None,
+                }
             };
+            let Some(i) = i else { continue };
             let track = sh.queue[i].clone();
             sh.gen += 1;
             sh.cur = Some(i);
@@ -367,5 +514,116 @@ fn run(
                 player.load(gen, clip);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track(id: u64) -> Track {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": format!("p{id}"), "duration": 200_000,
+            "media": {"transcodings": [{
+                "url": "https://x/s", "preset": "aac_160k",
+                "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}
+            }]}
+        }))
+        .unwrap()
+    }
+
+    fn ids(q: &[Track]) -> Vec<u64> {
+        q.iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn edits_keep_the_playing_track() {
+        let mut q: Vec<Track> = (1..=5).map(track).collect();
+        let mut cur = Some(2); // 3
+        let mut run = |e: Edit| {
+            e.apply(&mut q, &mut cur);
+            (ids(&q), cur)
+        };
+        let new = |id| vec![track(id)];
+        assert_eq!(
+            run(Edit::Insert {
+                at: 3,
+                tracks: new(9)
+            }),
+            (vec![1, 2, 3, 9, 4, 5], Some(2))
+        );
+        assert_eq!(
+            run(Edit::Insert {
+                at: 0,
+                tracks: new(8)
+            }),
+            (vec![8, 1, 2, 3, 9, 4, 5], Some(3))
+        );
+        assert_eq!(
+            run(Edit::Remove { at: 0, id: 8 }),
+            (vec![1, 2, 3, 9, 4, 5], Some(2))
+        );
+        // yeri değişmiş parça kimliğinden bulunur; çalan parça çıkarılmaz
+        assert_eq!(run(Edit::Remove { at: 0, id: 9 }), (vec![1, 2, 3, 4, 5], Some(2)));
+        assert_eq!(run(Edit::Remove { at: 2, id: 3 }), (vec![1, 2, 3, 4, 5], Some(2)));
+        assert_eq!(
+            run(Edit::Move {
+                from: 4,
+                to: 0,
+                id: 5
+            }),
+            (vec![5, 1, 2, 3, 4], Some(3))
+        );
+        assert_eq!(
+            run(Edit::Move {
+                from: 0,
+                to: 4,
+                id: 5
+            }),
+            (vec![1, 2, 3, 4, 5], Some(2))
+        );
+        assert_eq!(
+            run(Edit::Move {
+                from: 2,
+                to: 0,
+                id: 3
+            }),
+            (vec![3, 1, 2, 4, 5], Some(0))
+        );
+        assert_eq!(
+            run(Edit::Insert {
+                at: 99,
+                tracks: new(7)
+            })
+            .0
+            .last(),
+            Some(&7)
+        );
+        assert_eq!(run(Edit::Replace(new(6))), (vec![6], None));
+    }
+
+    #[test]
+    fn requests_while_the_window_sleeps() {
+        let mut sh = Shared::default();
+        sh.queue = Arc::new((1..=4).map(track).collect());
+        sh.cur = Some(1);
+        let at = |sh: &Shared, go: &[Go], s| follow(sh, go, Duration::from_secs(s));
+        assert_eq!(at(&sh, &[Go::Next], 50), Some(Step::To(2)));
+        assert_eq!(at(&sh, &[Go::Next, Go::Next], 50), Some(Step::To(3)));
+        assert_eq!(at(&sh, &[Go::Next, Go::Next, Go::Next], 50), Some(Step::To(3)));
+        assert_eq!(at(&sh, &[Go::Prev], 50), Some(Step::Rewind));
+        assert_eq!(at(&sh, &[Go::Prev], 1), Some(Step::To(0)));
+        assert_eq!(at(&sh, &[Go::Next, Go::Prev], 50), Some(Step::To(1)));
+        assert_eq!(at(&sh, &[Go::Jump { at: 0, id: 4 }], 0), Some(Step::To(3)));
+        assert_eq!(at(&sh, &[Go::Jump { at: 0, id: 99 }], 0), None);
+        sh.cur = Some(0);
+        assert_eq!(at(&sh, &[Go::Prev], 1), Some(Step::Rewind));
+        sh.cur = Some(3);
+        assert_eq!(at(&sh, &[Go::Next], 1), None);
+        sh.repeat_all = true;
+        assert_eq!(at(&sh, &[Go::Next], 1), Some(Step::To(0)));
+        // hiçbir şey çalmıyorken seçilen parça
+        sh.cur = None;
+        assert_eq!(at(&sh, &[Go::Jump { at: 2, id: 3 }], 0), Some(Step::To(2)));
     }
 }

@@ -999,6 +999,18 @@ impl App {
                 },
             )),
         }
+        v.push(row(
+            t!("Telefon, parti ve yayın kartı", "Phone, party and stream card"),
+            t!(
+                "Karekodu okutunca telefonun kumanda olur; misafirler şarkı ekler, OBS'de çalan şarkı görünür.",
+                "Scan a code to control RustCloud from your phone, let guests add songs, or show the track in OBS."
+            ),
+            |a, ui| {
+                if widgets::pill(ui, t!("Aç", "Open"), false).clicked() {
+                    a.open_phone(0);
+                }
+            },
+        ));
         if self.settings.lastfm_session.is_empty() {
             v.push(row(
                 t!("Last.fm API anahtarı", "Last.fm API key"),

@@ -72,6 +72,7 @@ pub(super) enum Cmd {
     OwnSound,
     Quiz,
     Look(NowLook),
+    Phone(usize),
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -383,6 +384,24 @@ impl App {
             "jam arkadas",
             Cmd::Jam,
         );
+        add(
+            Icon::Phone,
+            t!("Telefondan kumanda", "Phone remote"),
+            "karekod qr mobil uzaktan remote",
+            Cmd::Phone(0),
+        );
+        add(
+            Icon::People,
+            t!("Parti modu", "Party mode"),
+            "misafir karekod qr guests",
+            Cmd::Phone(1),
+        );
+        add(
+            Icon::Speaker,
+            t!("Yayın kartı (OBS)", "Stream card (OBS)"),
+            "twitch yayin simdi caliyor now playing overlay",
+            Cmd::Phone(2),
+        );
         add(Icon::Viz, t!("İstatistiklerin", "Your stats"), "", Cmd::Stats);
         add(
             Icon::Quiz,
@@ -668,6 +687,7 @@ impl App {
             }
             Cmd::Stats => self.open_stats(),
             Cmd::Quiz => self.open_quiz(),
+            Cmd::Phone(tab) => self.open_phone(tab),
             Cmd::Look(l) => {
                 self.show_now();
                 self.set_look(l);

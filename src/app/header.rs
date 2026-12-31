@@ -27,6 +27,7 @@ enum HAct {
     Jam,
     Palette,
     Quiz,
+    Phone,
 }
 
 impl App {
@@ -113,7 +114,7 @@ impl App {
                 ui.add_space(14.0);
 
                 // arama kutusu
-                let right_w = 214.0 + if self.update.is_some() { 230.0 } else { 0.0 };
+                let right_w = 252.0 + if self.update.is_some() { 230.0 } else { 0.0 };
                 let sw = (ui.available_width() - right_w).clamp(180.0, 560.0);
                 let (sr, _) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::hover());
                 ui.painter().rect_filled(sr, theme::r(4.0, 16.0), p.header_field);
@@ -199,6 +200,16 @@ impl App {
                     {
                         act = Some(HAct::Jam);
                     }
+                    let phone_on = self.phone_on();
+                    if icons::button_colored(ui, Icon::Phone, 34.0, if phone_on { p.accent } else { n }, h)
+                        .on_hover_text(t!(
+                            "Telefondan kumanda ve parti modu",
+                            "Phone remote and party mode"
+                        ))
+                        .clicked()
+                    {
+                        act = Some(HAct::Phone);
+                    }
                     let viz_active = self.page.view == View::Visualizer;
                     if icons::button_colored(ui, Icon::Viz, 34.0, if viz_active { p.accent } else { n }, h)
                         .on_hover_text(t!("Görselleştirici", "Visualizer"))
@@ -256,6 +267,7 @@ impl App {
             Some(HAct::Settings) => self.open_settings(),
             Some(HAct::Stats) => self.open_stats(),
             Some(HAct::Quiz) => self.open_quiz(),
+            Some(HAct::Phone) => self.open_phone(0),
             Some(HAct::Shortcuts) => self.shortcuts_open = true,
             Some(HAct::Visualizer) => self.open_visualizer(),
             Some(HAct::Mini) => self.set_mini(true),

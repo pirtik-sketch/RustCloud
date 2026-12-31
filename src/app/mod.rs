@@ -28,6 +28,7 @@ mod palette;
 mod party;
 mod peek;
 mod personal;
+mod phonelink;
 mod phones;
 mod pill;
 mod playerbar;
@@ -48,7 +49,7 @@ mod wakeup;
 mod whatsnew;
 mod widgets;
 
-use crate::continuer::Continuer;
+use crate::continuer::{Continuer, Edit, Go};
 use crate::desktop::{Desktop, Remote};
 use crate::discord::{Activity, Discord};
 use crate::eq::EqShared;
@@ -642,6 +643,8 @@ pub struct App {
     /// en güzel yerini dinle
     peeks: peek::Peeks,
     quiz: quiz::Quiz,
+    /// telefondan kumanda, parti modu, yayın kartı
+    phone: phonelink::PhoneLink,
     importer: Option<importer::Importer>,
     jam: together::Jam,
     hotkeys: Option<crate::winext::HotKeys>,
@@ -860,6 +863,7 @@ impl App {
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
+            phone: phonelink::PhoneLink::default(),
             importer: None,
             jam: together::Jam::default(),
             hotkeys: None,
@@ -2953,8 +2957,17 @@ impl App {
         let mut ended = None;
         let slept;
         let mut rang = None;
+        let go;
         {
             let mut c = self.cont.shared.lock().unwrap();
+            for e in c.edits.drain(..) {
+                if matches!(e, Edit::Replace(_)) {
+                    self.unshuffled = None;
+                    self.mixed_in.clear();
+                    self.queue_from = 0;
+                }
+                e.apply(Arc::make_mut(&mut self.queue), &mut self.cur);
+            }
             if let Some(since) = c.rang.take() {
                 // çalar saati devam ettirici başlattı: sıra onunki
                 rang = Some(since);
@@ -2981,7 +2994,8 @@ impl App {
             c.repeat_all = self.repeat == Repeat::All;
             c.repeat_one = self.repeat == Repeat::One;
             c.stop_after_track = self.sleep == Sleep::EndOfTrack;
-            c.skip_next = false;
+            go = std::mem::take(&mut c.go);
+            c.locked = self.jam.is_guest();
             c.fade = Duration::from_secs(self.settings.crossfade as u64);
             c.auto_dj = self.settings.auto_dj;
             c.cache_keep = self.settings.cache_tracks as usize;
@@ -3055,6 +3069,18 @@ impl App {
             self.pstat = self.player.status();
             if self.pos_ms() < 10_000 {
                 self.resume_place();
+            }
+        }
+        for g in go {
+            match g {
+                Go::Next => self.next(false),
+                Go::Prev => self.prev(),
+                Go::Jump { at, id } => {
+                    let i = crate::continuer::find(&self.queue, at, id);
+                    if let Some(i) = i.filter(|_| !self.jam_locked()) {
+                        self.start(i);
+                    }
+                }
             }
         }
     }
@@ -3399,8 +3425,6 @@ impl App {
     fn handle_remote(&mut self) {
         for r in self.desktop.poll() {
             match r {
-                Remote::Next => self.next(false),
-                Remote::Prev => self.prev(),
                 // Windows'ta pencereyi istek geldiği anda Win32 getirir (gizliyken buraya gelinmez)
                 Remote::Show => {
                     if !cfg!(windows) {
@@ -3572,6 +3596,7 @@ impl eframe::App for App {
         self.poll_player();
         self.tick_set();
         self.jam_tick();
+        self.phone_tick();
         self.handle_remote();
         self.take_dropped(ctx);
         theme::tick(ctx);
@@ -3650,6 +3675,7 @@ impl eframe::App for App {
             self.alarm_window(ctx);
             self.whats_new_window(ctx);
             self.own_sounds_window(ctx);
+            self.phone_window(ctx);
             self.jam_window(ctx);
             self.palette_window(ctx);
             self.drop_hint(ctx);
