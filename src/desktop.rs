@@ -350,13 +350,20 @@ impl Desktop {
             self.last_playing = None;
             if let Some(t) = track {
                 let cover = t.art_url("t500x500");
-                let _ = c.set_metadata(souvlaki::MediaMetadata {
-                    title: Some(t.title()),
-                    artist: Some(t.artist()),
-                    album: None,
-                    cover_url: cover.as_deref(),
-                    duration: Some(Duration::from_millis(t.duration_ms())),
-                });
+                #[cfg(windows)]
+                let cover = cover.or_else(blank_cover);
+                let mut show = |cover: Option<&str>| {
+                    c.set_metadata(souvlaki::MediaMetadata {
+                        title: Some(t.title()),
+                        artist: Some(t.artist()),
+                        album: None,
+                        cover_url: cover,
+                        duration: Some(Duration::from_millis(t.duration_ms())),
+                    })
+                };
+                if show(cover.as_deref()).is_err() {
+                    let _ = show(None); // kapak açılamadı: ad yine de yazılsın
+                }
             }
         }
         let (at, was) = self.last_pos;
@@ -396,6 +403,17 @@ impl Desktop {
         #[cfg(windows)]
         win::show(self.hwnd.load(Ordering::Relaxed), false);
     }
+}
+
+/// Kapaksız dosyada medya penceresinde önceki parçanın kapağı kalmasın diye uygulamanın simgesi
+#[cfg(windows)]
+fn blank_cover() -> Option<String> {
+    let file = crate::cache::dir()?.with_file_name("covers").join("none.png");
+    if !file.exists() {
+        std::fs::create_dir_all(file.parent()?).ok()?;
+        std::fs::write(&file, include_bytes!("../assets/icon-256.png")).ok()?;
+    }
+    Some(format!("{}{}", crate::files::ART, file.to_string_lossy()))
 }
 
 /// Süreci kapat

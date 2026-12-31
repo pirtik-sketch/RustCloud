@@ -661,7 +661,7 @@ fn sunrise(p: &egui::Painter, r: Rect, light: f32, k: f32) {
     let dawn = [c(38, 62, 132), c(206, 104, 128), c(255, 176, 104)];
     let col: Vec<Color32> = (0..3)
         .map(|i| theme::mix(night[i], dawn[i], light))
-        .map(|c| theme::film(c, (k * 250.0) as u8))
+        .map(|c| theme::film(c, (k * 255.0) as u8))
         .collect();
     let mid = r.top() + r.height() * 0.62;
     let (a, b) = (
