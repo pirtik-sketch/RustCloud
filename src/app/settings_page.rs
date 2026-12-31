@@ -7,7 +7,7 @@ use super::App;
 use crate::discord::Discord;
 use crate::i18n::{self, LangPref};
 use crate::scene::{self, Scene};
-use crate::settings::{Autostart, BarViz, StartPage, ThemePref};
+use crate::settings::{Autostart, BarViz, PeekMode, StartPage, ThemePref};
 use crate::theme::{self, ACCENTS};
 use crate::themes;
 use crate::winext;
@@ -540,6 +540,23 @@ impl App {
                         a.save_settings();
                         if a.shuffle {
                             a.set_smart_shuffle(on);
+                        }
+                    }
+                },
+            ),
+            row(
+                t!("En güzel yerini dinle", "Hear the best part"),
+                t!("Şarkının üstüne gelince en vurucu 15 saniyesi çalar, çekilince müziğin kaldığı yerden sürer.", "Point at a song to hear its best 15 seconds; your music carries on when you move away."),
+                |a, ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    for (mode, name) in [
+                        (PeekMode::Off, t!("Kapalı", "Off")),
+                        (PeekMode::Hover, t!("Üstünde durunca", "On hover")),
+                        (PeekMode::Alt, t!("Alt basılıyken", "While holding Alt")),
+                    ] {
+                        if widgets::chip(ui, name, a.settings.peek == mode).clicked() {
+                            a.settings.peek = mode;
+                            a.save_settings();
                         }
                     }
                 },
@@ -1274,7 +1291,7 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                const ROWS: [(&str, &str, &str); 25] = [
+                const ROWS: [(&str, &str, &str); 26] = [
                     (
                         "Ctrl + K",
                         "Komut paleti: her şeyi ara",
@@ -1316,6 +1333,11 @@ impl App {
                     ("F5", "Yenile", "Refresh"),
                     ("Ctrl + + / −", "Arayüzü büyüt / küçült", "Zoom in / out"),
                     ("Sağ tık", "Parça menüsü", "Track menu"),
+                    (
+                        "Alt + üstüne gel",
+                        "Şarkının en güzel yerini dinle",
+                        "Hear the best part of a song",
+                    ),
                 ];
                 let half = ROWS.len().div_ceil(2);
                 ui.horizontal_top(|ui| {

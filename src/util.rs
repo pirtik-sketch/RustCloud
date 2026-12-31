@@ -67,6 +67,29 @@ pub struct MediaPlaylist {
     /// fMP4 init segmenti (#EXT-X-MAP)
     pub init: Option<String>,
     pub segments: Vec<String>,
+    /// segmentlerin süreleri, sn (#EXTINF)
+    pub secs: Vec<f64>,
+}
+
+impl MediaPlaylist {
+    /// `from`..`to` saniyelerini içeren segmentler ve ilkinin başladığı saniye
+    pub fn cover(&self, from: f64, to: f64) -> (std::ops::Range<usize>, f64) {
+        let n = self.segments.len();
+        if self.secs.iter().any(|s| *s <= 0.0) {
+            return (0..n, 0.0); // süreler yazılmamış: hepsi
+        }
+        let (mut a, mut start, mut end) = (0, 0.0, 0.0);
+        for (i, len) in self.secs.iter().enumerate() {
+            if end <= from {
+                (a, start) = (i, end);
+            }
+            end += len;
+            if end >= to {
+                return (a..i + 1, start);
+            }
+        }
+        (a..n, start)
+    }
 }
 
 /// Master playlist ise ilk varyantın URI'sini döner.
@@ -83,6 +106,8 @@ pub fn master_variant(text: &str) -> Option<String> {
 pub fn parse_media_playlist(text: &str) -> Result<MediaPlaylist, String> {
     let mut init = None;
     let mut segments = Vec::new();
+    let mut secs = Vec::new();
+    let mut len = 0.0;
     for line in text.lines().map(str::trim) {
         if line.is_empty() {
             continue;
@@ -93,14 +118,18 @@ pub fn parse_media_playlist(text: &str) -> Result<MediaPlaylist, String> {
             }
         } else if let Some(rest) = line.strip_prefix("#EXT-X-MAP:") {
             init = attr(rest, "URI");
+        } else if let Some(rest) = line.strip_prefix("#EXTINF:") {
+            let text = rest.split(',').next().unwrap_or_default().trim();
+            len = text.parse().ok().filter(|v: &f64| v.is_finite()).unwrap_or(0.0);
         } else if !line.starts_with('#') {
             segments.push(line.to_owned());
+            secs.push(std::mem::take(&mut len));
         }
     }
     if segments.is_empty() {
         return Err("HLS playlist'te segment yok".into());
     }
-    Ok(MediaPlaylist { init, segments })
+    Ok(MediaPlaylist { init, segments, secs })
 }
 
 /// Transcoding seçimi: AAC HLS > progressive MP3 > HLS MP3. Şifreli ve Opus elenir.
@@ -547,11 +576,29 @@ mod tests {
         assert_eq!(pl.init.as_deref(), Some("init.mp4"));
         assert_eq!(pl.segments, vec!["seg0.m4s", "seg1.m4s"]);
 
+        assert_eq!(pl.secs, vec![10.0, 10.0]);
         let enc = "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\n#EXTINF:10,\na.m4s\n";
         assert!(parse_media_playlist(enc).is_err());
         let none = "#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:10,\na.m4s\n";
         assert!(parse_media_playlist(none).is_ok());
         assert!(parse_media_playlist("#EXTM3U\n").is_err());
+    }
+
+    #[test]
+    fn playlist_part() {
+        let pl = |secs: &[f64]| MediaPlaylist {
+            init: None,
+            segments: vec![String::new(); secs.len()],
+            secs: secs.to_vec(),
+        };
+        // SoundCloud'da ilk segmentler kısadır
+        let p = pl(&[2.0, 3.0, 5.0, 10.0, 10.0, 10.0, 4.5]);
+        assert_eq!(p.cover(0.0, 1.0), (0..1, 0.0));
+        assert_eq!(p.cover(12.0, 28.0), (3..5, 10.0));
+        assert_eq!(p.cover(10.0, 20.0), (3..4, 10.0));
+        assert_eq!(p.cover(39.0, 90.0), (5..7, 30.0));
+        assert_eq!(p.cover(500.0, 510.0), (6..7, 40.0));
+        assert_eq!(pl(&[0.0, 0.0]).cover(5.0, 9.0), (0..2, 0.0));
     }
 
     #[test]

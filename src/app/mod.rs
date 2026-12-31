@@ -25,6 +25,7 @@ mod ownsound;
 mod pages;
 mod palette;
 mod party;
+mod peek;
 mod personal;
 mod phones;
 mod pill;
@@ -204,6 +205,11 @@ enum Msg {
         found: Vec<crate::import::Match>,
     },
     ListenBrainzUser(Res<String>),
+    /// en güzel yeri hazır (bkz. app/peek.rs)
+    Peek {
+        seq: u64,
+        res: Res<Box<crate::highlight::Highlight>>,
+    },
     /// ses başka çıkışa geçti; boş ad = sistem varsayılanı, None = geçecek yer yok
     Output(Option<String>),
     /// bilgisayardaki dosyaların taraması bitti (None: iptal)
@@ -622,6 +628,8 @@ pub struct App {
     phones_pick: Option<phones::Pick>,
     /// şarkıya özel ses
     own: ownsound::OwnSound,
+    /// en güzel yerini dinle
+    peeks: peek::Peeks,
     importer: Option<importer::Importer>,
     jam: together::Jam,
     hotkeys: Option<crate::winext::HotKeys>,
@@ -838,6 +846,7 @@ impl App {
             sound: None,
             phones_pick: None,
             own: ownsound::OwnSound::default(),
+            peeks: peek::Peeks::default(),
             importer: None,
             jam: together::Jam::default(),
             hotkeys: None,
@@ -1755,7 +1764,7 @@ impl App {
                 });
             }
         }
-        if !self.is_playing() {
+        if !self.is_playing() || self.pstat.peek.is_some() {
             return;
         }
         let mut np: Option<Track> = None;
@@ -2102,6 +2111,7 @@ impl App {
         let Some(track) = self.queue.get(i).cloned() else {
             return;
         };
+        self.drop_peek();
         self.remember_place();
         self.others_moved_on();
         crate::files::know(&track);
@@ -2268,6 +2278,10 @@ impl App {
     }
 
     fn toggle(&mut self) {
+        if self.pstat.peek.is_some() {
+            self.player.toggle(); // önizlemeyi de susturur
+            return;
+        }
         if self.loading || self.jam_locked() {
             return;
         }
@@ -2718,6 +2732,7 @@ impl App {
                 Msg::Picked(what, res) => self.picked(what, res),
                 Msg::Opened(what, list) => self.opened(&what, list),
                 Msg::Output(to) => self.output_changed(to),
+                Msg::Peek { seq, res } => self.peek_ready(seq, res),
                 Msg::Other { seq, track, why, res } => self.other_found(seq, *track, why, res),
                 Msg::ListenBrainzUser(res) => {
                     self.lastfm_busy = false;
@@ -3210,7 +3225,7 @@ impl App {
             }
             return;
         };
-        if self.loading {
+        if self.loading || self.pstat.peek.is_some() {
             return;
         }
         let paused = !self.is_playing();
@@ -3544,6 +3559,7 @@ impl eframe::App for App {
         self.handle_remote();
         self.take_dropped(ctx);
         theme::tick(ctx);
+        self.arm_peek(ctx);
         self.keys(ctx);
         self.handle_side_buttons();
         self.tick_sleep();
@@ -3602,6 +3618,7 @@ impl eframe::App for App {
             self.sound_panel(ctx);
             self.picker_window(ctx);
             self.drag_overlay(ctx);
+            self.peek_view(ctx);
             self.toast(ctx);
             self.login_window(ctx);
             self.shortcuts_window(ctx);
@@ -3616,6 +3633,7 @@ impl eframe::App for App {
             self.palette_window(ctx);
             self.drop_hint(ctx);
         }
+        self.tick_peek(ctx);
         self.party_view(ctx);
         self.wake_view(ctx);
 

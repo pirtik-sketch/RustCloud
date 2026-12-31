@@ -39,6 +39,8 @@ pub(super) enum Act {
     Block(u64, String),
     /// bu parçadan radyo
     Radio(Track),
+    /// en güzel yerini dinle
+    Peek(Track),
     Import,
     RefreshHome,
     Feed,
@@ -117,6 +119,7 @@ impl App {
                 Act::Copy(s) => self.copy(s),
                 Act::Open(u, what) => self.open_on_soundcloud(u, what),
                 Act::PlayNext(t) => self.play_next_track(t),
+                Act::Peek(t) => self.start_peek(t, true),
                 Act::AddQueue(t) => self.add_to_queue(t),
                 Act::Lib(tab) => self.open_lib_tab(tab),
                 Act::Search(q) => {
@@ -1329,6 +1332,13 @@ impl App {
             t!("Bu parçadan radyo başlat", "Start radio from this track"),
             Act::Radio(t.clone()),
         );
+        if t.is_playable() {
+            item(
+                ui,
+                t!("En güzel yerini dinle", "Hear the best part"),
+                Act::Peek(t.clone()),
+            );
+        }
         if crate::other::needed(t) {
             item(
                 ui,

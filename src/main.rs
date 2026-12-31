@@ -21,6 +21,7 @@ mod files;
 mod fonts;
 mod gate;
 mod headphones;
+mod highlight;
 mod history;
 mod icons;
 mod import;

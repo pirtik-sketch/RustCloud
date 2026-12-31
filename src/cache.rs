@@ -181,6 +181,19 @@ pub fn fetch_clip(
     Ok(clip)
 }
 
+fn offline(id: u64) -> Option<Vec<u8>> {
+    let b = std::fs::read(offline_file(id)?).ok()?;
+    (b.len() > 1024).then_some(b)
+}
+
+/// Parçanın bu bilgisayardaki sesi: kendi dosyası, çevrimdışı kopyası ya da önbellekteki
+pub fn kept(t: &Track) -> Option<Vec<u8>> {
+    match crate::files::path_of(t) {
+        Some(path) => crate::files::read_audio(&path).ok(),
+        None => offline(t.id).or_else(|| get(t.id)),
+    }
+}
+
 /// Önce çevrimdışı depo ve önbellek, yoksa SoundCloud; `keep` 0 ise önbellek kullanılmaz
 fn fetch(sc: &Sc, t: &Track, progress: &AtomicU32, cancel: &AtomicBool, keep: usize) -> Res<Vec<u8>> {
     if let Some(path) = crate::files::path_of(t) {
@@ -188,11 +201,9 @@ fn fetch(sc: &Sc, t: &Track, progress: &AtomicU32, cancel: &AtomicBool, keep: us
         progress.store(1000, Relaxed);
         return Ok(b);
     }
-    if let Some(b) = offline_file(t.id).and_then(|p| std::fs::read(p).ok()) {
-        if b.len() > 1024 {
-            progress.store(1000, Relaxed);
-            return Ok(b);
-        }
+    if let Some(b) = offline(t.id) {
+        progress.store(1000, Relaxed);
+        return Ok(b);
     }
     if keep > 0 {
         if let Some(b) = get(t.id) {

@@ -378,6 +378,7 @@ impl App {
 
     /// Satır/kart sürüklenmeye başladıysa parçayı "ele al"
     pub(super) fn drag_source(&mut self, resp: &egui::Response, t: &Track, src: DragSrc) {
+        self.peek_source(resp, t);
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.drag = Some(Drag {
                 track: t.clone(),

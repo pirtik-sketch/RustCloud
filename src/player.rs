@@ -109,6 +109,7 @@ enum Cmd {
         clip: Clip,
         at: f64,
         len: f64,
+        gain: f32,
     },
     PeekStop,
 }
@@ -259,8 +260,8 @@ impl Player {
         let _ = self.tx.send(Cmd::Own { id, own });
     }
     /// Müzik beklerken başka bir parçanın bir bölümünü çal; bitince ya da `peek_stop`ta müzik sürer
-    pub fn peek(&self, clip: Clip, at: f64, len: f64) {
-        let _ = self.tx.send(Cmd::Peek { clip, at, len });
+    pub fn peek(&self, clip: Clip, at: f64, len: f64, gain: f32) {
+        let _ = self.tx.send(Cmd::Peek { clip, at, len, gain });
     }
     pub fn peek_stop(&self) {
         let _ = self.tx.send(Cmd::PeekStop);
@@ -731,7 +732,10 @@ impl Engine {
 
     /// `at`: başlanacak saniye; `mix` varsa yeri o belirler
     fn decode(&self, clip: &Clip, at: f64, mix: Option<&Mix>) -> Result<SymSource, String> {
-        let gain = self.gain_of(clip);
+        self.decode_with(self.gain_of(clip), clip, at, mix)
+    }
+
+    fn decode_with(&self, gain: f32, clip: &Clip, at: f64, mix: Option<&Mix>) -> Result<SymSource, String> {
         let fx = clip.own.as_ref().map_or(&self.fx, |l| &l.fx).clone();
         let data = clip.data.clone();
         // symphonia bozuk/beklenmedik veride panic atabilir; yakalayıp hata göster
@@ -1012,7 +1016,7 @@ impl Engine {
 
     // ---------- önizleme
 
-    fn start_peek(&mut self, clip: Clip, at: f64, len: f64) -> Result<(), String> {
+    fn start_peek(&mut self, clip: Clip, at: f64, len: f64, gain: f32) -> Result<(), String> {
         let resume = match self.peek.take() {
             Some(old) => {
                 self.let_go(old.sink, old.gate);
@@ -1027,7 +1031,7 @@ impl Engine {
             }
         };
         let made = self
-            .decode(&clip, at, None)
+            .decode_with(gain, &clip, at, None)
             .and_then(|s| Ok((s, self.new_sink()?)));
         let (source, sink) = match made {
             Ok(m) => m,
@@ -1191,8 +1195,8 @@ impl Engine {
                 }
             }
             Cmd::Own { id, own } => self.change_own(id, own),
-            Cmd::Peek { clip, at, len } => {
-                if let Err(e) = self.start_peek(clip, at, len) {
+            Cmd::Peek { clip, at, len, gain } => {
+                if let Err(e) = self.start_peek(clip, at, len, gain) {
                     self.report(e);
                 }
             }

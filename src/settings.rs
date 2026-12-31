@@ -43,6 +43,17 @@ pub enum StartPage {
     Lists,
 }
 
+/// Şarkının üstüne gelince en güzel yeri ne zaman dinletilsin
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PeekMode {
+    Off,
+    /// Alt basılıyken
+    Alt,
+    /// üstünde biraz durunca
+    Hover,
+}
+
 /// Kullanıcının kendi ekolayzer ayarı
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -118,6 +129,8 @@ pub struct Settings {
     pub output_device: String,
     /// kısayolla (Ctrl+O) aralarında gezilecek çıkışlar; boş = hepsi
     pub outputs: Vec<String>,
+    /// en güzel yerini dinle
+    pub peek: PeekMode,
     pub eq_user: Vec<EqPreset>,
     /// her ses çıkışı kendi ekolayzerini hatırlasın
     pub eq_per_device: bool,
@@ -242,6 +255,7 @@ impl Default for Settings {
             vocal_cut: 0.0,
             output_device: String::new(),
             outputs: Vec::new(),
+            peek: PeekMode::Alt,
             eq_user: Vec::new(),
             eq_per_device: false,
             eq_devices: Vec::new(),

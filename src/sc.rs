@@ -3,7 +3,7 @@
 use crate::files;
 use crate::util::{
     downsample_max, find_client_id, fmt_count, join_url, master_variant, parse_media_playlist, script_urls,
-    stream_score, strip_query_param,
+    stream_score, strip_query_param, MediaPlaylist,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -320,6 +320,19 @@ impl Track {
             .collect::<Vec<_>>()
             .join(", ")
     }
+}
+
+/// Parçanın sesinin geldiği yer
+pub enum Stream {
+    Progressive(String),
+    Hls { base: String, list: MediaPlaylist },
+}
+
+fn not_ts(bytes: Vec<u8>) -> Res<Vec<u8>> {
+    if bytes.first() == Some(&0x47) {
+        return Err("MPEG-TS segmentleri desteklenmiyor".into());
+    }
+    Ok(bytes)
 }
 
 fn comments_of(page: Page) -> (Vec<Comment>, Option<String>) {
@@ -1118,6 +1131,29 @@ impl Sc {
         Ok(comments_of(page))
     }
 
+    /// Son 100 yorumun parçada yazıldığı saniyeler
+    pub fn comment_times(&self, track: u64) -> Res<Vec<f64>> {
+        if files::is_file(track) {
+            return Ok(Vec::new());
+        }
+        let page: Page = self.api(
+            &format!("{API_URL}/tracks/{track}/comments"),
+            &[
+                ("threaded", "0"),
+                ("filter_replies", "0"),
+                ("sort", "newest"),
+                ("limit", "100"),
+                ("offset", "0"),
+            ],
+        )?;
+        let list = comments_of(page).0;
+        Ok(list
+            .iter()
+            .filter_map(|c| c.timestamp)
+            .map(|ms| ms as f64 / 1000.0)
+            .collect())
+    }
+
     pub fn comments_next(&self, next_href: &str) -> Res<(Vec<Comment>, Option<String>)> {
         Ok(comments_of(self.page(next_href, false)?))
     }
@@ -1181,16 +1217,52 @@ impl Sc {
     /// Parçanın sesini belleğe indirir. Geçmişten gelen parçanın yetki anahtarı bayatsa
     /// parça bilgisi yenilenip bir kez daha denenir.
     pub fn fetch_audio(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
-        match self.fetch_audio_once(t, progress, cancel) {
-            Err(e) if e.contains("HTTP 4") && !cancel.load(Relaxed) => {
-                let fresh = self.track_by_id(t.id)?;
-                self.fetch_audio_once(&fresh, progress, cancel)
-            }
+        let once = |t: &Track| {
+            let all = match self.stream_of(t)? {
+                Stream::Progressive(url) => self.download_progressive(&url, progress, cancel)?,
+                Stream::Hls { base, list } => {
+                    self.download_hls(&base, &list, 0..list.segments.len(), progress, cancel)?
+                }
+            };
+            not_ts(all)
+        };
+        match once(t) {
+            Err(e) if e.contains("HTTP 4") && !cancel.load(Relaxed) => once(&self.track_by_id(t.id)?),
             other => other,
         }
     }
 
-    fn fetch_audio_once(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
+    /// Parçanın akışını aç, sesini indirme (bkz. `piece`)
+    pub fn open_stream(&self, t: &Track) -> Res<Stream> {
+        match self.stream_of(t) {
+            Err(e) if e.contains("HTTP 4") => self.stream_of(&self.track_by_id(t.id)?),
+            other => other,
+        }
+    }
+
+    /// Parçanın `from`. saniyesinden `len` saniyelik bölümü → (ses, bölümün başladığı saniye).
+    /// `dur`: parçanın süresi, sn
+    pub fn piece(
+        &self,
+        stream: &Stream,
+        dur: f64,
+        from: f64,
+        len: f64,
+        cancel: &AtomicBool,
+    ) -> Res<(Vec<u8>, f64)> {
+        let progress = AtomicU32::new(0);
+        let (data, start) = match stream {
+            Stream::Hls { base, list } => {
+                let (range, start) = list.cover(from, from + len);
+                let data = self.download_hls(base, list, range, &progress, cancel)?;
+                (data, start)
+            }
+            Stream::Progressive(url) => self.progressive_piece(url, dur, from, len, cancel)?,
+        };
+        Ok((not_ts(data)?, start))
+    }
+
+    fn stream_of(&self, t: &Track) -> Res<Stream> {
         let tc = t.pick_transcoding().ok_or_else(|| {
             if t.is_drm_only() {
                 t!(
@@ -1216,16 +1288,48 @@ impl Sc {
             params.push(("track_authorization", auth));
         }
         let stream: StreamUrl = self.api(&tc.url, &params)?;
-
-        let bytes = if tc.protocol() == "progressive" {
-            self.download_progressive(&stream.url, progress, cancel)?
-        } else {
-            self.download_hls(&stream.url, progress, cancel)?
-        };
-        if bytes.first() == Some(&0x47) {
-            return Err("MPEG-TS segmentleri desteklenmiyor".into());
+        if tc.protocol() == "progressive" {
+            return Ok(Stream::Progressive(stream.url));
         }
-        Ok(bytes)
+        let mut base = stream.url;
+        let mut text = self.get_text(&base)?;
+        if let Some(variant) = master_variant(&text) {
+            base = join_url(&base, &variant);
+            text = self.get_text(&base)?;
+        }
+        let list = parse_media_playlist(&text)?;
+        Ok(Stream::Hls { base, list })
+    }
+
+    /// Sabit hızlı mp3'ün bir bölümü: saniyeler bayt aralığına çevrilir
+    fn progressive_piece(
+        &self,
+        url: &str,
+        dur: f64,
+        from: f64,
+        len: f64,
+        cancel: &AtomicBool,
+    ) -> Res<(Vec<u8>, f64)> {
+        let part = |a: u64, b: u64| {
+            let range = format!("bytes={a}-{b}");
+            self.agent.get(url).set("Range", &range).call().map_err(es)
+        };
+        // "bytes 0-1/4194304"
+        let head = part(0, 1)?;
+        let size = head
+            .header("Content-Range")
+            .and_then(|v| v.rsplit('/').next()?.parse::<u64>().ok())
+            .filter(|_| head.status() == 206 && dur > 1.0);
+        let Some(size) = size else {
+            let all = self.download_progressive(url, &AtomicU32::new(0), cancel)?;
+            return Ok((all, 0.0));
+        };
+        let byte = |t: f64| ((t / dur).clamp(0.0, 1.0) * size as f64) as u64;
+        let (a, b) = (byte(from), byte(from + len).min(size.saturating_sub(1)));
+        let mut data = Vec::new();
+        let body = part(a, b.max(a))?.into_reader();
+        body.take(MAX_BODY).read_to_end(&mut data).map_err(es)?;
+        Ok((data, a as f64 / size as f64 * dur))
     }
 
     fn download_progressive(&self, url: &str, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
@@ -1250,19 +1354,20 @@ impl Sc {
         Ok(buf)
     }
 
-    fn download_hls(&self, url: &str, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
-        let mut playlist_url = url.to_owned();
-        let mut text = self.get_text(&playlist_url)?;
-        if let Some(variant) = master_variant(&text) {
-            playlist_url = join_url(&playlist_url, &variant);
-            text = self.get_text(&playlist_url)?;
-        }
-        let pl = parse_media_playlist(&text)?;
-        let mut urls = Vec::with_capacity(pl.segments.len() + 1);
-        if let Some(init) = &pl.init {
-            urls.push(join_url(&playlist_url, init));
-        }
-        urls.extend(pl.segments.iter().map(|s| join_url(&playlist_url, s)));
+    fn download_hls(
+        &self,
+        base: &str,
+        pl: &MediaPlaylist,
+        range: std::ops::Range<usize>,
+        progress: &AtomicU32,
+        cancel: &AtomicBool,
+    ) -> Res<Vec<u8>> {
+        let urls: Vec<String> = pl
+            .init
+            .iter()
+            .chain(&pl.segments[range])
+            .map(|s| join_url(base, s))
+            .collect();
 
         let parts = self.fetch_parallel(&urls, progress, cancel)?;
         let mut out = Vec::with_capacity(parts.iter().map(Vec::len).sum());
