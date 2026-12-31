@@ -39,7 +39,7 @@ impl App {
                         ui.set_height(h - 24.0);
                         widgets::hrow(ui, 30.0, |ui| {
                             ui.label(
-                                RichText::new(t!("Sıradaki", "Next up"))
+                                RichText::new(t!("Sıradaki", "Up next"))
                                     .font(theme::bold(17.0))
                                     .color(theme::p().text),
                             );

@@ -435,6 +435,14 @@ impl App {
             sa = sa.vertical_scroll_offset(self.lyr.scroll);
         }
         let mut seek = None;
+        // alttaki düğmeler görününce altlarında kalan satırlar çekilir
+        let tools = ui
+            .ctx()
+            .animate_bool(ui.id().with("lyr_tools"), hovered && l.synced);
+        let veil = |r: Rect| {
+            let under = (r.bottom() - (area.bottom() - 46.0)) / 20.0;
+            1.0 - tools * under.clamp(0.0, 1.0)
+        };
         let out = sa.show(ui, |ui| {
             ui.set_height(total);
             let origin = ui.max_rect().min;
@@ -482,7 +490,7 @@ impl App {
                     2 => 0.34,
                     _ => 0.26,
                 };
-                let dim = if free || resp.hovered() { 0.6 } else { dim };
+                let dim = veil(whole) * if free || resp.hovered() { 0.6 } else { dim };
                 ui.painter()
                     .galley_with_override_text_color(r.min, g.clone(), theme::fade(p.text, dim));
                 beneath(&|tr| under_alpha(tr, cur == Some(i), dim));

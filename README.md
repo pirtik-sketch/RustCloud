@@ -45,7 +45,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Accent colours, an accent taken from the cover or from Windows, your own font, adjustable interface size
 - **Now playing** screen (`Ctrl+P`, `F11` for full screen) with big artwork, lyrics, queue, related tracks and comments, in four looks: the cover, a **spinning record** you can grab and turn to seek, a poster, or lyrics only. The buttons fade away while the mouse rests
 - **Lyrics** (`Ctrl+T`), synced line by line from [LRCLIB](https://lrclib.net), and **word by word** where the song has it: click a line to jump there, nudge the timing, search by hand when the match is wrong. Slowed and sped-up versions are retimed. Korean, Cyrillic and Greek lines show how they are read in Latin letters
-- **Translated lyrics:** press "In English" (or "Türkçesi") and every foreign line gets its translation underneath
+- **Translated lyrics:** press "Translation" and every foreign line gets its translation underneath
 - **Karaoke:** full-screen lyrics that fill in as they are sung, with the vocals turned down and a countdown in the gaps
 - **Command palette** (`Ctrl+K`): pages, playlists, settings and actions from one box
 - Mini player, and a **corner pill** (`Ctrl+Shift+M`): a tiny strip with the cover, the controls and the lyric line being sung

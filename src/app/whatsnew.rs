@@ -83,7 +83,7 @@ fn list() -> Vec<New> {
             t!("Sözlerin Türkçesi", "Lyrics in your language"),
             t!(
                 "Yabancı sözlerin altında çevirisi yazar; sözlerde “Türkçesi”ne bas",
-                "Foreign lyrics get a translation under each line; press “In English”"
+                "Foreign lyrics get a translation under each line; press “Translation”"
             ),
             None,
         ),

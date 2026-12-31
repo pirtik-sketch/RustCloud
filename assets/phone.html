@@ -327,7 +327,7 @@ async function shelves() {
   if (me !== asked) return;
   const name = l => l.id === 'likes' ? L('Beğendiklerin', 'Your likes') : l.id === 'history' ? L('Son çalınanlar', 'Recently played') : l.name;
   put($('found'), el('h2', '', L('Listelerin', 'Your playlists')), ...j.lists.filter(l => l.n).map(l => {
-    const b = el('div', 'row', el('div', 'pic', icon(l.id === 'likes' ? 'heart' : l.id === 'history' ? 'clock' : 'list')), el('div', 'txt', el('b', '', name(l)), el('span', '', L(`${l.n} şarkı`, `${l.n} songs`))), tool('play', L('Çal', 'Play'), () => { act('play', { list: l.id }); show('now'); }));
+    const b = el('div', 'row', el('div', 'pic', icon(l.id === 'likes' ? 'heart' : l.id === 'history' ? 'clock' : 'list')), el('div', 'txt', el('b', '', name(l)), el('span', '', L(`${l.n} şarkı`, l.n === 1 ? '1 song' : `${l.n} songs`))), tool('play', L('Çal', 'Play'), () => { act('play', { list: l.id }); show('now'); }));
     b.onclick = async () => { const me = ++asked; put($('found'), el('div', 'spin')); const j = await get('/api/list?id=' + encodeURIComponent(l.id)); if (me === asked) tracks(j, L('Liste boş.', 'The list is empty.'), { id: l.id, name: name(l) }); };
     return b;
   }));

@@ -328,7 +328,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     for z in [1.5f32, 1.25, 1.1, 1.0, 0.9] {
                         let on = (a.settings.zoom - z).abs() < 0.01;
-                        if widgets::chip(ui, &format!("%{:.0}", z * 100.0), on).clicked() {
+                        if widgets::chip(ui, &tf!("%{:.0}", "{:.0}%", z * 100.0), on).clicked() {
                             ui.ctx().set_zoom_factor(z);
                         }
                     }

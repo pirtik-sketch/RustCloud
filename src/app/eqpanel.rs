@@ -555,7 +555,7 @@ impl App {
                 }
             },
         );
-        let pct = |v: f32| format!("%{:.0}", v * 100.0);
+        let pct = |v: f32| tf!("%{:.0}", "{:.0}%", v * 100.0);
         slider(
             ui,
             t!("Vokal kısma", "Vocal cut"),
