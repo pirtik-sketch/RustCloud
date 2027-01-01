@@ -28,6 +28,9 @@ impl App {
                 filter.is_empty()
                     || t.title().to_lowercase().contains(&filter)
                     || t.artist().to_lowercase().contains(&filter)
+                    || self
+                        .note_for(t.id)
+                        .is_some_and(|n| n.to_lowercase().contains(&filter))
             })
             .collect();
         let top_h = 16.0 + BANNER_H + ACTIONS_H;
@@ -508,6 +511,10 @@ impl App {
             p.text
         };
         let note = self.note_of(t).unwrap_or_default();
+        // kullanıcının kendi notu, tek satırda
+        let memo = self
+            .note_for(t.id)
+            .map(|n| format!("“{}”", n.split_whitespace().collect::<Vec<_>>().join(" ")));
         if p.classic || compact {
             if t.is_explicit() {
                 x += widgets::explicit_badge(ui.painter(), pos2(x, cy));
@@ -524,6 +531,9 @@ impl App {
             add(t.title(), 13.0, tc);
             if !note.is_empty() {
                 add(&format!("  · {note}"), 12.0, p.faint);
+            }
+            if let Some(m) = &memo {
+                add(&format!("  · {m}"), 12.0, p.accent);
             }
             let g = ui.fonts(|f| f.layout_job(job));
             ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g, tc);
@@ -552,6 +562,18 @@ impl App {
             ui.painter().galley_with_override_text_color(ar.min, g, c);
             if a.clicked() {
                 acts.push(Act::Artist(t.clone()));
+            }
+            let left = x + tw - ar.right() - 14.0;
+            if let Some(m) = memo.filter(|_| left > 40.0) {
+                let c = theme::mix(p.accent, p.secondary, 0.25);
+                let g = one_line(ui, &m, theme::regular(12.5), c, left);
+                let cut = g.elided;
+                let mr = Rect::from_min_size(pos2(ar.right() + 12.0, ar.top()), g.size());
+                ui.painter().galley(mr.min, g, c);
+                if cut {
+                    ui.interact(mr, ui.id().with(("lmemo", i)), Sense::hover())
+                        .on_hover_text(self.note_for(t.id).unwrap_or_default());
+                }
             }
         }
 

@@ -161,6 +161,8 @@ pub struct Settings {
     /// aynısı sözü tamamlada
     pub line_best: u32,
     pub line_streak: u32,
+    /// yeni rozet kazanınca haber ver
+    pub badges: bool,
     /// biri konuşunca müziği kıs (duck.rs): açık mı, bütün uygulamalar mı, duraklatsın mı, kalan ses
     pub duck: bool,
     pub duck_all: bool,
@@ -306,6 +308,7 @@ impl Default for Settings {
             quiz_streak: 0,
             line_best: 0,
             line_streak: 0,
+            badges: true,
             duck: false,
             duck_all: false,
             duck_pause: false,

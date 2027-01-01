@@ -427,6 +427,10 @@ impl App {
         });
     }
 
+    pub(super) fn record_held(&self) -> bool {
+        self.now.disc.hand.is_some()
+    }
+
     /// Plağı bırak: müzik kaldığın yerden sürer
     pub(super) fn drop_record(&mut self) {
         if let Some(h) = self.now.disc.hand.take() {

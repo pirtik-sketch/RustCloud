@@ -368,6 +368,25 @@ impl App {
                     }
                 }
             }),
+            switch(
+                t!(
+                    "Ana sayfada “Bugün ne yapalım?”",
+                    "“What shall we do today?” on Home"
+                ),
+                t!(
+                    "Keşif, oyun ve günün anısı için üç kart.",
+                    "Three cards: discovery, a game and the memory of the day."
+                ),
+                |s| &mut s.home_fun,
+            ),
+            switch(
+                t!("Rozet kazanınca haber ver", "Tell me about new badges"),
+                t!(
+                    "Anıların sayfasındaki rozetler için küçük bir kart iner.",
+                    "A small card drops in for badges on the Your memories page."
+                ),
+                |s| &mut s.badges,
+            ),
             row(
                 t!("Açılış sayfası", "Start page"),
                 t!(
@@ -560,6 +579,11 @@ impl App {
                         }
                     }
                 },
+            ),
+            switch(
+                t!("Kaydırarak keşfette kendiliğinden geç", "Move on by itself in Swipe to discover"),
+                t!("15 saniye dolunca sıradaki karta geçer; kapalıyken sen kaydırana kadar bekler.", "Goes to the next card after 15 seconds; off, it waits for you to swipe."),
+                |s| &mut s.swipe_auto,
             ),
             switch(
                 t!("Müstehcen sözlü parçaları gizle", "Hide explicit tracks"),

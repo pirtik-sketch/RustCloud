@@ -21,6 +21,7 @@ mod looks;
 mod lyricsview;
 mod mini;
 mod nav;
+mod notesui;
 mod now;
 mod origin;
 mod otherview;
@@ -46,6 +47,7 @@ mod settings_page;
 mod shelf;
 mod shuffle;
 mod statspage;
+mod story;
 mod suggest;
 mod swipe;
 mod themes_ui;
@@ -176,6 +178,14 @@ enum Msg {
         comments: Res<Vec<Comment>>,
     },
     /// yıl özetinin paylaşım resmi
+    /// anılar ve rozetler hesaplandı; `listened`: yeni bir dinlemeden sonra
+    Story {
+        mem: crate::memories::Memories,
+        badges: Vec<crate::badges::Badge>,
+        listened: bool,
+    },
+    /// kayıttan çalınacak şarkılar (sıranın adı, şarkılar)
+    PlayMany(String, Res<Vec<Track>>),
     RecapCard {
         year: i64,
         img: Option<Box<egui::ColorImage>>,
@@ -432,12 +442,14 @@ enum View {
     Explore,
     /// kaydırarak keşfet
     Swipe,
+    /// anılar ve rozetler
+    Story,
 }
 
 impl View {
     /// Keşfet sekmesinden açılan sayfalar
     fn in_explore(self) -> bool {
-        matches!(self, View::Explore | View::Swipe | View::Quiz)
+        matches!(self, View::Explore | View::Swipe | View::Quiz | View::Story)
     }
 }
 
@@ -679,6 +691,10 @@ pub struct App {
     /// en güzel yerini dinle
     peeks: peek::Peeks,
     quiz: quiz::Quiz,
+    /// anılar ve rozetler
+    story: story::Story,
+    /// şarkı notları
+    book: notesui::NoteBook,
     /// biri konuşunca müziği kısan dinleyici
     ducker: Option<crate::duck::Ducker>,
     /// telefonlarla bilmece yarışı
@@ -909,6 +925,8 @@ impl App {
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
+            story: story::Story::default(),
+            book: notesui::NoteBook::load(),
             ducker: None,
             race: race::Race::default(),
             swipe: swipe::Swipe::default(),
@@ -974,6 +992,7 @@ impl App {
         }
         app.sync_news();
         app.check_recap();
+        app.story_refresh(false);
         app.check_whats_new(first_run);
         if !app.files.shelf.is_empty() {
             app.rescan_files(); // kapalıyken eklenen dosyalar
@@ -1897,6 +1916,7 @@ impl App {
             ms: l.ms,
         });
         self.stats_view = None;
+        self.story_refresh(true);
         // iki servis de aynı kuralı kullanır: yarısı ya da 4 dakika
         if !crate::lastfm::should_scrobble(t.duration_ms(), l.ms) {
             return;
@@ -2793,6 +2813,12 @@ impl App {
                 } => self.track_info(id, list, by, comments),
                 Msg::ChapterFound { id, i, title, track } => self.chapter_found(id, i, title, track),
                 Msg::RecapCard { year, img } => self.recap_card(year, img),
+                Msg::Story {
+                    mem,
+                    badges,
+                    listened,
+                } => self.story_ready(mem, badges, listened),
+                Msg::PlayMany(name, res) => self.play_many(name, res),
                 Msg::RecapTracks { year, save, res } => self.recap_ready(year, save, res),
                 Msg::Smart { seed, res } => {
                     if let Ok(list) = res {
@@ -3660,6 +3686,7 @@ impl eframe::App for App {
         self.drain();
         self.sync_continuer();
         self.sync_own_sound();
+        self.sync_note();
         self.poll_player();
         self.tick_set();
         self.jam_tick();
@@ -3734,10 +3761,12 @@ impl eframe::App for App {
             self.picker_window(ctx);
             self.drag_overlay(ctx);
             self.peek_view(ctx);
+            self.note_bubble(ctx);
             self.toast(ctx);
             self.login_window(ctx);
             self.shortcuts_window(ctx);
             self.local_dialog_window(ctx);
+            self.note_window(ctx);
             self.theme_editor_window(ctx);
             self.importer_window(ctx);
             self.other_window(ctx);
@@ -3748,6 +3777,7 @@ impl eframe::App for App {
             self.jam_window(ctx);
             self.palette_window(ctx);
             self.drop_hint(ctx);
+            self.badge_pop(ctx);
         }
         self.tick_peek(ctx);
         self.party_view(ctx);

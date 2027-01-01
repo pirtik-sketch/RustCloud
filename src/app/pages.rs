@@ -63,6 +63,8 @@ pub(super) enum Act {
     PlayId(u64),
     /// parçayı verilen andan (ms) çal
     PlayFrom(Box<Track>, u64),
+    /// şarkıya not yaz ya da notu düzenle
+    Note(Track),
     /// uzun kayıtta kalınan yeri unut
     ForgetPlace(u64),
     /// bilgisayardaki dosyayı klasöründe göster
@@ -104,6 +106,7 @@ impl App {
                     View::Quiz => self.quiz_page(&mut inner, &mut acts),
                     View::Explore => self.explore_page(&mut inner, &mut acts),
                     View::Swipe => self.swipe_page(&mut inner, &mut acts),
+                    View::Story => self.story_page(&mut inner, &mut acts),
                 }
                 if self.page.view != View::Recap {
                     self.recap.drop_card();
@@ -147,6 +150,7 @@ impl App {
                 Act::PlayId(id) => self.play_by_id(id),
                 Act::PlayFrom(t, ms) => self.play_from(*t, ms),
                 Act::ForgetPlace(id) => self.forget_place(id),
+                Act::Note(t) => self.edit_note(&t),
                 Act::NewLocal(tracks) => {
                     self.local_dialog = Some(super::LocalDialog::New {
                         name: String::new(),
@@ -1386,6 +1390,11 @@ impl App {
                 Act::RemoveLocal(lid, t.id),
             );
         }
+        let text = match self.note_for(t.id) {
+            Some(_) => t!("Notu düzenle…", "Edit the note…"),
+            None => t!("Not yaz…", "Write a note…"),
+        };
+        item(ui, text, Act::Note(t.clone()));
         if self.place_frac(t).is_some() {
             item(
                 ui,

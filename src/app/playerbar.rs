@@ -496,6 +496,7 @@ impl App {
         let tg = one_line(ui, t.title(), font, p.text, tw - (ttx - tx));
         let title_rect = Rect::from_min_size(pos2(ttx, ty), tg.size());
         ui.painter().galley(title_rect.min, tg, p.text);
+        self.book.foot = Some(Rect::from_min_max(art.left_top(), title_rect.max));
         if ui
             .interact(title_rect, ui.id().with("bar_title"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)

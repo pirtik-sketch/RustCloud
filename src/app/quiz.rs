@@ -542,6 +542,9 @@ impl App {
         *best = (*best).max(g.score);
         *longest = (*longest).max(g.best_streak);
         self.save_settings();
+        if self.quiz.record {
+            self.story_refresh(true); // rozeti olabilir
+        }
     }
 
     /// Her karede: sayfadan çıkınca bilmece susar, müzik kaldığı yerden sürer

@@ -515,6 +515,7 @@ impl App {
             likes: self.likes.clone(),
             follows: self.follows.clone(),
             blocked,
+            notes: self.book.notes.list().to_vec(),
         };
         let date = crate::util::date_of(super::pages::now_unix());
         match serde_json::to_string(&b) {
@@ -526,7 +527,10 @@ impl App {
         }
     }
 
-    fn restore_backup(&mut self, b: Backup) {
+    fn restore_backup(&mut self, mut b: Backup) {
+        if self.book.notes.merge(std::mem::take(&mut b.notes)) > 0 {
+            self.book.notes.save();
+        }
         let (nl, nt, na) = b.merge(
             &mut self.locals,
             &mut self.likes,

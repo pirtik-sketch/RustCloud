@@ -238,6 +238,7 @@ pub struct Backup {
     pub likes: Vec<Track>,
     pub follows: Vec<Artist>,
     pub blocked: Vec<u64>,
+    pub notes: Vec<crate::notes::Note>,
 }
 
 impl Backup {
@@ -393,6 +394,7 @@ mod tests {
                 ..Default::default()
             }],
             blocked: vec![40],
+            notes: Vec::new(),
         };
         let text = serde_json::to_string(&b).unwrap();
         let mut lists = vec![list(1, "Yol", &[3, 4]), list(5, "Bende olan", &[8])];

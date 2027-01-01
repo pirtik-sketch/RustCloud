@@ -89,6 +89,7 @@ pub enum Icon {
     /// bu çalan ne: büyüteç içinde ses
     Hear,
     Picture,
+    Sun,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -935,6 +936,14 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             let thin = Stroke::new(stroke.width * 0.9, c);
             for (x, l) in [(0.28, 0.1), (0.42, 0.19), (0.56, 0.1)] {
                 p.line_segment([at(x, 0.42 - l), at(x, 0.42 + l)], thin);
+            }
+        }
+        Icon::Sun => {
+            let c0 = r.center();
+            p.circle_filled(c0, w * 0.2, c);
+            for k in 0..8 {
+                let d = eframe::egui::Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4);
+                p.line_segment([c0 + d * w * 0.34, c0 + d * w * 0.48], stroke);
             }
         }
         Icon::Picture => {

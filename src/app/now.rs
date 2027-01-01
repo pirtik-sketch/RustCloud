@@ -291,6 +291,10 @@ impl App {
             }
             art.left()
         };
+        let held = self.now.look == NowLook::Record && self.record_held();
+        if !held {
+            self.note_sticker(ui, Rect::from_center_size(mid, vec2(side, side) * grown), t);
+        }
         let mut y = top + side + 18.0;
         let mut tx = left;
         if t.is_explicit() {

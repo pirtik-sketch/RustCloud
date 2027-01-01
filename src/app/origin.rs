@@ -50,6 +50,7 @@ impl App {
             View::Explore => t!("Keşfet", "Discover").to_owned(),
             View::Swipe => t!("Kaydırarak keşfet", "Swipe to discover").to_owned(),
             View::Recap => t!("Yılın özeti", "Year in review").to_owned(),
+            View::Story => t!("Anıların", "Your memories").to_owned(),
             View::Stats => t!("İstatistiklerin", "Your stats").to_owned(),
             View::Track => g.track.as_ref()?.title().to_owned(),
             View::Tracks | View::Profile => g.title.clone(),

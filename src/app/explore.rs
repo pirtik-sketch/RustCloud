@@ -16,6 +16,7 @@ pub(super) enum Fun {
     Line,
     Race,
     Stats,
+    Story,
     Recap,
     Phone,
     Party,
@@ -53,6 +54,7 @@ impl App {
             Fun::Line => self.open_line_game(),
             Fun::Race => self.open_race(),
             Fun::Stats => self.open_stats(),
+            Fun::Story => self.open_story(),
             Fun::Recap => self.open_recap(None),
             Fun::Phone => self.open_phone(0),
             Fun::Party => self.open_phone(1),
@@ -93,13 +95,17 @@ impl App {
             ),
             [0xff5a1f, 0xff2d78],
         );
-        let more = tile(
-            Fun::Stats,
-            Icon::Viz,
-            t!("İstatistiklerin", "Your stats"),
-            t!("En çok kimi dinledin", "Who you listen to most"),
-            [0x0f8b8d, 0x1fb57a],
-        );
+        // günün anısı varsa o, yoksa istatistikler
+        let more = match self.memory_of_day() {
+            Some((when, text)) => tile(Fun::Story, Icon::Calendar, &when, text, [0x0f8b8d, 0x1fb57a]),
+            None => tile(
+                Fun::Stats,
+                Icon::Viz,
+                t!("İstatistiklerin", "Your stats"),
+                t!("En çok kimi dinledin", "Who you listen to most"),
+                [0x0f8b8d, 0x1fb57a],
+            ),
+        };
         let quiz = self.quiz_tile();
         self.tiles(ui, vec![swipe, quiz, more], 92.0, true);
         ui.add_space(14.0);
@@ -196,7 +202,26 @@ impl App {
                 ),
                 [0xc2410c, 0xf59e0b],
             );
-            self.tiles(ui, vec![stats, recap], 118.0, false);
+            let won = self
+                .story
+                .data
+                .as_ref()
+                .map_or(0, |d| d.badges.iter().filter(|b| b.level > 0).count());
+            let text = match won {
+                0 => t!(
+                    "Geçen ay bugün, ilkler, rozetler",
+                    "A month ago today, firsts, badges"
+                )
+                .to_owned(),
+                n => tf!(
+                    "Geçen ay bugün, ilkler ve {} rozet",
+                    "A month ago today, firsts and {} badges",
+                    n
+                ),
+            };
+            let title = t!("Anıların", "Your memories");
+            let story = tile(Fun::Story, Icon::Calendar, title, text, [0x7c3aed, 0xdb2777]);
+            self.tiles(ui, vec![story, stats, recap], 118.0, false);
             ui.add_space(16.0);
 
             self.section_head(ui, t!("Birlikte", "Together"), None);
