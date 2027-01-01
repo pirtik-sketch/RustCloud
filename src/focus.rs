@@ -274,7 +274,8 @@ impl Timer {
         let playing = st.active && !st.paused;
         let (stop, go) = self.with(|s| {
             let stop = t == Turn::Rest && plan.hush && playing && !s.shared;
-            let go = t == Turn::Work && std::mem::take(&mut s.hushed) && !playing;
+            // art arda atlanınca durdurma daha işlenmemiş olabilir: durumuna bakmadan sürdür
+            let go = t == Turn::Work && std::mem::take(&mut s.hushed);
             s.hushed |= stop;
             if t == Turn::Done {
                 s.clock = None;
@@ -342,7 +343,7 @@ impl Timer {
             }
             std::mem::take(&mut s.hushed)
         });
-        if back && self.player.status().paused {
+        if back {
             self.player.play();
         }
     }

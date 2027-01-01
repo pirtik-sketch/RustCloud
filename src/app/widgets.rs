@@ -386,6 +386,18 @@ pub fn popup_frame() -> egui::Frame {
         })
 }
 
+/// Açık bir pencere ya da panel bu alana değiyor mu (`me` sayılmaz)? Balonlar onların üstüne binmesin
+pub fn covered(ctx: &egui::Context, r: Rect, me: egui::Id) -> bool {
+    use egui::Order;
+    ctx.memory(|m| {
+        m.areas().visible_layer_ids().iter().any(|l| {
+            l.id != me
+                && matches!(l.order, Order::Middle | Order::Foreground)
+                && m.area_rect(l.id).is_some_and(|a| a.intersects(r))
+        })
+    })
+}
+
 /// Spektrum çubukları (alttan yukarı), `values` 0..1
 pub fn draw_spectrum(p: &Painter, rect: Rect, values: &[f32], color: Color32, gap: f32) {
     if values.is_empty() {

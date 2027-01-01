@@ -1,18 +1,18 @@
 //! Rust, app/whatsnew.rs, güncellemeden sonra "neler yeni" — ana sayfada bir şerit, tıklayınca pencere;
 //! her kart anlattığı yeri açar
 
-use super::eqpanel::SoundTab;
+use super::explore::Fun;
+use super::now::NowTab;
 use super::palette::Cmd;
 use super::widgets::{self, Strip};
 use super::{App, LibTab};
 use crate::icons::{self, Icon};
-use crate::settings::NowLook;
 use crate::theme;
 use crate::util::version_newer;
 use eframe::egui::{self, pos2, vec2, Align2, Id, Rect, Sense};
 
 /// Aşağıdaki listenin anlattığı sürüm
-const NEWS: &str = "0.12.0";
+const NEWS: &str = "0.13.0";
 const CELL: egui::Vec2 = vec2(330.0, 74.0);
 
 #[derive(Default)]
@@ -34,130 +34,166 @@ fn list() -> Vec<New> {
     let new = |icon, name, text, go| New { icon, name, text, go };
     vec![
         new(
-            Icon::Phone,
-            t!("Telefondan kumanda", "Phone remote"),
+            Icon::Sparkle,
+            t!("Kaydırarak keşfet", "Swipe to discover"),
             t!(
-                "Karekodu okut: çal, atla, ara, sözleri oku. Kurulacak bir şey yok",
-                "Scan the code to play, skip, search and read lyrics. Nothing to install"
+                "Yeni şarkıların en güzel 15 saniyesi; sağa kaydır beğen, sola kaydır geç",
+                "The best 15 seconds of new songs; swipe right to like, left to pass"
             ),
-            Some(Cmd::Phone(0)),
+            Some(Cmd::Fun(Fun::Swipe)),
         ),
         new(
-            Icon::People,
-            t!("Parti modu", "Party mode"),
+            Icon::Hear,
+            t!("Bu çalan ne?", "What's playing?"),
             t!(
-                "Misafirler kendi telefonlarından şarkı ekler, kim ne ekledi sırada yazar",
-                "Guests add songs from their own phones; the queue shows who added what"
+                "Videoda ya da oyunda çalan şarkıyı dinler, adını bulur, SoundCloud'dan açar",
+                "Listens to a video or a game, names the song and opens it on SoundCloud"
             ),
-            Some(Cmd::Phone(1)),
+            Some(Cmd::Fun(Fun::Hear)),
         ),
         new(
-            Icon::Headphones,
-            t!("En güzel yerini dinle", "Hear the best part"),
+            Icon::Search,
+            t!("Her yerden ara", "Search from anywhere"),
             t!(
-                "Alt basılıyken bir şarkının üstüne gel: en vurucu 15 saniyesi çalar",
-                "Hold Alt over a song to hear its best 15 seconds"
+                "Oyundayken bile kısayolla açılan küçük arama kutusu",
+                "A small search box that opens with a shortcut, even in a game"
             ),
-            Some(Cmd::Settings(t!("en güzel", "best part"))),
-        ),
-        new(
-            Icon::Dj,
-            t!("Dönen plak", "A spinning record"),
-            t!(
-                "“Şimdi çalıyor”da plak, poster ve sözler; plağı tut, çevirerek sar",
-                "A record, a poster and lyrics in “Now playing”; grab the record to seek"
-            ),
-            Some(Cmd::Look(NowLook::Record)),
-        ),
-        new(
-            Icon::Mic,
-            t!("Kelime kelime karaoke", "Word-by-word karaoke"),
-            t!(
-                "Sözler söylendiği anda kelime kelime dolar",
-                "Lyrics fill in word by word as they are sung"
-            ),
-            None,
-        ),
-        new(
-            Icon::Lyrics,
-            t!("Sözlerin Türkçesi", "Lyrics in your language"),
-            t!(
-                "Yabancı sözlerin altında çevirisi yazar; sözlerde “Türkçesi”ne bas",
-                "Foreign lyrics get a translation under each line; press “Translation”"
-            ),
-            None,
+            Some(Cmd::Fun(Fun::Find)),
         ),
         new(
             Icon::Quiz,
-            t!("Şarkı bilmece", "Name that song"),
+            t!("Bilmecede sen seç", "A quiz your way"),
             t!(
-                "Beğendiklerinden birinin 1 saniyesi çalar; bil bakalım hangisi",
-                "You hear one second of a song you like. Which one is it?"
+                "10'dan 50'ye kadar soru ya da sonsuz; önceki sorulara dön, yarıda bırakıp sürdür",
+                "10 to 50 questions or endless; go back to earlier ones, pause and continue"
             ),
             Some(Cmd::Quiz),
         ),
         new(
-            Icon::Sliders,
-            t!("Kulaklığını seç", "Pick your headphones"),
+            Icon::Lyrics,
+            t!("Sözü tamamla", "Finish the lyric"),
             t!(
-                "6.000 model arasından seninkini seç, ses ona göre düzelsin",
-                "Choose yours from 6,000 models and the sound is corrected for it"
+                "Şarkı bir satırdan önce susar, devamını sen bulursun",
+                "The song stops before a line and you pick what comes next"
             ),
-            Some(Cmd::Phones),
+            Some(Cmd::Fun(Fun::Line)),
         ),
         new(
-            Icon::Pin,
-            t!("Şarkıya özel ses", "A sound of its own"),
+            Icon::People,
+            t!("Telefonlarla yarış", "Race on phones"),
             t!(
-                "Hız, yankı ve ekolayzer o şarkı için hatırlanır, sıradakine karışmaz",
-                "Speed, reverb and equalizer are remembered for one song only"
+                "Karekodu okutan herkes kendi telefonundan cevaplar",
+                "Everyone who scans the code answers on their own phone"
             ),
-            Some(Cmd::Sound(SoundTab::Fx)),
+            Some(Cmd::Fun(Fun::Race)),
         ),
         new(
-            Icon::Speaker,
-            t!("Çıkışı tek tuşla değiştir", "Switch outputs with a key"),
+            Icon::Trophy,
+            t!("Anılar ve rozetler", "Memories and badges"),
             t!(
-                "Ctrl+O: kulaklıktan hoparlöre, hoparlörden kulaklığa",
-                "Ctrl+O goes from headphones to speakers and back"
+                "Geçen ay bugün ne dinliyordun, ilklerin ve kazandığın rozetler",
+                "What you played a month ago today, your firsts, and the badges you earned"
             ),
-            Some(Cmd::Settings(t!("çıkış", "output"))),
+            Some(Cmd::Fun(Fun::Story)),
         ),
         new(
-            Icon::Plus,
-            t!("Listene yakışanlar", "Goes well with your list"),
+            Icon::Mini,
+            t!("Klasik deriler", "Classic skins"),
             t!(
-                "Listelerinin altında öneriler var; beğendiğini tek tıkla ekle",
-                "Suggestions under your playlists; add one with a single click"
+                "Mini oynatıcı .wsz derileri giyer; dosyayı pencereye bırakman yeter",
+                "The mini player wears .wsz skins; just drop a file on the window"
+            ),
+            Some(Cmd::Settings(t!("derisi", "player skin"))),
+        ),
+        new(
+            Icon::Palette,
+            t!("Dört yeni canlı tema", "Four new live themes"),
+            t!(
+                "Uzay, deniz altı, ateş böcekleri ve sonbahar",
+                "Space, under the sea, fireflies and autumn"
+            ),
+            Some(Cmd::Settings("t")),
+        ),
+        new(
+            Icon::Picture,
+            t!("Paylaşım kartı", "Share card"),
+            t!(
+                "Çalan şarkıyı ya da sevdiğin bir söz satırını hikâye boyunda resme çevir",
+                "Turn a song or a line you love into a story-sized picture"
+            ),
+            Some(Cmd::Share),
+        ),
+        new(
+            Icon::Library,
+            t!("Listeni kolayca düzenle", "Tidy playlists easily"),
+            t!(
+                "Ctrl ve Shift ile çok seç, sürükle, kopyala yapıştır, sırala, kopyaları bul",
+                "Select many with Ctrl and Shift, drag, copy and paste, sort, find duplicates"
             ),
             Some(Cmd::Lib(LibTab::Local)),
         ),
         new(
-            Icon::Viz,
-            t!("Yayın kartı", "Stream card"),
+            Icon::Refresh,
+            t!("Kendini yenileyen liste", "Self-refreshing playlists"),
             t!(
-                "OBS'de çalan şarkının kapağı ve adı, saydam zeminde",
-                "The playing song with its cover in OBS, on a clear background"
+                "“Bu ay en çok dinlediklerim” gibi bir kural yaz, liste kendisi güncellensin",
+                "Write a rule like “most played this month” and the list keeps itself fresh"
             ),
-            Some(Cmd::Phone(2)),
+            Some(Cmd::Rule),
         ),
         new(
-            Icon::Pause,
-            t!("Yumuşak duraklatma", "Soft pause"),
+            Icon::Repost,
+            t!("Şarkının diğer hâlleri", "Other versions of a song"),
             t!(
-                "Duraklatınca ve atlayınca ses birden kesilmez, yumuşakça iner",
-                "Pausing and skipping fade the sound instead of cutting it"
+                "Slowed, sped up, remix, canlı, akustik: hepsi bir arada",
+                "Slowed, sped up, remix, live, acoustic, all in one place"
             ),
-            None,
+            Some(Cmd::Now(NowTab::Versions)),
         ),
         new(
-            Icon::Queue,
-            t!("Nereden çalıyor", "Playing from"),
+            Icon::Pencil,
+            t!("Şarkıya not", "Notes on songs"),
             t!(
-                "Sıranın başladığı liste ya da sayfa yazar, tıklayınca oraya gidersin",
-                "See which playlist or page the queue came from, and jump back to it"
+                "Hatırası olan şarkılara not iliştir; çalarken karşına çıkar",
+                "Pin a note to a song that means something; it shows up when the song plays"
             ),
-            None,
+            Some(Cmd::Note),
+        ),
+        new(
+            Icon::Volume,
+            t!("Konuşulunca kısılır", "Quieter when people talk"),
+            t!(
+                "Discord'da biri konuşunca müzik alçalır, susunca geri gelir",
+                "The music lowers when someone talks on Discord and comes back after"
+            ),
+            Some(Cmd::Settings(t!("konuş", "talk"))),
+        ),
+        new(
+            Icon::Clock,
+            t!("Odaklan", "Focus"),
+            t!(
+                "Çalışma ve mola turları; molada müzik dinlenir",
+                "Work and break rounds; the music rests on breaks too"
+            ),
+            Some(Cmd::Fun(Fun::Focus)),
+        ),
+        new(
+            Icon::Moon,
+            t!("Uykuya dal", "Fall asleep"),
+            t!(
+                "Müzik yavaşça kısılır, yağmur bir süre daha sürer",
+                "The music fades slowly and the rain keeps going for a while"
+            ),
+            Some(Cmd::Fun(Fun::Sleep)),
+        ),
+        new(
+            Icon::Sun,
+            t!("Boşta sahnesi", "Idle scene"),
+            t!(
+                "Başından kalkınca saat, kapak ve sözler bütün pencerede",
+                "Step away and the clock, cover and lyrics fill the window"
+            ),
+            Some(Cmd::Fun(Fun::Scene)),
         ),
     ]
 }
@@ -221,7 +257,7 @@ impl App {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, -20.0))
             .open(&mut open)
             .show(ctx, |ui| {
-                let tall = ctx.screen_rect().height() - 150.0;
+                let tall = peek(ctx.screen_rect().height() - 150.0, list().len().div_ceil(2));
                 egui::ScrollArea::vertical()
                     .max_height(tall)
                     .min_scrolled_height(tall)
@@ -243,6 +279,15 @@ impl App {
             self.run_command(c);
         }
     }
+}
+
+/// Listenin boyu: hepsi sığmıyorsa son satır yarım görünsün ki devamı olduğu belli olsun
+fn peek(room: f32, rows: usize) -> f32 {
+    let step = CELL.y + 8.0;
+    if rows as f32 * step <= room {
+        return room;
+    }
+    ((room / step - 0.45).floor() + 0.45).max(1.45) * step
 }
 
 /// Bir yenilik kartı; tıklandıysa true

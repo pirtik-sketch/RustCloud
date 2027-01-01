@@ -660,7 +660,8 @@ impl App {
         let on = since.elapsed().as_millis() as f32;
         let k = (on / 180.0).min((FLOW_MAX as f32 - on) / 350.0).clamp(0.0, 1.0);
         let p = theme::p();
-        let pt = ctx.layer_painter(LayerId::new(Order::Middle, Id::new("flow_bubble")));
+        let me = Id::new("flow_bubble");
+        let pt = ctx.layer_painter(LayerId::new(Order::Middle, me));
         let mut job = egui::text::LayoutJob::default();
         job.wrap = egui::text::TextWrapping::truncate_at_width(420.0);
         let mut add = |text: &str, font, c| job.append(text, 0.0, egui::TextFormat::simple(font, c));
@@ -672,6 +673,9 @@ impl App {
         let left = (x - 18.0).clamp(bar.left() - 10.0, (bar.right() - size.x).max(bar.left()));
         let top = ctx.screen_rect().bottom() - super::playerbar::bar_h() - size.y - 8.0 + (1.0 - k) * 8.0;
         let r = Rect::from_min_size(pos2(left, top), size);
+        if widgets::covered(ctx, r, me) {
+            return ctx.request_repaint_after(Duration::from_millis(250));
+        }
         widgets::shadow(&pt, r, 16.0, 16.0, (90.0 * k) as u8);
         pt.rect_filled(r, 16.0, theme::fade(p.popup, k));
         pt.rect_stroke(r, 16.0, Stroke::new(1.0_f32, theme::fade(p.outline, k)));

@@ -80,7 +80,7 @@ impl App {
                     done = true;
                 }
             }
-            if widgets::pill(ui, t!("Şimdi aç", "Open it now"), false).clicked() {
+            if widgets::chip(ui, t!("Şimdi aç", "Open it now"), false).clicked() {
                 self.open_scene(false);
             }
         });

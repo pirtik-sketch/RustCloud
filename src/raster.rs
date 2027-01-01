@@ -2,7 +2,7 @@
 //! Paylaşım resmi için: pencerenin boyundan bağımsız, her bilgisayarda aynı sonuç. Karıştırma egui'ninkiyle aynı
 //! (önceden çarpılmış renk, gamma uzayı).
 
-use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
+use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Shape, Vertex};
 use eframe::egui::{self, Color32, ColorImage, ImageData, Rect, TextureId};
 use std::collections::HashMap;
 
@@ -30,7 +30,9 @@ pub fn paint(
         for (id, d) in out.textures_delta.set {
             apply(&mut textures, id, d);
         }
-        prims = ctx.tessellate(out.shapes, scale);
+        let mut shapes = out.shapes;
+        shapes.iter_mut().for_each(|s| unfold(&mut s.shape));
+        prims = ctx.tessellate(shapes, scale);
     }
     let px = |v: f32| (v * scale).round() as usize;
     let mut img = ColorImage::new([px(size.x), px(size.y)], background);
@@ -38,6 +40,22 @@ pub fn paint(
         clip_and_fill(&mut img, p, scale, &textures);
     }
     img
+}
+
+/// Ucu tam yarım daire olan kutuda egui'nin uçtaki iki noktası neredeyse üst üste biner, iç kenar kendi üstüne
+/// katlanır ve yarı saydam renkte ince bir çizgi birkaç kez boyanır. Yuvarlaklığı kıl payı azaltmak yetiyor
+fn unfold(s: &mut Shape) {
+    match s {
+        Shape::Vec(v) => v.iter_mut().for_each(unfold),
+        Shape::Rect(r) => {
+            let most = (r.rect.width().min(r.rect.height()) / 2.0 - 0.12).max(0.0);
+            let c = &mut r.rounding;
+            for k in [&mut c.nw, &mut c.ne, &mut c.sw, &mut c.se] {
+                *k = k.min(most);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn apply(all: &mut HashMap<TextureId, ColorImage>, id: TextureId, d: ImageDelta) {
@@ -83,54 +101,65 @@ fn clip_and_fill(
     fill(img, m, scale, clip, t);
 }
 
+/// Köşeler pikselin bu kadarda birine oturtulur ve kenar hesabı tam sayıyla yapılır. Kesirli hesapta yuvarlama yüzünden
+/// ortak kenardaki bazı pikseller iki üçgene birden giriyor, yarı saydam renklerde parlak çizgiler bırakıyordu
+const SUB: i64 = 256;
+
 fn fill(img: &mut ColorImage, m: &Mesh, scale: f32, clip: [i32; 4], tex: &ColorImage) {
     let stride = img.size[0];
+    let fixed = |v: f32| (f64::from(v) * f64::from(scale) * SUB as f64).round() as i64;
+    let vertex = |i: u32| {
+        let v = m.vertices[i as usize];
+        (v, [fixed(v.pos.x), fixed(v.pos.y)])
+    };
     for tri in m.indices.chunks_exact(3) {
-        let mut v: [Vertex; 3] = [
-            m.vertices[tri[0] as usize],
-            m.vertices[tri[1] as usize],
-            m.vertices[tri[2] as usize],
-        ];
-        for x in &mut v {
-            x.pos = (x.pos.to_vec2() * scale).to_pos2();
+        let mut v: [(Vertex, [i64; 2]); 3] = [vertex(tri[0]), vertex(tri[1]), vertex(tri[2])];
+        if v.iter().any(|(_, p)| p[0].abs().max(p[1].abs()) > 1 << 26) {
+            continue; // resmin çok dışı ya da bozuk sayı
         }
-        let area = cross(v[0], v[1], v[2]);
-        if area.abs() < 1e-9 {
+        let mut area = edge(v[0].1, v[1].1, v[2].1);
+        if area == 0 {
             continue;
         }
-        if area < 0.0 {
+        if area < 0 {
             v.swap(1, 2);
+            area = -area;
         }
-        let area = area.abs();
-        let xs = v.map(|p| p.pos.x);
-        let ys = v.map(|p| p.pos.y);
-        let lo = |a: [f32; 3]| a[0].min(a[1]).min(a[2]);
-        let hi = |a: [f32; 3]| a[0].max(a[1]).max(a[2]);
-        let x0 = ((lo(xs) - 0.5).ceil() as i32).max(clip[0]);
-        let x1 = ((hi(xs) - 0.5).floor() as i32 + 1).min(clip[2]);
-        let y0 = ((lo(ys) - 0.5).ceil() as i32).max(clip[1]);
-        let y1 = ((hi(ys) - 0.5).floor() as i32 + 1).min(clip[3]);
-        // ortak kenardaki piksel iki üçgene birden girmesin
-        let own = |a: Vertex, b: Vertex| {
-            let (dx, dy) = (b.pos.x - a.pos.x, b.pos.y - a.pos.y);
-            dy < 0.0 || (dy == 0.0 && dx > 0.0)
+        // piksel ortası içeride kalan satır ve sütunlar
+        let span = |k: usize, from: i32, to: i32| {
+            let c = v.map(|(_, p)| p[k]);
+            let lo = c[0].min(c[1]).min(c[2]) - SUB / 2;
+            let hi = c[0].max(c[1]).max(c[2]) - SUB / 2;
+            let first = (lo + SUB - 1).div_euclid(SUB) as i32;
+            let last = hi.div_euclid(SUB) as i32 + 1;
+            (first.max(from), last.min(to))
         };
-        let own = [own(v[1], v[2]), own(v[2], v[0]), own(v[0], v[1])];
-        let col = v.map(|p| p.color.to_array().map(f32::from));
+        let (x0, x1) = span(0, clip[0], clip[2]);
+        let (y0, y1) = span(1, clip[1], clip[3]);
+        let sides = [(1, 2), (2, 0), (0, 1)].map(|(a, b)| (v[a].1, v[b].1));
+        // ortak kenardaki piksel üçgenlerin yalnızca birinin olsun
+        let least = sides.map(|(a, b)| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            i64::from(!(dy < 0 || (dy == 0 && dx > 0)))
+        });
+        let step = sides.map(|(a, b)| (a[1] - b[1]) * SUB);
+        let col = v.map(|(p, _)| p.color.to_array().map(f32::from));
+        let uvs = v.map(|(p, _)| p.uv);
+        let center = |i: i32| i64::from(i) * SUB + SUB / 2;
         for y in y0..y1 {
+            let mut e = sides.map(|(a, b)| edge(a, b, [center(x0), center(y)]));
             for x in x0..x1 {
-                let q = egui::pos2(x as f32 + 0.5, y as f32 + 0.5);
-                let e = |a: Vertex, b: Vertex| {
-                    (b.pos.x - a.pos.x) * (q.y - a.pos.y) - (b.pos.y - a.pos.y) * (q.x - a.pos.x)
-                };
-                let k = [e(v[1], v[2]), e(v[2], v[0]), e(v[0], v[1])];
-                if (0..3).any(|i| k[i] < 0.0 || (k[i] == 0.0 && !own[i])) {
+                let now = e;
+                for i in 0..3 {
+                    e[i] += step[i];
+                }
+                if (0..3).any(|i| now[i] < least[i]) {
                     continue;
                 }
-                let k = k.map(|e| e / area);
+                let k = now.map(|e| e as f32 / area as f32);
                 let uv = egui::pos2(
-                    k[0] * v[0].uv.x + k[1] * v[1].uv.x + k[2] * v[2].uv.x,
-                    k[0] * v[0].uv.y + k[1] * v[1].uv.y + k[2] * v[2].uv.y,
+                    k[0] * uvs[0].x + k[1] * uvs[1].x + k[2] * uvs[2].x,
+                    k[0] * uvs[0].y + k[1] * uvs[1].y + k[2] * uvs[2].y,
                 );
                 let t = sample(tex, uv);
                 let at = y as usize * stride + x as usize;
@@ -150,8 +179,9 @@ fn fill(img: &mut ColorImage, m: &Mesh, scale: f32, clip: [i32; 4], tex: &ColorI
     }
 }
 
-fn cross(a: Vertex, b: Vertex, c: Vertex) -> f32 {
-    (b.pos.x - a.pos.x) * (c.pos.y - a.pos.y) - (b.pos.y - a.pos.y) * (c.pos.x - a.pos.x)
+/// a→b kenarına göre q hangi yanda (a, b, q üçgeninin iki katı alanı)
+fn edge(a: [i64; 2], b: [i64; 2], q: [i64; 2]) -> i64 {
+    (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
 }
 
 /// Çift doğrusal örnekleme; kenarda en yakın piksel
@@ -204,6 +234,27 @@ mod tests {
             );
         }
         assert!(img.pixels.iter().all(|c| c.a() == 255));
+    }
+
+    /// İnce uzun, yarı saydam çubuklar (paylaşım kartındaki dalga): hiçbir piksel iki kez boyanmaz
+    #[test]
+    fn thin_bars_have_no_bright_seams() {
+        let ctx = egui::Context::default();
+        let film = Color32::from_rgba_premultiplied(92, 92, 92, 92);
+        let img = paint(&ctx, vec2(360.0, 200.0), 2.7, Color32::BLACK, |p, _| {
+            for k in 0..60 {
+                let h = 40.0 + 47.0 * (k as f32 * 0.37).sin().abs();
+                let at = pos2(6.3 + k as f32 * 5.83, 100.0);
+                p.rect_filled(Rect::from_center_size(at, vec2(3.7, h * 2.0)), 1.85, film);
+            }
+        });
+        let most = img.pixels.iter().map(|c| c.r()).max().unwrap();
+        assert!((91..=93).contains(&most), "{most}");
+        // içleri de eksiksiz: ortadaki satırda her çubuk bir kez, aralıksız
+        let w = img.size[0];
+        let row = &img.pixels[w * (img.size[1] / 2)..][..w];
+        let full = row.iter().filter(|c| c.r() >= 91).count();
+        assert!((60 * 8..=60 * 11).contains(&full), "{full}");
     }
 
     #[test]

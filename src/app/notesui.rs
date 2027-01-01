@@ -178,8 +178,14 @@ impl App {
             pos2(right - w, foot.top() - h - 16.0 + (1.0 - k) * 8.0),
             vec2(w, h),
         );
+        let me = egui::Id::new("note_bubble");
+        if widgets::covered(ctx, r, me) {
+            // pencere kapanınca baştan çıksın
+            self.book.shown = Some((id, Instant::now() - Duration::from_secs_f32(LATE)));
+            return ctx.request_repaint_after(Duration::from_millis(250));
+        }
         let (mut edit, mut hide, mut over) = (false, false, false);
-        egui::Area::new(egui::Id::new("note_bubble"))
+        egui::Area::new(me)
             .fixed_pos(r.min)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {

@@ -551,7 +551,7 @@ impl App {
             });
             return;
         }
-        let room = ui.ctx().screen_rect().height() - 48.0 - 72.0 - 330.0;
+        let room = ui.ctx().screen_rect().height() - 48.0 - 72.0 - 336.0;
         let size = room.clamp(190.0, 380.0);
         let (area, _) = ui.allocate_exact_size(vec2(w, size + 34.0), Sense::hover());
         let home = Rect::from_center_size(area.center(), vec2(size, size));

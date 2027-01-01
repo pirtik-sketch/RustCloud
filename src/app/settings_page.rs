@@ -1362,7 +1362,7 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                const ROWS: [(&str, &str, &str); 26] = [
+                let rows: [(&str, &str, &str); 32] = [
                     (
                         "Ctrl + K",
                         "Komut paleti: her şeyi ara",
@@ -1394,7 +1394,11 @@ impl App {
                     ("Ctrl + O", "Sıradaki ses çıkışı", "Next audio output"),
                     ("Ctrl + M", "Mini oynatıcı", "Mini player"),
                     ("Ctrl + Shift + M", "Köşe hapı", "Corner pill"),
-                    ("Ctrl + L / F", "Aramaya git", "Focus search"),
+                    (
+                        "/",
+                        "Aramaya git (Ctrl + L, Ctrl + F de)",
+                        "Focus search (Ctrl + L, Ctrl + F too)",
+                    ),
                     ("Ctrl + ,", "Ayarlar", "Settings"),
                     (
                         "Alt + ← / →",
@@ -1403,16 +1407,46 @@ impl App {
                     ),
                     ("F5", "Yenile", "Refresh"),
                     ("Ctrl + + / −", "Arayüzü büyüt / küçült", "Zoom in / out"),
-                    ("Sağ tık", "Parça menüsü", "Track menu"),
                     (
-                        "Alt + üstüne gel",
+                        t!("Ctrl / Shift + tık", "Ctrl / Shift + click"),
+                        "Listede birden çok şarkı seç",
+                        "Select several songs in a playlist",
+                    ),
+                    (
+                        "Ctrl + A / Delete",
+                        "Listede hepsini seç / seçileni çıkar",
+                        "Select all / remove the selected",
+                    ),
+                    (
+                        "Ctrl + C / X / V",
+                        "Şarkıları kopyala, kes, yapıştır",
+                        "Copy, cut and paste songs",
+                    ),
+                    (
+                        "Ctrl + C",
+                        "Seçim yoksa çalanın bağlantısı",
+                        "Link of the playing song (nothing selected)",
+                    ),
+                    (
+                        "Ctrl + Shift + C",
+                        "Çalanın adını kopyala",
+                        "Copy the playing song's name",
+                    ),
+                    (
+                        "1–4, Enter, ← / →",
+                        "Bilmecede cevap, sıradaki, önceki sorular",
+                        "Quiz: answer, next, earlier questions",
+                    ),
+                    (t!("Sağ tık", "Right-click"), "Parça menüsü", "Track menu"),
+                    (
+                        t!("Alt + üstüne gel", "Alt + hover"),
                         "Şarkının en güzel yerini dinle",
                         "Hear the best part of a song",
                     ),
                 ];
-                let half = ROWS.len().div_ceil(2);
+                let half = rows.len().div_ceil(2);
                 ui.horizontal_top(|ui| {
-                    for (k, part) in ROWS.chunks(half).enumerate() {
+                    for (k, part) in rows.chunks(half).enumerate() {
                         if k > 0 {
                             ui.add_space(28.0);
                         }

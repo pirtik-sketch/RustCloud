@@ -1229,7 +1229,7 @@ impl App {
         sounding: Option<f64>,
     ) {
         let p = theme::p();
-        let room = ui.ctx().screen_rect().height() - 560.0;
+        let room = ui.ctx().screen_rect().height() - 568.0;
         let side = room.clamp(120.0, 220.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
         let tile = Rect::from_center_size(row.center(), vec2(side, side));

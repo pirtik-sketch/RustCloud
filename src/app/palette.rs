@@ -2,6 +2,7 @@
 
 use super::airpanel::air_icon;
 use super::eqpanel::SoundTab;
+use super::explore::Fun;
 use super::now::NowTab;
 use super::widgets;
 use super::{App, LibTab, Sleep};
@@ -73,6 +74,14 @@ pub(super) enum Cmd {
     Quiz,
     Look(NowLook),
     Phone(usize),
+    /// Keşfet'teki kartlardan biri
+    Fun(Fun),
+    Explore,
+    /// çalan için paylaşım kartı, not
+    Share,
+    Note,
+    /// kendini yenileyen yeni liste
+    Rule,
 }
 
 /// Sorguya göre sıralama puanı: baştan eşleşme > kelime başı > içinde geçme; tüm kelimeler geçmeli
@@ -179,6 +188,21 @@ impl App {
                 Cmd::OpenTrack,
             );
             add(
+                Icon::Picture,
+                t!(
+                    "Çalandan paylaşım kartı yap",
+                    "Make a share card of the playing track"
+                ),
+                "resim hikaye kare instagram story image share",
+                Cmd::Share,
+            );
+            add(
+                Icon::Pencil,
+                t!("Çalana not yaz", "Write a note on the playing track"),
+                "sticker etiket ani note",
+                Cmd::Note,
+            );
+            add(
                 Icon::Pin,
                 if self.has_own_sound() {
                     t!("Bu şarkının özel sesini unut", "Forget this song's own sound")
@@ -196,6 +220,24 @@ impl App {
             );
         }
         add(Icon::Home, t!("Ana Sayfa", "Home"), "", Cmd::Home);
+        add(
+            Icon::Sparkle,
+            t!("Keşfet", "Discover"),
+            "oyun games explore",
+            Cmd::Explore,
+        );
+        add(
+            Icon::Refresh,
+            t!("Kendini yenileyen liste yap", "Make a self-refreshing playlist"),
+            "akilli kural en cok dinlenen smart rule",
+            Cmd::Rule,
+        );
+        add(
+            Icon::Mini,
+            t!("Mini oynatıcının derisi", "Mini player skin"),
+            "winamp wsz klasik classic tema",
+            Cmd::Settings(t!("derisi", "player skin")),
+        );
         add(Icon::Feed, t!("Akış", "Feed"), "takip yeni", Cmd::Feed);
         add(
             Icon::Library,
@@ -240,6 +282,64 @@ impl App {
             "",
             Cmd::Lib(LibTab::History),
         );
+        for (f, icon, name, extra) in [
+            (
+                Fun::Swipe,
+                Icon::Sparkle,
+                t!("Kaydırarak keşfet", "Swipe to discover"),
+                "yeni sarki begen gec tinder",
+            ),
+            (
+                Fun::Hear,
+                Icon::Hear,
+                t!("Bu çalan ne?", "What's playing?"),
+                "sarki tani bul shazam recognise name song",
+            ),
+            (
+                Fun::Find,
+                Icon::Search,
+                t!("Küçük arama kutusu", "Small search box"),
+                "her yerden ara anywhere quick",
+            ),
+            (
+                Fun::Line,
+                Icon::Lyrics,
+                t!("Sözü tamamla", "Finish the lyric"),
+                "oyun bilmece soz quiz game",
+            ),
+            (
+                Fun::Race,
+                Icon::People,
+                t!("Telefonlarla yarış", "Race on phones"),
+                "oyun bilmece arkadas quiz game friends kahoot",
+            ),
+            (
+                Fun::Story,
+                Icon::Trophy,
+                t!("Anıların ve rozetlerin", "Your memories and badges"),
+                "gecen yil bugun ilk dinleme rozet on this day",
+            ),
+            (
+                Fun::Focus,
+                Icon::Clock,
+                t!("Odaklan", "Focus"),
+                "pomodoro calisma ders mola work study timer",
+            ),
+            (
+                Fun::Sleep,
+                Icon::Moon,
+                t!("Uykuya dal", "Fall asleep"),
+                "uyku zamanlayici gece sleep night",
+            ),
+            (
+                Fun::Scene,
+                Icon::Picture,
+                t!("Sahneyi aç", "Open the scene"),
+                "bosta ekran koruyucu saat idle screensaver clock",
+            ),
+        ] {
+            add(icon, name, extra, Cmd::Fun(f));
+        }
         add(
             Icon::Sliders,
             t!("Ekolayzer", "Equalizer"),
@@ -679,10 +779,16 @@ impl App {
                 | Cmd::Output
                 | Cmd::OwnSound
                 | Cmd::Look(_)
+                | Cmd::Share
+                | Cmd::Note
+                | Cmd::Fun(Fun::Find | Fun::Scene)
         ) {
             self.close_now();
         }
         match c {
+            Cmd::Share | Cmd::Note | Cmd::Now(NowTab::Versions) if playing.is_none() => {
+                self.notify(t!("Önce bir şarkı çal", "Play a song first"), false)
+            }
             Cmd::Home => self.go_home(),
             Cmd::Feed => self.open_feed(),
             Cmd::Lib(t) => self.open_lib_tab(t),
@@ -696,6 +802,19 @@ impl App {
             }
             Cmd::Stats => self.open_stats(),
             Cmd::Quiz => self.open_quiz(),
+            Cmd::Fun(f) => self.open_fun(f),
+            Cmd::Explore => self.open_explore(),
+            Cmd::Rule => self.open_rule(None),
+            Cmd::Share => {
+                if let Some(t) = playing {
+                    self.open_share(&t);
+                }
+            }
+            Cmd::Note => {
+                if let Some(t) = playing {
+                    self.edit_note(&t);
+                }
+            }
             Cmd::Phone(tab) => self.open_phone(tab),
             Cmd::Look(l) => {
                 self.show_now();
