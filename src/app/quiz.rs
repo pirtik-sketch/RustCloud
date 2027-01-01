@@ -579,8 +579,9 @@ impl App {
         g.spare.extend(rest);
         let came = round.is_some();
         g.rounds.extend(round.map(|r| *r));
-        if g.spare.is_empty() && (!g.endless() || g.rounds.is_empty()) {
-            g.total = g.total.min(g.rounds.len() + g.waiting);
+        // yoldaki isteklerin elinde geri gelecek şarkılar var: hepsi dönmeden oyun kısaltılmaz
+        if g.spare.is_empty() && g.waiting == 0 && (!g.endless() || g.rounds.is_empty()) {
+            g.total = g.total.min(g.rounds.len());
         }
         let (at, n, total) = (g.at, g.rounds.len(), g.total);
         if racing {

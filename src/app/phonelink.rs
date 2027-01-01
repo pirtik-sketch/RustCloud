@@ -221,11 +221,16 @@ impl App {
                     }
                 });
                 ui.add_space(12.0);
-                match self.phone.tab {
+                // alçak pencerede taşmasın
+                let list = egui::ScrollArea::vertical()
+                    .id_salt("phone")
+                    .auto_shrink([false, true])
+                    .max_height(ctx.screen_rect().height() - 150.0);
+                list.show(ui, |ui| match self.phone.tab {
                     0 => self.phone_tab(ui, Role::Host),
                     1 => self.phone_tab(ui, Role::Guest),
                     _ => self.card_tab(ui),
-                }
+                });
                 if let Some(e) = &self.phone.err {
                     ui.add_space(8.0);
                     ui.label(RichText::new(e).size(13.0).color(theme::p().accent));
@@ -315,8 +320,9 @@ impl App {
             });
             ui.add_space(8.0);
         }
-        let (row, _) = ui.allocate_exact_size(vec2(W, 236.0), Sense::hover());
-        let code = Rect::from_center_size(row.center(), vec2(236.0, 236.0));
+        let side = (ui.ctx().screen_rect().height() - 410.0).clamp(150.0, 236.0);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
+        let code = Rect::from_center_size(row.center(), vec2(side, side));
         self.draw_qr(ui.painter(), code, &link);
         if !host {
             let resp = ui

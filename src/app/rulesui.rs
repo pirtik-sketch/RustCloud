@@ -275,6 +275,13 @@ impl App {
                 );
                 ui.label(RichText::new(text).size(13.0).color(p.secondary));
                 ui.add_space(10.0);
+                // alçak pencerede seçenekler kayar; önizleme ve düğmeler hep görünür
+                let tall = (ctx.screen_rect().height() - 270.0).max(120.0);
+                let list = egui::ScrollArea::vertical()
+                    .id_salt("rule")
+                    .auto_shrink([false, true])
+                    .max_height(tall);
+                list.show(ui, |ui| {
                 if e.id.is_none() {
                     chips(ui, |ui| {
                         for (name, rule) in presets() {
@@ -344,6 +351,7 @@ impl App {
                             r.limit = n;
                         }
                     }
+                });
                 });
                 ui.add_space(12.0);
                 self.rule_preview(ui, &e);

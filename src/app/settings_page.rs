@@ -138,7 +138,7 @@ impl App {
         let p = theme::p();
         let sa = self.page_scroll("settings");
         let out = sa.show(ui, |ui| {
-            ui.set_max_width(900.0);
+            ui.set_max_width((ui.available_width() - theme::SCROLL_GUTTER).min(900.0));
             ui.add_space(18.0);
             ui.label(
                 RichText::new(t!("Ayarlar", "Settings"))
@@ -1214,7 +1214,7 @@ impl App {
 
     fn rows_about(&self) -> Vec<Row> {
         let status = match &self.update {
-            Some(_) => self.update_label().unwrap_or_default(),
+            Some(_) => self.update_label(false).unwrap_or_default(),
             None if self.update_checking => t!("Denetleniyor…", "Checking…").to_owned(),
             None => format!("RustCloud {}", env!("APP_VERSION")),
         };

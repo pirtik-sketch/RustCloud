@@ -8,6 +8,8 @@ use crate::theme;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Layout, Rect, RichText, Sense, Stroke};
 
 pub(super) const CONTENT_MAX: f32 = 1240.0;
+/// Sağdaki beş düğme ve kişi menüsü
+const RIGHT: f32 = 252.0;
 
 enum HAct {
     Home,
@@ -56,54 +58,81 @@ impl App {
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing.x = 0.0;
 
+                let tabs = [
+                    (t!("Ana Sayfa", "Home"), View::Home, 0),
+                    (t!("Akış", "Feed"), View::Feed, 1),
+                    (t!("Keşfet", "Discover"), View::Explore, 3),
+                    (t!("Kitaplık", "Library"), View::Library, 2),
+                ];
+                // dar pencerede ve büyütülmüş arayüzde arama kutusu düğmelerin altına girmesin: sırayla logonun adı,
+                // mini ve görselleştirici, sonunda ok ve telefon düğmeleri eksilir
+                let wide = |ui: &egui::Ui, text: &str, size: f32| {
+                    let g = ui
+                        .painter()
+                        .layout_no_wrap(text.to_owned(), theme::bold(size), p.header_text);
+                    g.size().x
+                };
+                let named: f32 = tabs.iter().map(|t| wide(ui, t.0, 14.0) + 28.0).sum();
+                let labels = [self.update_label(false), self.update_label(true)];
+                let news = labels.map(|l| l.map_or(0.0, |l| wide(ui, &l, 13.0) + 24.0));
+                let have = ui.available_width() - named - 14.0;
+                let room = |k: usize| {
+                    let arrows = if k > 2 { 0.0 } else { 70.0 };
+                    let logo = if k > 0 { 44.0 } else { 142.0 };
+                    have - arrows - logo - (RIGHT - 76.0 * k.saturating_sub(1) as f32) - news[k.min(1)]
+                };
+                let less = (0..3)
+                    .find(|&k| room(k) >= if k == 0 { 180.0 } else { 130.0 })
+                    .unwrap_or(3);
+
                 // geri / ileri
                 let (n, h) = (p.header_sub, p.header_text);
                 let faint = p.header_sub.gamma_multiply(0.4);
                 let back_ok = !self.back_stack.is_empty();
                 let fwd_ok = !self.fwd_stack.is_empty();
-                if icons::button_colored(
-                    ui,
-                    Icon::Back,
-                    30.0,
-                    if back_ok { n } else { faint },
-                    if back_ok { h } else { faint },
-                )
-                .on_hover_text(t!("Geri (Alt+← ya da fare)", "Back (Alt+← or mouse)"))
-                .clicked()
+                if less < 3
+                    && icons::button_colored(
+                        ui,
+                        Icon::Back,
+                        30.0,
+                        if back_ok { n } else { faint },
+                        if back_ok { h } else { faint },
+                    )
+                    .on_hover_text(t!("Geri (Alt+← ya da fare)", "Back (Alt+← or mouse)"))
+                    .clicked()
                     && back_ok
                 {
                     act = Some(HAct::Back);
                 }
-                if icons::button_colored(
-                    ui,
-                    Icon::Forward,
-                    30.0,
-                    if fwd_ok { n } else { faint },
-                    if fwd_ok { h } else { faint },
-                )
-                .on_hover_text(t!("İleri (Alt+→ ya da fare)", "Forward (Alt+→ or mouse)"))
-                .clicked()
+                if less < 3
+                    && icons::button_colored(
+                        ui,
+                        Icon::Forward,
+                        30.0,
+                        if fwd_ok { n } else { faint },
+                        if fwd_ok { h } else { faint },
+                    )
+                    .on_hover_text(t!("İleri (Alt+→ ya da fare)", "Forward (Alt+→ or mouse)"))
+                    .clicked()
                     && fwd_ok
                 {
                     act = Some(HAct::Forward);
                 }
-                ui.add_space(10.0);
+                if less < 3 {
+                    ui.add_space(10.0);
+                }
 
                 // logo
-                let (lr, lresp) = ui.allocate_exact_size(vec2(132.0, 48.0), Sense::click());
-                logo(ui.painter(), lr, p.header_text);
+                let logo_w = if less > 0 { 34.0 } else { 132.0 };
+                let (lr, lresp) = ui.allocate_exact_size(vec2(logo_w, 48.0), Sense::click());
+                logo(ui.painter(), lr, p.header_text, less == 0);
                 if lresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     act = Some(HAct::Home);
                 }
                 ui.add_space(10.0);
 
                 // sekmeler
-                for (label, view, a) in [
-                    (t!("Ana Sayfa", "Home"), View::Home, 0),
-                    (t!("Akış", "Feed"), View::Feed, 1),
-                    (t!("Keşfet", "Discover"), View::Explore, 3),
-                    (t!("Kitaplık", "Library"), View::Library, 2),
-                ] {
+                for (label, view, a) in tabs {
                     let active = self.page.view == view || a == 3 && self.page.view.in_explore();
                     if tab(ui, label, active).clicked() {
                         act = Some(match a {
@@ -117,8 +146,7 @@ impl App {
                 ui.add_space(14.0);
 
                 // arama kutusu
-                let right_w = 252.0 + if self.update.is_some() { 230.0 } else { 0.0 };
-                let sw = (ui.available_width() - right_w).clamp(180.0, 560.0);
+                let sw = room(less).clamp(90.0, 560.0);
                 let (sr, _) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::hover());
                 ui.painter().rect_filled(sr, theme::r(4.0, 16.0), p.header_field);
                 let id = egui::Id::new("search_field");
@@ -132,10 +160,14 @@ impl App {
                         .frame(false)
                         .vertical_align(Align::Center)
                         .font(theme::regular(14.0))
-                        .hint_text(t!(
-                            "Ara ya da SoundCloud linki yapıştır",
-                            "Search or paste a SoundCloud link"
-                        )),
+                        .hint_text(if sw < 300.0 {
+                            t!("Ara", "Search")
+                        } else {
+                            t!(
+                                "Ara ya da SoundCloud linki yapıştır",
+                                "Search or paste a SoundCloud link"
+                            )
+                        }),
                 );
                 let glass = Rect::from_center_size(pos2(sr.right() - 17.0, sr.center().y), vec2(16.0, 16.0));
                 let gresp = ui.interact(glass.expand(6.0), id.with("go"), Sense::click());
@@ -197,14 +229,22 @@ impl App {
                         act = Some(HAct::Settings);
                     }
                     let jam_on = self.jam.active();
-                    if icons::button_colored(ui, Icon::People, 34.0, if jam_on { p.accent } else { n }, h)
-                        .on_hover_text(t!("Birlikte dinle", "Listen together"))
-                        .clicked()
+                    if less < 3
+                        && icons::button_colored(ui, Icon::People, 34.0, if jam_on { p.accent } else { n }, h)
+                            .on_hover_text(t!("Birlikte dinle", "Listen together"))
+                            .clicked()
                     {
                         act = Some(HAct::Jam);
                     }
                     let phone_on = self.phone_on();
-                    if icons::button_colored(ui, Icon::Phone, 34.0, if phone_on { p.accent } else { n }, h)
+                    if less < 3
+                        && icons::button_colored(
+                            ui,
+                            Icon::Phone,
+                            34.0,
+                            if phone_on { p.accent } else { n },
+                            h,
+                        )
                         .on_hover_text(t!(
                             "Telefondan kumanda ve parti modu",
                             "Phone remote and party mode"
@@ -214,19 +254,27 @@ impl App {
                         act = Some(HAct::Phone);
                     }
                     let viz_active = self.page.view == View::Visualizer;
-                    if icons::button_colored(ui, Icon::Viz, 34.0, if viz_active { p.accent } else { n }, h)
+                    if less < 2
+                        && icons::button_colored(
+                            ui,
+                            Icon::Viz,
+                            34.0,
+                            if viz_active { p.accent } else { n },
+                            h,
+                        )
                         .on_hover_text(t!("Görselleştirici", "Visualizer"))
                         .clicked()
                     {
                         act = Some(HAct::Visualizer);
                     }
-                    if icons::button_colored(ui, Icon::Mini, 34.0, n, h)
-                        .on_hover_text(t!("Mini oynatıcı (Ctrl+M)", "Mini player (Ctrl+M)"))
-                        .clicked()
+                    if less < 2
+                        && icons::button_colored(ui, Icon::Mini, 34.0, n, h)
+                            .on_hover_text(t!("Mini oynatıcı (Ctrl+M)", "Mini player (Ctrl+M)"))
+                            .clicked()
                     {
                         act = Some(HAct::Mini);
                     }
-                    if let Some(label) = self.update_label() {
+                    if let Some(label) = self.update_label(less > 0) {
                         ui.add_space(6.0);
                         if self.update_progress.is_some() {
                             ui.ctx()
@@ -438,7 +486,7 @@ pub(super) fn menu_row(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Respo
 }
 
 /// Bulut gibi yükselen çubuklar + yazı
-fn logo(p: &egui::Painter, r: Rect, color: egui::Color32) {
+fn logo(p: &egui::Painter, r: Rect, color: egui::Color32, name: bool) {
     let pal = theme::p();
     let base = r.center().y + 9.0;
     for (i, h) in [0.35f32, 0.55, 0.8, 1.0, 0.75, 0.5].iter().enumerate() {
@@ -448,6 +496,9 @@ fn logo(p: &egui::Painter, r: Rect, color: egui::Color32) {
             1.0,
             pal.accent,
         );
+    }
+    if !name {
+        return;
     }
     p.text(
         pos2(r.left() + 34.0, r.center().y),

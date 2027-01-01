@@ -1261,12 +1261,17 @@ impl App {
     }
 
     /// Başlıkta/ayarlarda gösterilecek güncelleme yazısı
-    fn update_label(&self) -> Option<String> {
+    /// `short`: dar üst çubukta
+    fn update_label(&self, short: bool) -> Option<String> {
         let (tag, _) = self.update.as_ref()?;
-        Some(if self.update_ready.is_some() {
+        Some(if self.update_ready.is_some() && short {
+            t!("Yeniden başlat", "Restart").to_owned()
+        } else if self.update_ready.is_some() {
             tf!("{} hazır · yeniden başlat", "{} ready · restart", tag)
         } else if let Some(p) = &self.update_progress {
             tf!("İndiriliyor %{}", "Downloading {}%", p.load(Relaxed) / 10)
+        } else if short {
+            t!("Güncelle", "Update").to_owned()
         } else {
             tf!("Yeni sürüm: {} · güncelle", "New version: {} · update", tag)
         })

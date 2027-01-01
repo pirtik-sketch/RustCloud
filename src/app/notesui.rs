@@ -179,8 +179,8 @@ impl App {
             vec2(w, h),
         );
         let me = egui::Id::new("note_bubble");
-        if widgets::covered(ctx, r, me) {
-            // pencere kapanınca baştan çıksın
+        if !self.is_playing() || widgets::covered(ctx, r, me) {
+            // müzik sürünce ya da pencere kapanınca baştan çıksın
             self.book.shown = Some((id, Instant::now() - Duration::from_secs_f32(LATE)));
             return ctx.request_repaint_after(Duration::from_millis(250));
         }
