@@ -623,7 +623,7 @@ impl App {
     }
 
     fn rows_sound(&self) -> Vec<Row> {
-        vec![
+        let mut v = vec![
             row(
                 t!("Ekolayzer", "Equalizer"),
                 t!("Sağ alttaki sürgü simgesinde: 10 bant, hazır ayarlar (bas, tiz, vokal). Kısayol Ctrl+E.", "In the slider icon at the bottom right: 10 bands and presets (bass, treble, vocal). Shortcut Ctrl+E."),
@@ -733,7 +733,18 @@ impl App {
                         });
                 },
             ),
-        ]
+        ];
+        if crate::duck::SUPPORTED {
+            v.push(Row {
+                wide: true,
+                ..row(
+                    t!("Biri konuşunca müziği kıs", "Turn the music down when someone talks"),
+                    t!("Discord, Teams, Zoom gibi sohbetlerden ses gelince müzik yumuşakça iner, susunca geri gelir. Ses kaydedilmez, yalnızca düzeyine bakılır.", "When a voice comes from Discord, Teams, Zoom and the like, the music dips and comes back after. Nothing is recorded; only the level is read."),
+                    |a, ui| a.duck_row(ui),
+                )
+            });
+        }
+        v
     }
 
     fn rows_data(&self) -> Vec<Row> {

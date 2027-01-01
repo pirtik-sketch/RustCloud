@@ -6,6 +6,7 @@ mod airpanel;
 mod autodj;
 mod backdrop;
 mod card;
+mod ducking;
 mod eqpanel;
 mod explore;
 mod feed;
@@ -678,6 +679,8 @@ pub struct App {
     /// en güzel yerini dinle
     peeks: peek::Peeks,
     quiz: quiz::Quiz,
+    /// biri konuşunca müziği kısan dinleyici
+    ducker: Option<crate::duck::Ducker>,
     /// telefonlarla bilmece yarışı
     race: race::Race,
     /// kaydırarak keşfet
@@ -906,6 +909,7 @@ impl App {
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
+            ducker: None,
             race: race::Race::default(),
             swipe: swipe::Swipe::default(),
             phone: phonelink::PhoneLink::default(),
@@ -3673,6 +3677,7 @@ impl eframe::App for App {
         self.sync_air();
         self.tick_party();
         self.sync_hotkeys();
+        self.sync_duck();
         self.sync_awake();
         self.sync_backdrop();
         // Ctrl +/- ile değişen büyütmeyi hatırla

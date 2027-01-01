@@ -845,7 +845,22 @@ impl App {
             );
         }
         let icon = if shown == 0.0 { Icon::Mute } else { Icon::Volume };
-        let resp = icons::button(ui, icon, 28.0, false);
+        let by = self.ducked_by();
+        let mut resp = icons::button(ui, icon, 28.0, by.is_some());
+        if let Some(by) = by {
+            resp = resp.on_hover_text(match by.as_str() {
+                "" => t!(
+                    "Başka bir ses var, müzik kısıldı",
+                    "Another sound is playing, the music is down"
+                )
+                .to_owned(),
+                by => tf!(
+                    "{} konuşuyor, müzik kısıldı",
+                    "{} is talking, the music is down",
+                    by
+                ),
+            });
+        }
         if resp.clicked() {
             self.muted = !self.muted;
             self.apply_volume();

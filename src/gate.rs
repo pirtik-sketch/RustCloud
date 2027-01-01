@@ -1,15 +1,31 @@
 //! Rust, gate.rs, sesi yumuşakça kapatıp açan kapı — duraklatınca, sürdürünce ve parça atlayınca ses "çat" diye kesilmez.
-//! Kapı tam kapanınca kaynaktan örnek çekilmez: müzik kaldığı örnekten sürer.
+//! Kapı tam kapanınca kaynaktan örnek çekilmez: müzik kaldığı örnekten sürer. Biri konuşunca müziğin kısılması da
+//! buradan geçer (`duck`, bkz. duck.rs).
 
 use rodio::source::SeekError;
 use rodio::Source;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::Duration;
 
 /// Tam açıktan tam kapalıya
 pub const CLOSE: Duration = Duration::from_millis(180);
 const OPEN: Duration = Duration::from_millis(120);
+
+/// Kısılma ve geri açılma hızı (hedefe yaklaşma süresi)
+const DUCK_DOWN: f32 = 0.09;
+const DUCK_UP: f32 = 0.45;
+/// Çalan her şeyin çarpıldığı düzey (f32 bitleri); 1 = kısılmıyor
+static DUCK: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+
+/// Müziği `to` düzeyine (0..1) yumuşakça indir ya da çıkar
+pub fn duck(to: f32) {
+    DUCK.store(to.clamp(0.0, 1.0).to_bits(), Relaxed);
+}
+
+pub fn ducked() -> f32 {
+    f32::from_bits(DUCK.load(Relaxed))
+}
 
 /// Bir sink'teki kaynakların ortak kapısı
 pub struct Gate {
@@ -46,6 +62,9 @@ pub struct GateSource<S: Source<Item = f32>> {
     gain: f32,
     up: f32,
     down: f32,
+    /// kısılma: şu anki düzey ve kare başına yaklaşma oranları
+    duck: f32,
+    duck_step: [f32; 2],
     channels: u16,
     at: u16,
 }
@@ -54,7 +73,10 @@ impl<S: Source<Item = f32>> GateSource<S> {
     pub fn new(inner: S, gate: Arc<Gate>) -> Self {
         let step = |d: Duration| 1.0 / (d.as_secs_f32() * inner.sample_rate().max(1) as f32);
         let level = if gate.open.load(Relaxed) { 1.0 } else { 0.0 };
+        let near = |secs: f32| 1.0 - (-1.0 / (secs * inner.sample_rate().max(1) as f32)).exp();
         Self {
+            duck: ducked(),
+            duck_step: [near(DUCK_DOWN), near(DUCK_UP)],
             up: step(OPEN),
             down: step(CLOSE),
             channels: inner.channels().max(1),
@@ -68,6 +90,13 @@ impl<S: Source<Item = f32>> GateSource<S> {
 
     /// Kare başına bir kez: düzeyi hedefe doğru ilerlet
     fn step(&mut self) {
+        let to = ducked();
+        if self.duck != to {
+            self.duck += (to - self.duck) * self.duck_step[usize::from(to > self.duck)];
+            if (self.duck - to).abs() < 1e-3 {
+                self.duck = to;
+            }
+        }
         let open = self.gate.open.load(Relaxed);
         if open && self.level >= 1.0 {
             return;
@@ -96,7 +125,7 @@ impl<S: Source<Item = f32>> Iterator for GateSource<S> {
         if self.level == 0.0 && !self.gate.open.load(Relaxed) {
             return Some(0.0);
         }
-        self.inner.next().map(|x| x * self.gain)
+        self.inner.next().map(|x| x * self.gain * self.duck)
     }
 }
 

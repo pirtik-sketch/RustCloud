@@ -17,6 +17,7 @@ mod desktop;
 mod discord;
 mod dj;
 mod dsp;
+mod duck;
 mod eq;
 mod files;
 mod fonts;

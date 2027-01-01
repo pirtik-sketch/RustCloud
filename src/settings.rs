@@ -161,6 +161,11 @@ pub struct Settings {
     /// aynısı sözü tamamlada
     pub line_best: u32,
     pub line_streak: u32,
+    /// biri konuşunca müziği kıs (duck.rs): açık mı, bütün uygulamalar mı, duraklatsın mı, kalan ses
+    pub duck: bool,
+    pub duck_all: bool,
+    pub duck_pause: bool,
+    pub duck_to: f32,
     /// kaydırarak keşfette bölüm bitince sıradaki karta geçsin
     pub swipe_auto: bool,
     /// ana sayfada keşfet satırı
@@ -301,6 +306,10 @@ impl Default for Settings {
             quiz_streak: 0,
             line_best: 0,
             line_streak: 0,
+            duck: false,
+            duck_all: false,
+            duck_pause: false,
+            duck_to: 0.25,
             swipe_auto: true,
             home_fun: true,
             eq_user: Vec::new(),
@@ -415,6 +424,7 @@ impl Settings {
         fix(&mut self.karaoke_cut, 0.0, 1.0, 1.0);
         fix(&mut self.zoom, 0.7, 2.0, 1.0);
         fix(&mut self.lyrics_size, 16.0, 48.0, 26.0);
+        fix(&mut self.duck_to, 0.0, 0.8, 0.25);
         if self.pan8d_rate <= 0.0 {
             self.pan8d_rate = 0.12;
         }
