@@ -306,7 +306,7 @@ impl Timer {
                     ),
                 ),
             };
-            self.notifier.focus(title, &body);
+            self.notifier.say("focus", title, &body);
         }
     }
 

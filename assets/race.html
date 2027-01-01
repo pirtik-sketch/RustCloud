@@ -114,6 +114,7 @@ function take(s) {
 }
 const view = v => { for (const x of ['join', 'lobby', 'wait', 'ask', 'shown', 'over']) $(x).classList.toggle('on', x === v); };
 const text = (el, t) => { el.textContent = t; return el; };
+const asked = s => s.n ? L(`Soru ${s.q} / ${s.n}`, `Question ${s.q} of ${s.n}`) : L(`Soru ${s.q}`, `Question ${s.q}`);
 const make = (tag, t, c) => { const e = document.createElement(tag); if (t !== undefined) e.textContent = t; if (c) e.className = c; return e; };
 function show(fresh) {
   if (!id) return view('join');
@@ -123,9 +124,9 @@ function show(fresh) {
     text($('l1'), L('Katıldın!', "You're in!")); text($('l2'), L('Başlaması bekleniyor', 'Waiting for the start'));
     $('names').replaceChildren(...(s.p || []).map(p => make('span', p.n, p.id === id ? 'me' : ''))); return view('lobby');
   }
-  if (s.s === 'wait') { text($('w1'), L('Hazır ol!', 'Get ready!')); text($('w2'), L(`Soru ${s.q} / ${s.n}`, `Question ${s.q} of ${s.n}`)); return view('wait'); }
+  if (s.s === 'wait') { text($('w1'), L('Hazır ol!', 'Get ready!')); text($('w2'), asked(s)); return view('wait'); }
   if (s.s === 'ask') {
-    text($('qn'), L(`Soru ${s.q} / ${s.n}`, `Question ${s.q} of ${s.n}`)); text($('pts'), me ? me.s : '');
+    text($('qn'), asked(s)); text($('pts'), me ? me.s : '');
     if (fresh || !$('opts').children.length) {
       $('opts').replaceChildren(...s.c.map((c, k) => {
         const b = make('button', undefined, 'c' + k), d = make('div'); d.append(make('strong', c.t)); if (c.a) d.append(make('small', c.a));

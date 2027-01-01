@@ -7,6 +7,7 @@ use super::{App, Page, View};
 use crate::icons::{self, Icon};
 use crate::sc::Track;
 use crate::theme;
+use crate::winext;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Response, RichText, Sense};
 
 /// Karttan açılan yer
@@ -26,6 +27,8 @@ pub(super) enum Fun {
     Focus,
     Sleep,
     Scene,
+    Hear,
+    Find,
 }
 
 struct Tile {
@@ -67,11 +70,13 @@ impl App {
             Fun::Focus => self.open_calm(CalmTab::Focus),
             Fun::Sleep => self.open_calm(CalmTab::Sleep),
             Fun::Scene => self.open_scene(false),
+            Fun::Hear => self.open_ears(),
+            Fun::Find => self.toggle_finder(Default::default()),
         }
     }
 
     fn quiz_tile(&self) -> Tile {
-        let text = match self.settings.quiz_best {
+        let text = match self.quiz_record(super::quiz::Kind::Name) {
             0 => t!(
                 "Bir saniyesinden bil bakalım hangi şarkı",
                 "Name the song from one second of it"
@@ -162,6 +167,38 @@ impl App {
             ui.add_space(16.0);
             self.swipe_hero(ui);
             ui.add_space(24.0);
+
+            self.section_head(ui, t!("Şarkı bul", "Find a song"), None);
+            let hear = tile(
+                Fun::Hear,
+                Icon::Hear,
+                t!("Bu çalan ne?", "What's playing?"),
+                t!(
+                    "Videoda ya da oyunda çalan şarkıyı bulur",
+                    "Names the song in a video or a game"
+                ),
+                [0x1444be, 0x7028c8],
+            );
+            let find = tile(
+                Fun::Find,
+                Icon::Search,
+                t!("Her yerden ara", "Search from anywhere"),
+                match winext::SUPPORTED {
+                    true => tf!(
+                        "Oyundayken bile: {}",
+                        "Even in a game: {}",
+                        winext::hotkey_name(self.settings.hotkey_base, "F")
+                    ),
+                    false => t!(
+                        "Küçük arama kutusu, hep üstte",
+                        "A small search box, always on top"
+                    )
+                    .to_owned(),
+                },
+                [0x334155, 0x0f766e],
+            );
+            self.tiles(ui, vec![hear, find], 118.0, false);
+            ui.add_space(16.0);
 
             self.section_head(ui, t!("Oyunlar", "Games"), None);
             let quiz = self.quiz_tile();

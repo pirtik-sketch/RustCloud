@@ -64,7 +64,7 @@ impl super::App {
         }
     }
 
-    /// Geri: önce komut paleti ya da "şimdi çalıyor" kapanır, sonra önceki sayfaya dönülür
+    /// Geri: önce komut paleti ya da "şimdi çalıyor" kapanır, bilmecede bir adım geri gidilir, sonra önceki sayfaya
     pub(super) fn nav_back(&mut self) {
         if self.mini || self.palette.take().is_some() {
             return;
@@ -72,7 +72,7 @@ impl super::App {
         if self.now.open {
             self.close_now();
             self.now.reopen = true;
-        } else {
+        } else if self.page.view != View::Quiz || !self.quiz_back() {
             self.go_back();
         }
     }

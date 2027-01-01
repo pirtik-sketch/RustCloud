@@ -8,6 +8,7 @@ use crate::i18n::LangPref;
 use crate::phone::Keys;
 use crate::themes::{self, MyTheme};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -155,12 +156,19 @@ pub struct Settings {
     /// yayın kartının görünümü (1 kart, 2 şerit, 3 yalnız yazı) ve müzik durunca gizlenmesi
     pub card_look: u8,
     pub card_hide: bool,
-    /// şarkı bilmecedeki en yüksek puan ve en uzun seri
+    /// bilmecede kaç soru sorulsun; 0 = sonsuz
+    pub quiz_rounds: u32,
+    /// şarkı bilmecede on soruda en yüksek puan ve en uzun seri
     pub quiz_best: u32,
     pub quiz_streak: u32,
     /// aynısı sözü tamamlada
     pub line_best: u32,
     pub line_streak: u32,
+    /// daha uzun oyunların rekorları: soru sayısı → puan
+    pub quiz_long: BTreeMap<u32, u32>,
+    pub line_long: BTreeMap<u32, u32>,
+    /// "bu çalan ne": mikrofondan dinle
+    pub ears_mic: bool,
     /// odak turları
     pub focus: crate::focus::Plan,
     /// uyku zamanlayıcısı: müziğin kısıldığı ve sonrasında ortam sesinin sürdüğü dakikalar, başlayınca ekran kararsın
@@ -314,10 +322,14 @@ impl Default for Settings {
             phone_keys: Keys::default(),
             card_look: 1,
             card_hide: true,
+            quiz_rounds: 20,
             quiz_best: 0,
             quiz_streak: 0,
             line_best: 0,
             line_streak: 0,
+            quiz_long: BTreeMap::new(),
+            line_long: BTreeMap::new(),
+            ears_mic: false,
             focus: crate::focus::Plan::default(),
             sleep_fade: 5,
             sleep_air: 0,
@@ -456,6 +468,9 @@ impl Settings {
         }
         for g in self.phones.iter_mut().flat_map(|p| &mut p.gains) {
             fix(g, -12.0, 12.0, 0.0);
+        }
+        if self.quiz_rounds > 100 {
+            self.quiz_rounds = 20;
         }
         self.alarm.sanitize();
         self.focus.sanitize();

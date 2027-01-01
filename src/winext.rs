@@ -12,11 +12,24 @@ pub enum HotKey {
     AddToList,
     Like,
     Output,
+    /// küçük arama kutusu
+    Find,
+    /// bu çalan ne
+    Hear,
+}
+
+/// Kısayola basıldığı anda ön planda hangi pencere vardı, bizimki ne hâldeydi
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Was {
+    pub window: isize,
+    /// tepsideydi
+    pub hidden: bool,
+    pub minimized: bool,
 }
 
 /// (tuş, işlev); başına seçilen tuş takımı gelir
 #[cfg_attr(not(windows), allow(dead_code))]
-const HOTKEYS: [(&str, HotKey); 8] = [
+const HOTKEYS: [(&str, HotKey); 10] = [
     ("Space", HotKey::Toggle),
     ("→", HotKey::Next),
     ("←", HotKey::Prev),
@@ -25,6 +38,8 @@ const HOTKEYS: [(&str, HotKey); 8] = [
     ("D", HotKey::AddToList),
     ("B", HotKey::Like),
     ("O", HotKey::Output),
+    ("F", HotKey::Find),
+    ("S", HotKey::Hear),
 ];
 
 /// Seçilebilen tuş takımları; Ctrl+Alt+ok bazı eski ekran kartlarında görüntüyü döndürür
@@ -41,9 +56,10 @@ pub use imp::*;
 
 #[cfg(windows)]
 mod imp {
-    use super::{HotKey, HOTKEYS};
+    use super::{HotKey, Was, HOTKEYS};
     use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     use std::sync::Arc;
+    use std::time::Duration;
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
@@ -60,7 +76,9 @@ mod imp {
         VK_RIGHT, VK_SPACE, VK_UP,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, PostThreadMessageW, MSG, WM_HOTKEY, WM_QUIT,
+        GetForegroundWindow, GetMessageW, GetWindowLongPtrW, IsIconic, IsWindowVisible, PostThreadMessageW,
+        SetForegroundWindow, SetWindowPos, ShowWindow, GWL_EXSTYLE, MSG, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SW_HIDE, SW_SHOWMINNOACTIVE, WM_HOTKEY, WM_QUIT, WS_EX_TOPMOST,
     };
 
     fn vk(k: HotKey) -> u32 {
@@ -73,6 +91,8 @@ mod imp {
             HotKey::AddToList => 'D' as u32,
             HotKey::Like => 'B' as u32,
             HotKey::Output => 'O' as u32,
+            HotKey::Find => 'F' as u32,
+            HotKey::Hear => 'S' as u32,
         }
     }
 
@@ -225,6 +245,82 @@ mod imp {
         }
     }
 
+    pub fn was(own: isize) -> Was {
+        unsafe {
+            let hidden = IsWindowVisible(own as HWND) == 0;
+            Was {
+                window: GetForegroundWindow() as isize,
+                hidden,
+                minimized: !hidden && IsIconic(own as HWND) != 0,
+            }
+        }
+    }
+
+    /// Pencereyi gözden sakla; çizilmeye devam eder. Boyu ve yeri değişirken ekranda görünmesin diye.
+    pub fn cloak(own: isize, on: bool) {
+        const CLOAK: u32 = 13;
+        if own == 0 {
+            return;
+        }
+        let v = i32::from(on);
+        unsafe {
+            DwmSetWindowAttribute(own as HWND, CLOAK as _, (&v as *const i32).cast(), 4);
+        }
+    }
+
+    /// Hangi açılış ya da kapanış sonuncusuysa onun işi geçerlidir
+    static TURN: AtomicU32 = AtomicU32::new(0);
+
+    /// Başka programdayken pencereyi saklı olarak öne getirmeye hazırlan; arayüz küçük kutuyu çizince açar.
+    /// Çizemezse de kısa süre sonra kendiliğinden görünür.
+    pub fn sneak_in(was: &Was, own: isize) {
+        if was.window == own {
+            return;
+        }
+        cloak(own, true);
+        let turn = TURN.fetch_add(1, Relaxed) + 1;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            if TURN.load(Relaxed) == turn {
+                cloak(own, false);
+            }
+        });
+    }
+
+    /// Küçük kutu kapandı: pencere eski boyuna dönerken saklanır, sonra önceki programın arkasına, görev çubuğuna
+    /// ya da tepsiye gider. `back`: klavyeyi önceki programa ver; `top`: pencere hep üstte kalıyor.
+    pub fn sneak_out(was: Was, own: isize, back: bool, top: bool) {
+        if own == 0 || was.window == own {
+            return;
+        }
+        cloak(own, true);
+        let turn = TURN.fetch_add(1, Relaxed) + 1;
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(180));
+            if TURN.load(Relaxed) != turn {
+                return;
+            }
+            let (own, last) = (own as HWND, was.window as HWND);
+            unsafe {
+                if was.hidden {
+                    ShowWindow(own, SW_HIDE);
+                } else if was.minimized {
+                    ShowWindow(own, SW_SHOWMINNOACTIVE);
+                }
+                if back && !last.is_null() {
+                    SetForegroundWindow(last);
+                }
+                let front = if back { last } else { GetForegroundWindow() };
+                let over = GetWindowLongPtrW(front, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+                if !top && !was.hidden && !front.is_null() && front != own && !over {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    SetWindowPos(own, front, 0, 0, 0, 0, flags);
+                }
+            }
+            cloak(own as isize, false);
+        });
+    }
+
     /// Bilgisayara en son dokunulduğundan beri geçen süre
     pub fn idle_for() -> Option<std::time::Duration> {
         use windows_sys::Win32::System::SystemInformation::GetTickCount;
@@ -251,7 +347,7 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    use super::HotKey;
+    use super::{HotKey, Was};
 
     pub struct HotKeys;
 
@@ -284,4 +380,12 @@ mod imp {
     pub fn idle_for() -> Option<std::time::Duration> {
         None
     }
+
+    pub fn was(_own: isize) -> Was {
+        Was::default()
+    }
+
+    pub fn cloak(_own: isize, _on: bool) {}
+
+    pub fn sneak_out(_was: Was, _own: isize, _back: bool, _top: bool) {}
 }

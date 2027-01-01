@@ -152,6 +152,27 @@ impl App {
         self.quiz.stage = Stage::Setup;
     }
 
+    /// Geri: sorudan sonuca (cevap yoksa karekoda), sonuçtan karekoda, oradan ayarlara
+    pub(super) fn race_back(&mut self) {
+        let played = self.race.players.iter().any(|p| p.right.is_some() || p.score > 0);
+        match self.race.step {
+            Step::Lobby => return self.race_close(),
+            Step::Ask | Step::Shown if played => self.race_end(),
+            _ => {
+                self.player.peek_stop();
+                self.race.step = Step::Lobby;
+            }
+        }
+        self.race_publish();
+    }
+
+    /// Kürsüye geç
+    fn race_end(&mut self) {
+        self.player.peek_stop();
+        self.race.step = Step::Over;
+        self.race.shown = Some(Instant::now());
+    }
+
     /// Bu bilgisayardaki oyuncuyu ekle ya da çıkar
     fn race_me(&mut self) {
         self.race.players.retain(|p| p.id != ME);
@@ -267,8 +288,7 @@ impl App {
             self.race.step = Step::Ask;
             self.race_wait();
         } else {
-            self.race.step = Step::Over;
-            self.race.shown = Some(Instant::now());
+            self.race_end();
             self.race_publish();
         }
     }
@@ -346,7 +366,9 @@ impl App {
                 json!({ "id": p.id, "n": p.name, "s": p.score, "g": p.gain, "r": place, "ok": ok })
             })
             .collect();
-        let mut v = json!({ "s": step, "p": players, "q": g.at + 1, "n": g.total });
+        // sonsuz yarışta toplam yazılmaz
+        let n = if g.endless() { 0 } else { g.total };
+        let mut v = json!({ "s": step, "p": players, "q": g.at + 1, "n": n });
         if let Some(q) = g.round().filter(|_| asked && r.step != Step::Over) {
             let of = |c: &super::quiz::Choice| json!({ "t": c.title, "a": c.sub });
             v["c"] = q.choices.iter().map(of).collect();
@@ -496,6 +518,11 @@ impl App {
                     );
                     ui.label(RichText::new(text).size(14.0).color(p.text));
                 });
+                ui.add_space(16.0);
+                let text = t!("Kaç soru?", "How many questions?");
+                ui.label(RichText::new(text).font(theme::bold(15.0)).color(p.text));
+                ui.add_space(6.0);
+                self.quiz_counts(ui);
                 ui.add_space(20.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
@@ -517,7 +544,7 @@ impl App {
     fn race_question(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
         let g = &self.quiz.game;
-        let (at, n) = (g.at, g.total);
+        let (at, n, endless) = (g.at, g.total, g.endless());
         let shown = self.race.step == Step::Shown;
         let limit = self.race_limit();
         let left = match self.race.from {
@@ -529,7 +556,10 @@ impl App {
         };
         let open = self.race.from.is_some_and(|f| Instant::now() >= f);
         widgets::hrow(ui, 44.0, |ui| {
-            let text = tf!("Soru {} / {}", "Question {} of {}", at + 1, n);
+            let text = match endless {
+                true => tf!("Soru {}", "Question {}", at + 1),
+                false => tf!("Soru {} / {}", "Question {} of {}", at + 1, n),
+            };
             ui.label(RichText::new(text).size(16.0).color(p.secondary));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());

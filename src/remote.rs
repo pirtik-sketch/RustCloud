@@ -33,6 +33,10 @@ pub enum Cmd {
     Add,
     /// sıradaki ses çıkışına geç
     Output,
+    /// küçük arama kutusu
+    Find,
+    /// bu çalan ne
+    Hear,
     Show,
     Status,
     Quit,
@@ -43,7 +47,7 @@ pub enum Cmd {
 impl Cmd {
     /// Uygulama kapalıysa açılıp yapılır
     fn opens(&self) -> bool {
-        matches!(self, Cmd::Open(_) | Cmd::Show | Cmd::Play)
+        matches!(self, Cmd::Open(_) | Cmd::Show | Cmd::Play | Cmd::Find)
     }
 }
 
@@ -55,6 +59,8 @@ fn help() -> &'static str {
   --volume 40 | +5 | -5         ses düzeyi (0-100)
   --like  --add                 çalanı beğen, listene ekle
   --output                      sıradaki ses çıkışına geç
+  --search                      küçük arama kutusunu aç
+  --hear                        başka yerde çalan şarkıyı tanı
   --status                      ne çalıyor
   --show  --quit                pencereyi getir, kapat
   <dosya, klasör, bağlantı>     aç ve çal
@@ -67,6 +73,8 @@ fn help() -> &'static str {
   --volume 40 | +5 | -5         volume (0-100)
   --like  --add                 like the playing track, add it to your playlist
   --output                      switch to the next audio output
+  --search                      open the small search box
+  --hear                        name the song playing elsewhere
   --status                      what's playing
   --show  --quit                show the window, quit
   <file, folder, link>          open and play
@@ -91,6 +99,8 @@ pub fn parse(args: &[String]) -> Option<Vec<Cmd>> {
             "--like" => Cmd::Like,
             "--add" => Cmd::Add,
             "--output" => Cmd::Output,
+            "--search" => Cmd::Find,
+            "--hear" => Cmd::Hear,
             "--show" => Cmd::Show,
             "--status" => Cmd::Status,
             "--quit" => Cmd::Quit,

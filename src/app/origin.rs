@@ -54,7 +54,7 @@ impl App {
             View::Stats => t!("İstatistiklerin", "Your stats").to_owned(),
             View::Track => g.track.as_ref()?.title().to_owned(),
             View::Tracks | View::Profile => g.title.clone(),
-            View::Settings | View::Visualizer | View::Calm => return None,
+            View::Settings | View::Visualizer | View::Calm | View::Ears => return None,
         };
         if name.trim().is_empty() {
             return None;

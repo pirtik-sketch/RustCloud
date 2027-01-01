@@ -942,8 +942,8 @@ impl App {
             v.push(row(
                 t!("Her yerden kısayollar", "Shortcuts everywhere"),
                 &tf!(
-                    "Oyundayken de çalışır: {} çalar, ←/→ parça, ↑/↓ ses, D listeye ekler, B beğenir, O ses çıkışını değiştirir.",
-                    "Works in games too: {} plays, ←/→ track, ↑/↓ volume, D adds to a list, B likes, O switches the output.",
+                    "Oyundayken de çalışır: {} çalar, ←/→ parça, ↑/↓ ses, D listeye ekler, B beğenir, O ses çıkışını değiştirir, F arama kutusunu açar, S çalan şarkıyı tanır.",
+                    "Works in games too: {} plays, ←/→ track, ↑/↓ volume, D adds to a list, B likes, O switches the output, F opens the search box, S names the song playing.",
                     winext::hotkey_name(self.settings.hotkey_base, t!("Boşluk", "Space"))
                 ),
                 |a, ui| {

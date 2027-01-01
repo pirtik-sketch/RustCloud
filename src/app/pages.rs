@@ -112,6 +112,7 @@ impl App {
                     View::Swipe => self.swipe_page(&mut inner, &mut acts),
                     View::Story => self.story_page(&mut inner, &mut acts),
                     View::Calm => self.calm_page(&mut inner, &mut acts),
+                    View::Ears => self.ears_page(&mut inner, &mut acts),
                 }
                 if self.page.view != View::Recap {
                     self.recap.drop_card();

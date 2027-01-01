@@ -9,7 +9,7 @@ use crate::sc::Track;
 use crate::settings::Autostart;
 use crate::taskbar::{self, Button, Taskbar};
 use crate::util::fmt_time;
-use crate::winext::HotKey;
+use crate::winext::{self, HotKey, Was};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -35,6 +35,10 @@ pub enum Remote {
     Open(Vec<String>),
     /// ses başka çıkışa geçti (bkz. Player::next_output)
     Output(Option<String>),
+    /// küçük arama kutusunu aç ya da kapat
+    Find(Was),
+    /// bulunan şarkıyı göster
+    Ears,
     /// açılışta çalmaya başla
     Play,
     /// süreç birazdan kapanıyor: kalınan yeri kaydet
@@ -55,6 +59,8 @@ pub struct Desktop {
     last_pos: (Instant, u64),
     /// arayüzdeki ses düzeyi (0..1), kısayol thread'iyle paylaşılır
     volume: Arc<AtomicU32>,
+    /// "bu çalan ne": pencere uyurken de çalışır (App kurar)
+    pub hear: Arc<dyn Fn() + Send + Sync>,
     initialized: bool,
 }
 
@@ -73,6 +79,7 @@ impl Desktop {
             last_playing: None,
             last_pos: (Instant::now(), 0),
             volume: Arc::new(AtomicU32::new(0.8f32.to_bits())),
+            hear: Arc::new(|| {}),
             initialized: false,
         }
     }
@@ -99,6 +106,7 @@ impl Desktop {
         cont: Arc<Mutex<ContShared>>,
     ) -> impl Fn(HotKey) + Send + 'static {
         let (tx, volume) = (self.tx.clone(), self.volume.clone());
+        let (hwnd, hear) = (self.hwnd.clone(), self.hear.clone());
         move |k| {
             let playing = || {
                 let c = cont.lock().ok()?;
@@ -123,6 +131,20 @@ impl Desktop {
                 HotKey::Output => {
                     let pick = cont.lock().map(|c| c.outputs.clone()).unwrap_or_default();
                     Some(Remote::Output(player.next_output(&pick)))
+                }
+                HotKey::Find => {
+                    let h = hwnd.load(Ordering::Relaxed);
+                    let was = winext::was(h);
+                    #[cfg(windows)]
+                    {
+                        winext::sneak_in(&was, h);
+                        win::show(h, true);
+                    }
+                    Some(Remote::Find(was))
+                }
+                HotKey::Hear => {
+                    hear();
+                    None
                 }
             };
             if let Some(m) = msg {
@@ -166,6 +188,11 @@ impl Desktop {
                 Cmd::Like => key(HotKey::Like),
                 Cmd::Add => key(HotKey::AddToList),
                 Cmd::Output => key(HotKey::Output),
+                Cmd::Hear => key(HotKey::Hear),
+                Cmd::Find => {
+                    ask(Remote::Show);
+                    key(HotKey::Find);
+                }
                 Cmd::Volume(v) => return loud(v),
                 Cmd::VolumeStep(d) => {
                     return loud(f32::from_bits(volume.load(Ordering::Relaxed)) + d);
@@ -226,6 +253,7 @@ impl Desktop {
             let what = match c {
                 Click::Window => Remote::Show,
                 Click::Feed => Remote::Feed,
+                Click::Ears => Remote::Ears,
             };
             if let Ok(tx) = tx.lock() {
                 let _ = tx.send(what);

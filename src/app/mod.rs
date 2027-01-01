@@ -8,9 +8,11 @@ mod backdrop;
 mod calm;
 mod card;
 mod ducking;
+mod earsui;
 mod eqpanel;
 mod explore;
 mod feed;
+mod finder;
 mod header;
 mod home;
 mod importer;
@@ -192,6 +194,8 @@ enum Msg {
     },
     /// kayıttan çalınacak şarkılar (sıranın adı, şarkılar)
     PlayMany(String, Res<Vec<Track>>),
+    /// küçük arama kutusunun sonuçları
+    Finder(u64, String, Res<Vec<Track>>),
     /// şarkının diğer hâlleri bulundu
     Versions(u64, Res<Vec<(crate::versions::Kind, Vec<Track>)>>),
     /// listeye yapıştırılan bağlantılardan gelenler, açılamayanların sayısı
@@ -464,6 +468,8 @@ enum View {
     Story,
     /// odak ve uyku
     Calm,
+    /// bu çalan ne
+    Ears,
 }
 
 impl View {
@@ -471,7 +477,7 @@ impl View {
     fn in_explore(self) -> bool {
         matches!(
             self,
-            View::Explore | View::Swipe | View::Quiz | View::Story | View::Calm
+            View::Explore | View::Swipe | View::Quiz | View::Story | View::Calm | View::Ears
         )
     }
 }
@@ -728,6 +734,10 @@ pub struct App {
     ruled: rulesui::Ruled,
     /// şarkının slowed, remix, canlı… hâlleri
     versions: versionsview::Versions,
+    /// başka yerde çalan şarkıyı tanıyan
+    ears: crate::ears::Ears,
+    /// küçük arama kutusu
+    finder: Option<finder::Finder>,
     /// odak turları ve "Kendine zaman"da açık sekme
     focus: crate::focus::Timer,
     calm: calm::CalmTab,
@@ -857,11 +867,19 @@ impl App {
             .unwrap_or(0x9E37_79B9)
             | 1;
         let sc = Arc::new(Sc::new());
-        let desktop = Desktop::new();
+        let mut desktop = Desktop::new();
         let notifier = Notifier::new(sc.clone(), desktop.click_handler(ctx.clone()));
         let waker = desktop.waker(ctx.clone());
         let focus = crate::focus::Timer::new(player.clone(), notifier.clone());
         let cont = Continuer::new(sc.clone(), player.clone(), notifier.clone(), waker);
+        let ears = crate::ears::Ears::new(player.clone(), notifier.clone(), sc.clone());
+        {
+            let (ears, ctx) = (ears.clone(), ctx.clone());
+            desktop.hear = Arc::new(move || {
+                let ctx = ctx.clone();
+                ears.listen_from_afar(move || ctx.request_repaint());
+            });
+        }
         let stored = session::load();
         let start_hidden = std::env::args().any(|a| a == "--tray");
         let mut app = Self {
@@ -973,6 +991,8 @@ impl App {
             tidy: tidy::Tidy::default(),
             ruled: rulesui::Ruled::default(),
             versions: versionsview::Versions::default(),
+            ears,
+            finder: None,
             focus,
             calm: calm::CalmTab::default(),
             idle: scenepage::Idle::default(),
@@ -1081,6 +1101,7 @@ impl App {
             match c {
                 crate::remote::Cmd::Open(what) => self.desktop.later(Remote::Open(what)),
                 crate::remote::Cmd::Play => self.desktop.later(Remote::Play),
+                crate::remote::Cmd::Find => self.desktop.later(Remote::Find(Default::default())),
                 _ => {}
             }
         }
@@ -2879,6 +2900,7 @@ impl App {
                 }
                 Msg::PlayMany(name, res) => self.play_many(name, res),
                 Msg::Versions(id, res) => self.versions_ready(id, res),
+                Msg::Finder(seq, q, res) => self.finder_found(seq, q, res),
                 Msg::Pasted { id, list, bad } => self.pasted(id, list, bad),
                 Msg::RuleTracks(ids, res) => self.rule_tracks(ids, res),
                 Msg::RecapTracks { year, save, res } => self.recap_ready(year, save, res),
@@ -3597,6 +3619,11 @@ impl App {
                     }
                 }
                 Remote::Open(what) => self.open_from_outside(what),
+                Remote::Find(was) => self.toggle_finder(was),
+                Remote::Ears => {
+                    self.close_now();
+                    self.open_ears();
+                }
                 Remote::Output(to) => self.output_changed(to),
                 Remote::Quit => self.farewell(),
                 Remote::Play => {
@@ -3780,6 +3807,7 @@ impl eframe::App for App {
         self.sync_hotkeys();
         self.sync_duck();
         self.sync_focus();
+        self.sync_ears();
         self.tick_idle(ctx);
         self.sync_awake();
         self.sync_backdrop();
@@ -3808,7 +3836,9 @@ impl eframe::App for App {
 
         self.paint_backdrop(ctx, (self.now.open && !self.mini) || self.pill.is_some());
         self.poster_back(ctx);
-        if self.idle.on.is_some() {
+        if self.finder.is_some() {
+            self.finder_view(ctx);
+        } else if self.idle.on.is_some() {
             self.scene_view(ctx);
         } else if self.pill.is_some() {
             self.pill_view(ctx);

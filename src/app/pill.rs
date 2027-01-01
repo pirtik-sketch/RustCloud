@@ -101,7 +101,7 @@ impl App {
     }
 
     /// Pencerenin bulunduğu ekranın görev çubuğu dışındaki alanı (egui noktası)
-    fn screen_area(&self) -> Option<Rect> {
+    pub(super) fn screen_area(&self) -> Option<Rect> {
         let k = self.ctx.pixels_per_point().max(0.1);
         if let Some([l, t, r, b]) = self.desktop.work_area() {
             let px = |v: i32| v as f32 / k;

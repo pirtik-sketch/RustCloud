@@ -24,6 +24,8 @@ pub enum Click {
     Window,
     /// pencereyi öne getir, Akış'ı aç
     Feed,
+    /// pencereyi öne getir, tanınan şarkıları göster
+    Ears,
 }
 
 enum Job {
@@ -31,8 +33,10 @@ enum Job {
     News(Vec<Track>),
     /// yeni yıla girildi
     NewYear(i64),
-    /// odak turu ya da mola bitti (başlık, metin)
-    Focus(String, String),
+    /// kısa bir haber: odak turu bitti… (etiket, başlık, metin)
+    Say(&'static str, String, String),
+    /// "bu çalan ne": başlık, metin, kapağı gösterilecek şarkı
+    Heard(String, String, Option<Box<Track>>),
 }
 
 struct Note {
@@ -144,8 +148,14 @@ impl Notifier {
         let _ = self.tx.send(Job::NewYear(year));
     }
 
-    pub fn focus(&self, title: &str, body: &str) {
-        let _ = self.tx.send(Job::Focus(title.to_owned(), body.to_owned()));
+    /// Aynı etiketli yeni haber öncekinin yerine geçer
+    pub fn say(&self, tag: &'static str, title: &str, body: &str) {
+        let _ = self.tx.send(Job::Say(tag, title.to_owned(), body.to_owned()));
+    }
+
+    pub fn heard(&self, title: &str, body: &str, track: Option<&Track>) {
+        let track = track.map(|t| Box::new(t.clone()));
+        let _ = self.tx.send(Job::Heard(title.to_owned(), body.to_owned(), track));
     }
 
     /// Denetlenecek sanatçılar (boş ya da kapalıysa istek atılmaz)
@@ -253,12 +263,19 @@ fn run(rx: Receiver<Job>, sc: Arc<Sc>, click: Arc<dyn Fn(Click) + Send + Sync>) 
                     click: Click::Feed,
                 });
             }
-            Job::Focus(title, body) => screen.show(Note {
+            Job::Say(tag, title, body) => screen.show(Note {
                 title,
                 body,
                 image: None,
-                tag: "focus",
+                tag,
                 click: Click::Window,
+            }),
+            Job::Heard(title, body, track) => screen.show(Note {
+                title,
+                body,
+                image: track.and_then(|t| cover(&sc, &t)),
+                tag: "ears",
+                click: Click::Ears,
             }),
             Job::NewYear(year) => screen.show(Note {
                 title: t!("Mutlu yıllar!", "Happy New Year!").to_owned(),
