@@ -974,8 +974,8 @@ impl App {
         v.push(row(
             "Discord",
             t!(
-                "Dinlediğin parçayı Discord profilinde göster.",
-                "Show what you're listening to on your Discord profile."
+                "Üye listesinde sanatçı ve şarkı, profilinde RustCloud kartı görünür.",
+                "The member list shows the artist and song, your profile the RustCloud card."
             ),
             |a, ui| {
                 if Discord::available() && toggle(ui, &mut a.settings.discord).changed() {

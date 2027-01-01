@@ -116,19 +116,30 @@ fn clip(s: &str, max: usize) -> String {
     out
 }
 
+/// "Sanatçı – Şarkı"; adın içinde sanatçı zaten geçiyorsa yalnızca ad
+fn song_line(a: &Activity) -> String {
+    let (artist, title) = (a.artist.trim(), a.title.trim());
+    if artist.is_empty() || title.to_lowercase().contains(&artist.to_lowercase()) {
+        return title.to_owned();
+    }
+    format!("{artist} – {title}")
+}
+
 fn to_json(a: &Activity) -> serde_json::Value {
     let mut act = json!({
         "type": 2, // "Listening to"
-        "details": clip(&a.title, 128),
-        "state": clip(&match &a.paused_label {
-            Some(p) => format!("{p} · {}", a.artist),
-            None => a.artist.clone(),
-        }, 128),
+        // üye listesinde uygulamanın adı yerine "details" yazsın (0 ad, 1 state, 2 details);
+        // RustCloud adı profildeki kartta kalır
+        "status_display_type": 2,
+        "details": clip(&song_line(a), 128),
         "assets": {
             "large_image": a.art.clone().unwrap_or_else(|| "logo".into()),
             "large_text": "RustCloud",
         },
     });
+    if let Some(paused) = &a.paused_label {
+        act["state"] = json!(clip(paused, 128));
+    }
     if let (Some(start), Some(end)) = (a.start_ms, a.end_ms) {
         act["timestamps"] = json!({ "start": start, "end": end });
     }
@@ -212,4 +223,46 @@ fn open_pipe() -> std::io::Result<Box<dyn Pipe>> {
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(artist: &str, title: &str) -> Activity {
+        Activity {
+            title: title.into(),
+            artist: artist.into(),
+            url: None,
+            art: None,
+            start_ms: Some(1),
+            end_ms: Some(2),
+            paused_label: None,
+            button_label: "x".into(),
+        }
+    }
+
+    #[test]
+    fn member_list_shows_the_song() {
+        let v = to_json(&song("Mavi Oda", "Kıyı"));
+        assert_eq!(v["status_display_type"], 2);
+        assert_eq!(v["details"], "Mavi Oda – Kıyı");
+        assert!(v.get("state").is_none());
+        assert_eq!(v["assets"]["large_text"], "RustCloud");
+    }
+
+    #[test]
+    fn artist_is_not_repeated() {
+        assert_eq!(song_line(&song("mavi oda", "Mavi Oda - Kıyı")), "Mavi Oda - Kıyı");
+        assert_eq!(song_line(&song(" ", "Kıyı")), "Kıyı");
+    }
+
+    #[test]
+    fn paused_is_on_the_card_only() {
+        let mut a = song("Mavi Oda", &"ş".repeat(200));
+        a.paused_label = Some("Duraklatıldı".into());
+        let v = to_json(&a);
+        assert_eq!(v["state"], "Duraklatıldı");
+        assert_eq!(v["details"].as_str().unwrap().chars().count(), 128);
+    }
 }
