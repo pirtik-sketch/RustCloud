@@ -72,6 +72,7 @@ impl App {
             self.whats_new_strip(ui);
         }
         self.quick_picks(ui, acts);
+        self.explore_row(ui);
         if self.settings.keep_places && !self.places.is_empty() {
             self.section_head(ui, t!("Kaldığın yerden", "Pick up where you left off"), None);
             let list: Vec<Track> = self.places.iter().take(20).map(|p| p.track.clone()).collect();

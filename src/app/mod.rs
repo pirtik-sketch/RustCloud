@@ -7,6 +7,7 @@ mod autodj;
 mod backdrop;
 mod card;
 mod eqpanel;
+mod explore;
 mod feed;
 mod header;
 mod home;
@@ -44,6 +45,7 @@ mod shelf;
 mod shuffle;
 mod statspage;
 mod suggest;
+mod swipe;
 mod themes_ui;
 mod together;
 mod trackpage;
@@ -223,6 +225,12 @@ enum Msg {
         id: u64,
         res: Res<Box<crate::highlight::Highlight>>,
     },
+    /// kaydırarak keşfet: bir kartın sesi
+    Swipe {
+        id: u64,
+        res: Res<Box<crate::highlight::Highlight>>,
+    },
+    SwipeMore(Vec<Vec<Track>>),
     /// listenin altındaki öneriler (birkaç şarkının benzerleri)
     Suggestions {
         list: u64,
@@ -412,6 +420,17 @@ enum View {
     Recap,
     /// şarkı bilmece
     Quiz,
+    /// oyunlar, anılar ve keşif tek sayfada
+    Explore,
+    /// kaydırarak keşfet
+    Swipe,
+}
+
+impl View {
+    /// Keşfet sekmesinden açılan sayfalar
+    fn in_explore(self) -> bool {
+        matches!(self, View::Explore | View::Swipe | View::Quiz)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -652,6 +671,8 @@ pub struct App {
     /// en güzel yerini dinle
     peeks: peek::Peeks,
     quiz: quiz::Quiz,
+    /// kaydırarak keşfet
+    swipe: swipe::Swipe,
     /// telefondan kumanda, parti modu, yayın kartı
     phone: phonelink::PhoneLink,
     /// kendi listenin altındaki öneriler
@@ -876,6 +897,7 @@ impl App {
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
+            swipe: swipe::Swipe::default(),
             phone: phonelink::PhoneLink::default(),
             suggestions: suggest::Suggestions::default(),
             origin: None,
@@ -2771,6 +2793,8 @@ impl App {
                 Msg::Picked(what, res) => self.picked(what, res),
                 Msg::Opened(what, list) => self.opened(&what, list),
                 Msg::Output(to) => self.output_changed(to),
+                Msg::Swipe { id, res } => self.swipe_ready(id, res),
+                Msg::SwipeMore(lists) => self.swipe_found(lists),
                 Msg::Suggestions { list, round, lists } => self.suggestions_ready(list, round, lists),
                 Msg::Peek { seq, res } => self.peek_ready(seq, res),
                 Msg::Quiz { seq, round, id, res } => self.quiz_ready(seq, round, id, res),
@@ -3429,7 +3453,7 @@ impl App {
                 self.close_now();
             }
         }
-        if typing || self.quiz_keys(ctx) {
+        if typing || self.quiz_keys(ctx) || self.swipe_keys(ctx) {
             return;
         }
         if act(Modifiers::NONE, Key::Space) {
@@ -3630,6 +3654,7 @@ impl eframe::App for App {
         theme::tick(ctx);
         self.arm_peek(ctx);
         self.tick_quiz();
+        self.tick_swipe();
         self.keys(ctx);
         self.handle_side_buttons();
         self.tick_sleep();

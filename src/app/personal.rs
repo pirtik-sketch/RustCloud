@@ -213,6 +213,11 @@ impl App {
         list
     }
 
+    pub(super) fn unblock(&mut self, key: u64) {
+        self.blocked.remove(&key);
+        local::save_blocked(&self.blocked);
+    }
+
     pub(super) fn block(&mut self, key: u64, name: &str) {
         self.blocked.insert(key);
         local::save_blocked(&self.blocked);
@@ -526,8 +531,7 @@ impl App {
                 self.refresh_likes_page();
             }
             NoticeAct::UndoBlock(key) => {
-                self.blocked.remove(&key);
-                local::save_blocked(&self.blocked);
+                self.unblock(key);
             }
             NoticeAct::UndoQueue(q, cur) => {
                 self.queue = q;

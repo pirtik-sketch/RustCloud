@@ -158,6 +158,10 @@ pub struct Settings {
     /// şarkı bilmecedeki en yüksek puan ve en uzun seri
     pub quiz_best: u32,
     pub quiz_streak: u32,
+    /// kaydırarak keşfette bölüm bitince sıradaki karta geçsin
+    pub swipe_auto: bool,
+    /// ana sayfada keşfet satırı
+    pub home_fun: bool,
     pub eq_user: Vec<EqPreset>,
     /// her ses çıkışı kendi ekolayzerini hatırlasın
     pub eq_per_device: bool,
@@ -292,6 +296,8 @@ impl Default for Settings {
             card_hide: true,
             quiz_best: 0,
             quiz_streak: 0,
+            swipe_auto: true,
+            home_fun: true,
             eq_user: Vec::new(),
             eq_per_device: false,
             eq_devices: Vec::new(),

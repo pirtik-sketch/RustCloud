@@ -95,7 +95,7 @@ pub(super) fn same_name(t: &Track) -> String {
 }
 
 /// Sorulabilecekler: çalınabilir, tam, ne çok kısa ne uzun; adı aynı olanlardan biri
-fn askable(list: impl IntoIterator<Item = Track>) -> Vec<Track> {
+pub(super) fn askable(list: impl IntoIterator<Item = Track>) -> Vec<Track> {
     let mut names = std::collections::HashSet::new();
     list.into_iter()
         .filter(|t| t.is_playable() && !t.is_preview() && LENGTH.contains(&t.duration_ms()))
@@ -106,7 +106,7 @@ fn askable(list: impl IntoIterator<Item = Track>) -> Vec<Track> {
         .collect()
 }
 
-fn shuffled(mut v: Vec<Track>, rng: &mut u64) -> Vec<Track> {
+pub(super) fn shuffled(mut v: Vec<Track>, rng: &mut u64) -> Vec<Track> {
     for i in (1..v.len()).rev() {
         v.swap(i, (next_rand(rng) % (i as u64 + 1)) as usize);
     }

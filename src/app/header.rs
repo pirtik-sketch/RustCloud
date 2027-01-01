@@ -12,6 +12,7 @@ pub(super) const CONTENT_MAX: f32 = 1240.0;
 enum HAct {
     Home,
     Feed,
+    Explore,
     Library(LibTab),
     Profile,
     Settings,
@@ -100,13 +101,15 @@ impl App {
                 for (label, view, a) in [
                     (t!("Ana Sayfa", "Home"), View::Home, 0),
                     (t!("Akış", "Feed"), View::Feed, 1),
+                    (t!("Keşfet", "Discover"), View::Explore, 3),
                     (t!("Kitaplık", "Library"), View::Library, 2),
                 ] {
-                    let active = self.page.view == view;
+                    let active = self.page.view == view || a == 3 && self.page.view.in_explore();
                     if tab(ui, label, active).clicked() {
                         act = Some(match a {
                             0 => HAct::Home,
                             1 => HAct::Feed,
+                            3 => HAct::Explore,
                             _ => HAct::Library(LibTab::Overview),
                         });
                     }
@@ -266,6 +269,7 @@ impl App {
             }
             Some(HAct::Settings) => self.open_settings(),
             Some(HAct::Stats) => self.open_stats(),
+            Some(HAct::Explore) => self.open_explore(),
             Some(HAct::Quiz) => self.open_quiz(),
             Some(HAct::Phone) => self.open_phone(0),
             Some(HAct::Shortcuts) => self.shortcuts_open = true,

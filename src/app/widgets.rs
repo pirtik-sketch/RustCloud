@@ -58,6 +58,54 @@ pub fn shaded(p: &Painter, r: Rect, rad: f32, color: impl Fn(f32, f32) -> Color3
     p.add(egui::Shape::mesh(mesh));
 }
 
+/// Yuvarlak köşeli resim (ya da düz renk), `pivot` çevresinde `angle` radyan dönmüş
+pub fn tilted(
+    p: &Painter,
+    r: Rect,
+    rad: f32,
+    tex: Option<TextureId>,
+    tint: Color32,
+    pivot: egui::Pos2,
+    angle: f32,
+) {
+    use egui::epaint::{Mesh, Vertex, WHITE_UV};
+    let rot = egui::emath::Rot2::from_angle(angle);
+    let turn = |q: egui::Pos2| pivot + rot * (q - pivot);
+    let uv = |q: egui::Pos2| match tex {
+        Some(_) => pos2((q.x - r.left()) / r.width(), (q.y - r.top()) / r.height()),
+        None => WHITE_UV,
+    };
+    let mut mesh = Mesh {
+        texture_id: tex.unwrap_or_default(),
+        ..Mesh::default()
+    };
+    let mut put = |q: egui::Pos2, at: egui::Pos2, color| {
+        mesh.vertices.push(Vertex {
+            pos: turn(at),
+            uv: uv(q),
+            color,
+        });
+    };
+    let edge = round_outline(r, rad);
+    let n = edge.len() as u32;
+    put(r.center(), r.center(), tint);
+    for q in &edge {
+        put(*q, *q, tint);
+    }
+    // kenarda bir piksellik yumuşatma
+    for q in &edge {
+        put(*q, *q + (*q - r.center()).normalized(), Color32::TRANSPARENT);
+    }
+    for k in 0..n {
+        let next = (k + 1) % n;
+        let (a, b) = (1 + k, 1 + next);
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, b, a + n);
+        mesh.add_triangle(b, a + n, b + n);
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
 /// Dikey gradyan (üst → alt)
 pub fn vgradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
     shaded(p, r, 0.0, |_, y| theme::mix(top, bottom, y));

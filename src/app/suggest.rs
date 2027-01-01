@@ -30,7 +30,7 @@ pub(super) struct Suggestions {
 }
 
 /// Benzer listelerini harmanla: birden çok şarkıya benzeyen ve listelerde önde duran öne geçer
-fn blend(lists: Vec<Vec<Track>>, have: &HashSet<u64>, names: &HashSet<String>) -> Vec<Track> {
+pub(super) fn blend(lists: Vec<Vec<Track>>, have: &HashSet<u64>, names: &HashSet<String>) -> Vec<Track> {
     let mut score: HashMap<u64, f32> = HashMap::new();
     let mut all: Vec<Track> = Vec::new();
     for list in lists {

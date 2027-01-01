@@ -79,6 +79,16 @@ pub enum Icon {
     /// soru işareti: şarkı bilmece
     Quiz,
     Phone,
+    Undo,
+    /// rozetler
+    Trophy,
+    /// anılar
+    Calendar,
+    Sort,
+    Copy,
+    /// bu çalan ne: büyüteç içinde ses
+    Hear,
+    Picture,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -863,6 +873,76 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
             p.line_segment([bend, pos2(x, r.top() + h * 0.58)], stroke);
             p.line_segment([pos2(x, r.top() + h * 0.58), pos2(x, r.top() + h * 0.7)], stroke);
             p.circle_filled(pos2(x, r.top() + h * 0.93), stroke.width * 0.8, c);
+        }
+        Icon::Undo => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            let mut line = vec![at(0.06, 0.36)];
+            line.extend(arc_points(at(0.64, 0.61), w * 0.25, -90.0, 90.0));
+            line.push(at(0.3, 0.86));
+            p.add(Shape::line(line, stroke));
+            let head = vec![at(0.3, 0.1), at(0.05, 0.36), at(0.3, 0.62)];
+            p.add(Shape::line(head, stroke));
+        }
+        Icon::Trophy => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            let cup = [
+                (0.24, 0.06),
+                (0.76, 0.06),
+                (0.73, 0.42),
+                (0.5, 0.62),
+                (0.27, 0.42),
+            ];
+            let cup = cup.iter().map(|q| at(q.0, q.1)).collect();
+            p.add(Shape::closed_line(cup, stroke));
+            arc(p, at(0.22, 0.24), w * 0.15, 95.0, 265.0, stroke);
+            arc(p, at(0.78, 0.24), w * 0.15, -85.0, 85.0, stroke);
+            p.line_segment([at(0.5, 0.62), at(0.5, 0.9)], stroke);
+            p.line_segment([at(0.28, 0.94), at(0.72, 0.94)], stroke);
+        }
+        Icon::Calendar => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            p.rect_stroke(
+                Rect::from_min_max(at(0.06, 0.16), at(0.94, 0.94)),
+                w * 0.12,
+                stroke,
+            );
+            p.line_segment([at(0.06, 0.42), at(0.94, 0.42)], stroke);
+            for x in [0.3, 0.7] {
+                p.line_segment([at(x, 0.02), at(x, 0.24)], stroke);
+            }
+            p.circle_filled(at(0.66, 0.68), w * 0.09, c);
+        }
+        Icon::Sort => {
+            for (k, len) in [0.96, 0.66, 0.36].into_iter().enumerate() {
+                let y = r.top() + h * (0.18 + 0.32 * k as f32);
+                p.line_segment([pos2(r.left(), y), pos2(r.left() + w * len, y)], stroke);
+            }
+        }
+        Icon::Copy => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            let back = [(0.3, 0.68), (0.06, 0.68), (0.06, 0.06), (0.68, 0.06), (0.68, 0.3)];
+            p.add(Shape::line(back.iter().map(|q| at(q.0, q.1)).collect(), stroke));
+            p.rect_stroke(
+                Rect::from_min_max(at(0.32, 0.32), at(0.94, 0.94)),
+                w * 0.06,
+                stroke,
+            );
+        }
+        Icon::Hear => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            p.circle_stroke(at(0.42, 0.42), w * 0.37, stroke);
+            p.line_segment([at(0.7, 0.7), at(0.97, 0.97)], stroke);
+            let thin = Stroke::new(stroke.width * 0.9, c);
+            for (x, l) in [(0.28, 0.1), (0.42, 0.19), (0.56, 0.1)] {
+                p.line_segment([at(x, 0.42 - l), at(x, 0.42 + l)], thin);
+            }
+        }
+        Icon::Picture => {
+            let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);
+            p.rect_stroke(Rect::from_min_max(at(0.03, 0.1), at(0.97, 0.9)), w * 0.1, stroke);
+            p.circle_filled(at(0.3, 0.36), w * 0.09, c);
+            let hill = [(0.08, 0.84), (0.4, 0.52), (0.58, 0.68), (0.74, 0.5), (0.94, 0.74)];
+            p.add(Shape::line(hill.iter().map(|q| at(q.0, q.1)).collect(), stroke));
         }
         Icon::Pin => {
             let at = |x: f32, y: f32| r.min + vec2(w * x, h * y);

@@ -68,7 +68,7 @@ impl App {
         let mode = self.settings.peek;
         let elsewhere = self.mini
             || self.karaoke.is_some()
-            || self.page.view == View::Quiz
+            || matches!(self.page.view, View::Quiz | View::Swipe)
             || self.palette.is_some()
             || self.picker.is_some()
             || self.drag.is_some();
