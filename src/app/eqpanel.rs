@@ -529,6 +529,34 @@ impl App {
         };
         let reset = t!("Ada tıkla: varsayılana dön", "Click the name to reset");
         let s = &mut self.settings;
+        if s.pan8d {
+            // kulak hızı oran olarak duyar: kaydırıcının her adımı aynı katla hızlandırır
+            let from = spin_step(s.pan8d_rate);
+            let mut step = from;
+            slider(
+                ui,
+                t!("8D dönüş hızı", "8D spin speed"),
+                t!(
+                    "Sesin kafanın etrafında bir turu kaç saniyede attığı; sağa çekince hızlanır. Ada tıkla: varsayılana dön",
+                    "Seconds per lap around your head; right is faster. Click the name to reset"
+                ),
+                &mut step,
+                -2.0..=3.0,
+                0.1,
+                0.0,
+                &|v| {
+                    let lap = 1.0 / spin_rate(v);
+                    if lap < 9.95 {
+                        tf!("{} sn", "{} s", format!("{lap:.1}"))
+                    } else {
+                        tf!("{} sn", "{} s", format!("{lap:.0}"))
+                    }
+                },
+            );
+            if step != from {
+                s.pan8d_rate = spin_rate(step);
+            }
+        }
         slider(
             ui,
             t!("Hız", "Speed"),
@@ -659,9 +687,32 @@ impl App {
     }
 }
 
+/// 8D'nin varsayılan dönüşü, tur/sn
+const SPIN: f32 = 0.12;
+
+/// 8D: varsayılan hızın kaç kez ikiye katlandığı ↔ tur/sn (-2: 33 sn'de, 3: 1 sn'de bir tur)
+fn spin_rate(step: f32) -> f32 {
+    SPIN * step.exp2()
+}
+
+fn spin_step(rate: f32) -> f32 {
+    (rate / SPIN).log2().clamp(-2.0, 3.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spin_speed_round_trips() {
+        for k in -20..=30 {
+            let step = k as f32 / 10.0;
+            assert!((spin_step(spin_rate(step)) - step).abs() < 1e-4);
+            // ayar dosyasının kabul ettiği aralıkta
+            assert!((0.02..=1.0).contains(&spin_rate(step)));
+        }
+        assert_eq!(spin_rate(0.0), crate::settings::Settings::default().pan8d_rate);
+    }
 
     #[test]
     fn frequency_axis() {

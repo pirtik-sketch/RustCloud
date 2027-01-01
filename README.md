@@ -86,7 +86,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 - **Equalizer from the bottom-right corner of the player** (`Ctrl+E`): drag the 10 bands on the curve, presets, your own saved presets, optional clipping guard, and a separate setting for each output device if you like (headphones, speakers)
 - **Pick your headphones** from about 6,000 models and the sound is corrected for them (AutoEq's measurements, built into the app). Your own equalizer still works on top
-- Speed and effects in the same panel: nightcore, slowed + reverb, 8D, transpose without changing the tempo, vocal reduction, reverb
+- Speed and effects in the same panel: nightcore, slowed + reverb, 8D with its own spin speed, transpose without changing the tempo, vocal reduction, reverb
 - **A sound of its own:** keep the speed, effects and equalizer for just this song; the next one plays as usual
 - **Auto DJ:** finds the beat of both tracks, brings the next one in on the bar at the same tempo and swaps the bass halfway. Tracks that are too far apart, or have no clear beat, get a soft fade instead
 - **Quieter when people talk:** the music goes down while someone speaks on Discord, Teams, Zoom, WhatsApp and the like, and comes back after (Windows). Only the loudness is read, nothing is recorded

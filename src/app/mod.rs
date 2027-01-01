@@ -3492,9 +3492,11 @@ impl App {
         }
         self.discord_key = Some(key);
         let dur = track.duration_ms() as i64;
+        // "Sanatçı - Şarkı" diye yüklenenlerde listede yalnızca şarkının adı kalsın
+        let (artist, title) = crate::discord::song_name(&track);
         self.discord.set(Some(Activity {
-            title: track.title().to_owned(),
-            artist: track.artist().to_owned(),
+            title,
+            artist,
             url: track.permalink_url.clone(),
             art: track.art_url("t500x500"),
             start_ms: (!paused).then_some(start),

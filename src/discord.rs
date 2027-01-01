@@ -1,5 +1,8 @@
 //! Rust, discord.rs, Discord Rich Presence — yerel IPC (Windows: named pipe, Linux/macOS: unix socket), ek bağımlılık yok
 
+use crate::lyrics::norm;
+use crate::sc::Track;
+use crate::util::split_artist_title;
 use serde_json::json;
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -116,30 +119,59 @@ fn clip(s: &str, max: usize) -> String {
     out
 }
 
-/// "Sanatçı – Şarkı"; adın içinde sanatçı zaten geçiyorsa yalnızca ad
-fn song_line(a: &Activity) -> String {
-    let (artist, title) = (a.artist.trim(), a.title.trim());
-    if artist.is_empty() || title.to_lowercase().contains(&artist.to_lowercase()) {
-        return title.to_owned();
+/// (sanatçı, yalnızca şarkının adı): SoundCloud'da çoğu şey "Sanatçı - Şarkı" diye yüklenir.
+/// "Şarkı - Slowed" gibi tireden sonrası yalnızca sürümse ad bölünmez
+pub fn song_name(t: &Track) -> (String, String) {
+    const VERSION: [&str; 20] = [
+        "slowed",
+        "reverb",
+        "sped",
+        "up",
+        "remix",
+        "edit",
+        "live",
+        "canli",
+        "acoustic",
+        "akustik",
+        "instrumental",
+        "remastered",
+        "remaster",
+        "nightcore",
+        "cover",
+        "version",
+        "mix",
+        "extended",
+        "8d",
+        "audio",
+    ];
+    let (artist, title) = t.scrobble_names();
+    let only_version = |s: &str| norm(s).split(' ').all(|w| VERSION.contains(&w));
+    if only_version(&title) && title != t.title().trim() {
+        return (t.artist().to_owned(), t.title().trim().to_owned());
     }
-    format!("{artist} – {title}")
+    let (left, right) = split_artist_title(&title, "");
+    if norm(&left) == norm(&artist) && !only_version(&right) {
+        return (artist, right);
+    }
+    (artist, title)
 }
 
 fn to_json(a: &Activity) -> serde_json::Value {
     let mut act = json!({
         "type": 2, // "Listening to"
         // üye listesinde uygulamanın adı yerine "details" yazsın (0 ad, 1 state, 2 details);
-        // RustCloud adı profildeki kartta kalır
+        // RustCloud adı ve sanatçı profildeki kartta kalır
         "status_display_type": 2,
-        "details": clip(&song_line(a), 128),
+        "details": clip(&a.title, 128),
+        "state": clip(&match &a.paused_label {
+            Some(p) => format!("{p} · {}", a.artist),
+            None => a.artist.clone(),
+        }, 128),
         "assets": {
             "large_image": a.art.clone().unwrap_or_else(|| "logo".into()),
             "large_text": "RustCloud",
         },
     });
-    if let Some(paused) = &a.paused_label {
-        act["state"] = json!(clip(paused, 128));
-    }
     if let (Some(start), Some(end)) = (a.start_ms, a.end_ms) {
         act["timestamps"] = json!({ "start": start, "end": end });
     }
@@ -243,18 +275,33 @@ mod tests {
     }
 
     #[test]
-    fn member_list_shows_the_song() {
+    fn member_list_shows_only_the_title() {
         let v = to_json(&song("Mavi Oda", "Kıyı"));
         assert_eq!(v["status_display_type"], 2);
-        assert_eq!(v["details"], "Mavi Oda – Kıyı");
-        assert!(v.get("state").is_none());
+        assert_eq!(v["details"], "Kıyı");
+        assert_eq!(v["state"], "Mavi Oda");
         assert_eq!(v["assets"]["large_text"], "RustCloud");
     }
 
     #[test]
-    fn artist_is_not_repeated() {
-        assert_eq!(song_line(&song("mavi oda", "Mavi Oda - Kıyı")), "Mavi Oda - Kıyı");
-        assert_eq!(song_line(&song(" ", "Kıyı")), "Kıyı");
+    fn artist_is_cut_from_the_title() {
+        let name = |title: &str, by: &str, meta: &str| {
+            let t: Track = serde_json::from_value(json!({
+                "id": 1, "title": title, "user": { "id": 2, "username": by },
+                "publisher_metadata": { "artist": meta },
+            }))
+            .unwrap();
+            song_name(&t).1
+        };
+        assert_eq!(name("Kıyı", "Mavi Oda", ""), "Kıyı");
+        assert_eq!(name("Mavi Oda - Kıyı", "arşiv", ""), "Kıyı");
+        assert_eq!(name("Mavi Oda - Kıyı", "x", "Mavi Oda"), "Kıyı");
+        assert_eq!(name("MAVI ODA - Kıyı (Slowed)", "x", "Mavi Oda"), "Kıyı (Slowed)");
+        assert_eq!(
+            name("Kıyı - Slowed + Reverb", "Mavi Oda", ""),
+            "Kıyı - Slowed + Reverb"
+        );
+        assert_eq!(name("Mavi Oda - Kıyı - Remix", "x", ""), "Kıyı - Remix");
     }
 
     #[test]
@@ -262,7 +309,7 @@ mod tests {
         let mut a = song("Mavi Oda", &"ş".repeat(200));
         a.paused_label = Some("Duraklatıldı".into());
         let v = to_json(&a);
-        assert_eq!(v["state"], "Duraklatıldı");
+        assert_eq!(v["state"], "Duraklatıldı · Mavi Oda");
         assert_eq!(v["details"].as_str().unwrap().chars().count(), 128);
     }
 }
