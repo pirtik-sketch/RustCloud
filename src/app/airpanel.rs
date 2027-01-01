@@ -87,9 +87,11 @@ impl App {
     /// Arkadaki manzaraya yakışan ses
     fn scene_air(&self) -> Option<Air> {
         Some(match self.scene()? {
-            Scene::Snow | Scene::Aurora => Air::Wind,
+            Scene::Snow | Scene::Aurora | Scene::Space => Air::Wind,
             Scene::Rain => Air::Rain,
-            Scene::Petals => Air::Night,
+            Scene::Petals | Scene::Meadow => Air::Night,
+            Scene::Sea => Air::Sea,
+            Scene::Autumn => Air::Fire,
         })
     }
 

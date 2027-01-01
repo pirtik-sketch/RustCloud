@@ -88,7 +88,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(7.0, 7.0);
             let own = (t!("Arka plandaki", "Same as the background"), "");
-            let all = Scene::ALL.into_iter().rev().map(|s| (s.name(), s.key()));
+            let all = Scene::ALL.into_iter().map(|s| (s.name(), s.key()));
             for (name, key) in std::iter::once(own).chain(all) {
                 if widgets::chip(ui, name, self.settings.idle_look == key).clicked() {
                     self.settings.idle_look = key.to_owned();
@@ -227,7 +227,8 @@ impl App {
             .find(|s| s.key() == self.settings.idle_look);
         let show = pick.or(self.scene()).unwrap_or(Scene::Aurora);
         // manzaraların kendi gece göğü: tema açık renk olsa da burada karanlıktır
-        widgets::vgradient(q, r, Color32::from_rgb(8, 10, 26), Color32::from_rgb(20, 18, 40));
+        let (top, low) = show.sky();
+        widgets::vgradient(q, r, top, low);
         let view = scene::View {
             // dalgalanan perdelerin ucu görünmesin
             rect: r.expand2(vec2(90.0, 0.0)),
@@ -235,6 +236,7 @@ impl App {
             time: (self.idle.time % 36_000.0) as f32,
             dark: true,
             blend: None,
+            under: false,
         };
         scene::paint(show, q, &view);
         let veil = if dim { 200 } else { 36 };

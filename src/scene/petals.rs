@@ -93,13 +93,13 @@ fn petals(p: &Painter, r: Rect, time: f32, dark: bool) {
     p.add(Shape::mesh(m));
 }
 
-struct Bloom {
-    wood: Color32,
+pub(super) struct Bloom {
+    pub wood: Color32,
     /// tacın gölgesi, gövdesi, ışık alan üstü
-    crown: [Color32; 3],
+    pub crown: [Color32; 3],
 }
 
-fn cherry_tree(p: &Painter, foot: Pos2, h: f32, i: u32, c: &Bloom) {
+pub(super) fn cherry_tree(p: &Painter, foot: Pos2, h: f32, i: u32, c: &Bloom) {
     let lean = (pick(i, 60) - 0.5) * h * 0.16;
     let fork = foot + vec2(lean * 0.6, -h * 0.42);
     p.line_segment([foot, fork], Stroke::new(h * 0.085, c.wood));

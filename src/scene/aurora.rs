@@ -1,9 +1,9 @@
 //! Rust, scene/aurora.rs, "Kutup ışığı" manzarası — dalgalanan ışık perdeleri, yıldızlar, ara sıra bir kayan yıldız,
 //! altta karanlık dağlar ve çamlar
 
-use super::{ground, light, pick, pine, ridge, smooth, soft_dot, streak, veil, View};
+use super::{falling_star, ground, light, pick, pine, ridge, smooth, soft_dot, veil, View};
 use crate::theme::mix;
-use eframe::egui::{pos2, vec2, Color32, Mesh, Painter, Rect, Shape};
+use eframe::egui::{pos2, Color32, Mesh, Painter, Rect, Shape};
 use std::f32::consts::TAU;
 
 /// Perdenin bir sütunu: alt kenarın yüksekliği (0 tepe, 1 yer), boyu ve parlaklığı
@@ -99,28 +99,7 @@ fn stars(p: &Painter, r: Rect, sky: f32, time: f32) {
             ),
         );
     }
-    // kayan yıldız: her aralıkta bir tane, belirsiz bir anda
-    const EVERY: f32 = 19.0;
-    const LIFE: f32 = 0.8;
-    let i = (time / EVERY).floor();
-    let t = time - i * EVERY - pick(i as u32, 96) * (EVERY - LIFE);
-    if (0.0..LIFE).contains(&t) {
-        let k = t / LIFE;
-        let i = i as u32;
-        let from = pos2(
-            r.left() + (0.15 + 0.7 * pick(i, 97)) * r.width(),
-            r.top() + (0.08 + 0.25 * pick(i, 98)) * sky,
-        );
-        let way = vec2(if pick(i, 99) < 0.5 { -1.0 } else { 1.0 }, 0.42) * r.width() * 0.22;
-        let glow = (k * std::f32::consts::PI).sin();
-        streak(
-            &mut m,
-            from + way * (k - 0.3).max(0.0),
-            from + way * k,
-            2.2,
-            light(Color32::from_rgb(230, 250, 255), glow),
-        );
-    }
+    falling_star(&mut m, r, sky, time, 19.0);
     p.add(Shape::mesh(m));
 }
 

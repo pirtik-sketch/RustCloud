@@ -136,6 +136,7 @@ impl App {
             time: (self.backdrop.scene_time % 36_000.0) as f32,
             dark: p.dark,
             blend: (!own).then_some(p.bg),
+            under: true,
         };
         scene::paint(s, &ctx.layer_painter(egui::LayerId::background()), &view);
     }

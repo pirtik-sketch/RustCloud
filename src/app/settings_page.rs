@@ -257,27 +257,32 @@ impl App {
                 },
             ));
         }
-        v.push(row(
-            t!("Manzara", "Scenery"),
-            t!(
-                "Arkada yaşayan görüntü. Kar, Yağmur, Sakura ve Kutup ışığı temaları kendininkiyle gelir; istediğini başka temaya da koyabilirsin.",
-                "The living picture behind the app. Snow, Rain, Sakura and Aurora bring their own; you can put any of them on another theme too."
-            ),
-            |a, ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let all = Scene::ALL.into_iter().rev().map(|s| (s.name(), s.key()));
-                let rest = [
-                    (t!("Yok", "None"), scene::OFF),
-                    (t!("Temanınki", "Theme's own"), ""),
-                ];
-                for (name, key) in all.chain(rest) {
-                    if widgets::chip(ui, name, a.settings.scene == key).clicked() {
-                        a.settings.scene = key.to_owned();
-                        a.save_settings();
-                    }
-                }
-            },
-        ));
+        v.push(Row {
+            wide: true,
+            ..row(
+                t!("Manzara", "Scenery"),
+                t!(
+                    "Arkada yaşayan görüntü. Canlı temalar kendininkiyle gelir; istediğini başka temaya da koyabilirsin.",
+                    "The living picture behind the app. Live themes bring their own; you can put any of them on another theme too."
+                ),
+                |a, ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(7.0, 7.0);
+                        let first = [
+                            (t!("Temanınki", "Theme's own"), ""),
+                            (t!("Yok", "None"), scene::OFF),
+                        ];
+                        let all = Scene::ALL.into_iter().map(|s| (s.name(), s.key()));
+                        for (name, key) in first.into_iter().chain(all) {
+                            if widgets::chip(ui, name, a.settings.scene == key).clicked() {
+                                a.settings.scene = key.to_owned();
+                                a.save_settings();
+                            }
+                        }
+                    });
+                },
+            )
+        });
         if !classic || self.scene().is_some() {
             v.push(switch(
                 t!("Arka plan hareket etsin", "Moving background"),
