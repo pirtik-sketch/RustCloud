@@ -48,6 +48,8 @@ pub(super) enum Act {
     RemoveLocal(u64, u64),
     OpenLocal(u64),
     RenameLocal(u64),
+    /// kendini yenileyen listenin kuralı; None: yenisi
+    EditRule(Option<u64>),
     DeleteLocal(u64),
     ListOffline(u64),
     /// "+" düğmesinin ekleyeceği liste
@@ -160,6 +162,7 @@ impl App {
                 Act::RemoveLocal(id, tid) => self.remove_from_local(id, tid),
                 Act::OpenLocal(id) => self.open_local(id),
                 Act::RenameLocal(id) => self.rename_dialog(id),
+                Act::EditRule(id) => self.open_rule(id),
                 Act::DeleteLocal(id) => self.delete_local(id),
                 Act::ListOffline(id) => self.toggle_list_offline(id),
                 Act::QuickTarget(id) => {

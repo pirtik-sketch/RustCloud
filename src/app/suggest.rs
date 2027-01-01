@@ -56,7 +56,7 @@ impl App {
         let Some(id) = self.page.local.filter(|_| self.page.filter.is_empty()) else {
             return 0.0;
         };
-        if self.page.tracks.is_empty() {
+        if self.page.tracks.is_empty() || self.is_ruled(id) || self.tidy.copies.is_some() {
             return 0.0;
         }
         let rows = if s.list == id { s.items.len().min(SHOWN) } else { 0 };

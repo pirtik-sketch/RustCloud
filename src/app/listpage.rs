@@ -2,9 +2,11 @@
 
 use super::pages::{artist_of, black_box, like_tip, small_btn, Act};
 use super::quickadd::{drag_sense, DragSrc};
+use super::tidy::sort_name;
 use super::widgets::{self, one_line};
 use super::{App, ArtKind, SearchKind};
 use crate::icons::{self, Icon};
+use crate::local::Sort;
 use crate::sc::{Entry, EntryKind, Track};
 use crate::theme;
 use crate::util::{fmt_count, fmt_time};
@@ -21,18 +23,8 @@ impl App {
         } else {
             theme::r(46.0, 54.0)
         };
-        let filter = self.page.filter.to_lowercase();
-        let idx: Vec<usize> = (0..self.page.tracks.len())
-            .filter(|&i| {
-                let t = &self.page.tracks[i];
-                filter.is_empty()
-                    || t.title().to_lowercase().contains(&filter)
-                    || t.artist().to_lowercase().contains(&filter)
-                    || self
-                        .note_for(t.id)
-                        .is_some_and(|n| n.to_lowercase().contains(&filter))
-            })
-            .collect();
+        let idx = self.shown_rows();
+        let whole = self.page.filter.is_empty() && self.tidy.copies.is_none();
         let top_h = 16.0 + BANNER_H + ACTIONS_H;
         let more_h = self.suggestions_height();
         let total = top_h + idx.len() as f32 * row_h + if more_h > 0.0 { more_h } else { 90.0 };
@@ -50,12 +42,16 @@ impl App {
             self.list_actions(ui, ar, acts);
             let first = (((viewport.min.y - top_h) / row_h).floor().max(0.0)) as usize;
             let last = (((viewport.max.y - top_h) / row_h).ceil().max(0.0) as usize).min(idx.len());
-            let list = &self.page.tracks.clone();
             for (n, &i) in idx.iter().enumerate().take(last).skip(first) {
+                let Some(t) = self.page.tracks.get(i).cloned() else {
+                    break; // satırdaki bir düğme listeyi kısalttı
+                };
                 let r = Rect::from_min_size(origin + vec2(0.0, top_h + n as f32 * row_h), vec2(w, row_h));
-                self.list_row(ui, r, list, n, i, acts);
+                self.list_row(ui, r, &t, n, i, acts);
             }
-            if filter.is_empty() {
+            self.take_hit(&idx);
+            self.copy_lines(ui, origin + vec2(0.0, top_h), w, row_h);
+            if whole {
                 let rows = Rect::from_min_size(origin + vec2(0.0, top_h), vec2(w, idx.len() as f32 * row_h));
                 self.drop_in_list(ui, rows, row_h, idx.len());
             }
@@ -64,7 +60,7 @@ impl App {
                 let r = Rect::from_min_size(origin + vec2(0.0, top), vec2(w, more_h));
                 self.draw_suggestions(ui, r, acts);
             }
-            near_end = last + 8 >= idx.len() && filter.is_empty();
+            near_end = last + 8 >= idx.len() && whole;
             let y = top_h + idx.len() as f32 * row_h + 24.0;
             if self.searching {
                 ui.put(
@@ -72,7 +68,13 @@ impl App {
                     egui::Spinner::new(),
                 );
             } else if idx.is_empty() {
-                let msg = if filter.is_empty() {
+                let ruled = self.page.local.is_some_and(|id| self.is_ruled(id));
+                let msg = if whole && ruled {
+                    t!(
+                        "Şu an kurala uyan şarkı yok; dinledikçe dolar",
+                        "Nothing fits the rule right now; it fills up as you listen"
+                    )
+                } else if whole {
                     t!("Burada parça yok", "No tracks here")
                 } else {
                     t!("Eşleşen parça yok", "No matching tracks")
@@ -92,9 +94,24 @@ impl App {
         }
     }
 
+    /// Kopyalar gösterilirken kümelerin arasına çizgi
+    fn copy_lines(&self, ui: &egui::Ui, at: egui::Pos2, w: f32, row_h: f32) {
+        let Some(groups) = &self.tidy.copies else { return };
+        let mut n = 0;
+        for g in groups {
+            let y = at.y + n as f32 * row_h;
+            let line = egui::Stroke::new(1.0_f32, theme::p().outline);
+            ui.painter().hline(at.x..=at.x + w, y, line);
+            n += g.len();
+        }
+    }
+
     /// Yerel liste sayfasında satırları sürükleyerek sıralama; başka yerden gelen parça da bırakıldığı yere girer
     fn drop_in_list(&mut self, ui: &egui::Ui, rows: Rect, row_h: f32, n: usize) {
-        let (Some(id), Some(d)) = (self.page.local, self.drag.clone()) else {
+        // kendini yenileyen ya da sıralanmış listede elle taşınmaz
+        let fixed = self.page.sort != Sort::Own || self.page.down;
+        let own = self.page.local.filter(|id| !fixed && !self.is_ruled(*id));
+        let (Some(id), Some(d)) = (own, self.drag.clone()) else {
             return;
         };
         let from = match d.src {
@@ -115,7 +132,13 @@ impl App {
         );
         if !ui.input(|i| i.pointer.any_down()) {
             self.drag = None;
-            if to != from && to != from + 1 {
+            if d.more.len() > 1 {
+                let ids = d.more.iter().map(|t| t.id).collect();
+                if let Some(l) = self.locals.iter_mut().find(|l| l.id == id) {
+                    crate::order::move_many(&mut l.tracks, &ids, to);
+                    self.save_locals();
+                }
+            } else if to != from && to != from + 1 {
                 self.move_in_local(id, from, to);
             }
         }
@@ -317,7 +340,36 @@ impl App {
         {
             self.add_many_to_queue(playable.clone());
         }
+        // sıralama ve kopyalar
+        let sorted = (self.page.sort, self.page.down) != (Sort::Own, false);
+        let mut label = match sorted {
+            true => sort_name(self.page.sort).to_owned(),
+            false => t!("Sırala", "Sort").to_owned(),
+        };
+        if self.page.down {
+            label += " ↑";
+        }
+        if !self.page.tracks.is_empty() {
+            let b = btn(ui, &mut x, Icon::Sort, &label, sorted, "sort");
+            let popup = ui.id().with("sort_menu");
+            if b.clicked() {
+                ui.memory_mut(|m| m.toggle_popup(popup));
+            }
+            let close = egui::PopupCloseBehavior::CloseOnClick;
+            egui::popup_below_widget(ui, popup, &b, close, |ui| self.sort_menu(ui));
+        }
+        // dar pencerede düğmelerin yazısı süzgecin altında kalmasın
+        let tight = r.width() < 1120.0;
+        let short = |s: &'static str| if tight { "" } else { s };
         if let Some(lid) = self.page.local {
+            let ruled = self.is_ruled(lid);
+            if ruled
+                && btn(ui, &mut x, Icon::Sliders, t!("Kural", "Rule"), false, "rule")
+                    .on_hover_text(self.rule_line(lid))
+                    .clicked()
+            {
+                acts.push(Act::EditRule(Some(lid)));
+            }
             let offline = self
                 .locals
                 .iter()
@@ -341,20 +393,28 @@ impl App {
                 ui,
                 &mut x,
                 Icon::Pencil,
-                t!("Yeniden adlandır", "Rename"),
+                short(t!("Yeniden adlandır", "Rename")),
                 false,
                 "ren",
             )
+            .on_hover_text(t!("Yeniden adlandır", "Rename"))
             .clicked()
             {
                 acts.push(Act::RenameLocal(lid));
             }
-            if btn(ui, &mut x, Icon::Share, t!("Dışa aktar", "Export"), false, "exp")
-                .on_hover_text(t!(
-                    "Listeyi İndirilenler klasörüne CSV olarak yazar",
-                    "Writes the playlist to your Downloads folder as CSV"
-                ))
-                .clicked()
+            if btn(
+                ui,
+                &mut x,
+                Icon::Share,
+                short(t!("Dışa aktar", "Export")),
+                false,
+                "exp",
+            )
+            .on_hover_text(t!(
+                "Listeyi İndirilenler klasörüne CSV olarak yazar",
+                "Writes the playlist to your Downloads folder as CSV"
+            ))
+            .clicked()
             {
                 acts.push(Act::ExportLocal(lid));
             }
@@ -436,17 +496,8 @@ impl App {
     }
 
     /// SoundCloud playlist satırı: küçük kapak, sıra no, "sanatçı – başlık", dinlenme, süre
-    fn list_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        r: Rect,
-        list: &[Track],
-        n: usize,
-        i: usize,
-        acts: &mut Vec<Act>,
-    ) {
+    fn list_row(&mut self, ui: &mut egui::Ui, r: Rect, t: &Track, n: usize, i: usize, acts: &mut Vec<Act>) {
         let p = theme::p();
-        let t = &list[i];
         let resp = ui.interact(r, ui.id().with(("lrow", i)), drag_sense(ui));
         let src = match self.page.local {
             Some(id) => DragSrc::Local(id, i),
@@ -455,9 +506,15 @@ impl App {
         self.drag_source(&resp, t, src);
         let is_cur = self.is_current(t);
         let hov = ui.rect_contains_pointer(r) && self.drag.is_none();
-        if hov || is_cur {
-            ui.painter()
-                .rect_filled(r, theme::r(0.0, 8.0), if hov { p.surface } else { p.card });
+        let (picking, sel) = (self.tidy.on(), self.tidy.sel.contains(&t.id));
+        if hov || is_cur || sel {
+            let fill = if hov { p.surface } else { p.card };
+            let fill = if sel {
+                theme::mix(fill, p.accent, 0.2)
+            } else {
+                fill
+            };
+            ui.painter().rect_filled(r, theme::r(0.0, 8.0), fill);
         }
         let cy = r.center().y;
         let compact = self.settings.compact;
@@ -483,7 +540,35 @@ impl App {
             }
             x = ar.right() + 12.0;
         }
-        if is_cur && self.is_playing() && !hov {
+        if picking || hov {
+            // numaranın yerine seçme kutusu
+            let hit = Rect::from_center_size(pos2(x + 10.0, cy), vec2(28.0, r.height().min(34.0)));
+            let b = ui
+                .interact(hit, ui.id().with(("lpick", i)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(t!(
+                    "Seç · Ctrl ile tek tek, Shift ile aralık",
+                    "Select · Ctrl for one, Shift for a range"
+                ));
+            let bx = Rect::from_center_size(hit.center(), vec2(17.0, 17.0));
+            let rad = theme::r(2.0, 5.0);
+            if sel {
+                ui.painter().rect_filled(bx, rad, p.accent);
+                icons::paint(ui.painter(), Icon::Check, bx.shrink(3.5), p.on_accent);
+            } else if picking || b.hovered() {
+                let c = if b.hovered() { p.text } else { p.faint };
+                ui.painter().rect_stroke(bx, rad, egui::Stroke::new(1.5_f32, c));
+            } else {
+                let c = if is_cur { p.accent } else { p.secondary };
+                let text = (n + 1).to_string();
+                ui.painter()
+                    .text(hit.center(), Align2::CENTER_CENTER, text, theme::bold(13.0), c);
+            }
+            if b.clicked() {
+                let m = ui.input(|i| i.modifiers);
+                self.tidy.hit = Some((n, egui::Modifiers { command: true, ..m }));
+            }
+        } else if is_cur && self.is_playing() {
             widgets::eq_bars(
                 ui.painter(),
                 Rect::from_center_size(pos2(x + 10.0, cy), vec2(12.0, 12.0)),
@@ -621,6 +706,10 @@ impl App {
             }
         } else if self.is_offline(t.id) {
             icons::paint(ui.painter(), Icon::Download, slot(2.0).shrink(7.5), p.secondary);
+        } else if let Some(text) = self.row_sorted(t) {
+            let at = slot(2.0).right_center();
+            ui.painter()
+                .text(at, Align2::RIGHT_CENTER, text, theme::regular(12.0), p.secondary);
         } else if let Some(pc) = t.playback_count.filter(|_| !liked && !has) {
             let g = ui
                 .painter()
@@ -642,10 +731,29 @@ impl App {
                 egui::Stroke::new(1.0_f32, p.outline.gamma_multiply(0.6)),
             );
         }
-        let in_local = self.page.local;
+        let in_local = self.page.local.filter(|id| !self.is_ruled(*id));
         resp.context_menu(|ui| self.track_menu(ui, t, in_local, acts));
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            acts.push(Act::PlayList(list.to_vec(), i));
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.clicked() {
+            let m = ui.input(|i| i.modifiers);
+            if m.command || m.shift || picking {
+                self.tidy.hit = Some((n, m));
+            } else {
+                acts.push(Act::PlayList(self.page.tracks.clone(), i));
+            }
+        }
+    }
+
+    /// Dinlenmeye göre sıralıyken satırda: kaç kez ya da en son ne zaman
+    fn row_sorted(&self, t: &Track) -> Option<String> {
+        let h = self.tidy.heard.get(&t.id);
+        match self.page.sort {
+            Sort::Plays => Some(tf!("{} kez", "{}×", h.map_or(0, |h| h.plays))),
+            Sort::Recent => Some(match h {
+                Some(h) => super::pages::ago_text(super::pages::now_unix() - h.last),
+                None => t!("hiç", "never").to_owned(),
+            }),
+            _ => None,
         }
     }
 

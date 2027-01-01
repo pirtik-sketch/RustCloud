@@ -11,9 +11,26 @@ pub const LIST_MAX: usize = 2000;
 /// Devam kaydında saklanan en fazla sıra uzunluğu
 pub const RESUME_MAX: usize = 300;
 
-#[derive(Clone, Serialize, Deserialize)]
+/// Listenin gösterilme ve çalınma sırası
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Sort {
+    /// kullanıcının kurduğu sıra
+    #[default]
+    Own,
+    Title,
+    Artist,
+    Length,
+    /// bu bilgisayarda en çok dinlenen
+    Plays,
+    /// en son dinlenen
+    Recent,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct LocalList {
+    #[serde(default)]
     pub id: u64,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub tracks: Vec<Track>,
@@ -23,6 +40,14 @@ pub struct LocalList {
     /// kullanıcının seçtiği kapak (files::ART ile başlayan adres)
     #[serde(default)]
     pub cover: Option<String>,
+    #[serde(default)]
+    pub sort: Sort,
+    /// sıralama tersten
+    #[serde(default)]
+    pub down: bool,
+    /// kendini yenileyen listenin kuralı; parçaları elle değişmez
+    #[serde(default)]
+    pub rule: Option<crate::rules::Rule>,
 }
 
 /// Uygulama içinde takip edilen sanatçı
@@ -266,9 +291,12 @@ impl Backup {
                     lists.push(LocalList {
                         id: next_id(lists),
                         name: l.name.clone(),
-                        tracks: Vec::new(),
                         offline: l.offline,
                         cover: l.cover,
+                        sort: l.sort,
+                        down: l.down,
+                        rule: l.rule,
+                        ..LocalList::default()
                     });
                     lists.len() - 1
                 }
@@ -362,8 +390,7 @@ mod tests {
             id,
             name: name.into(),
             tracks: tracks.iter().map(|i| t(*i)).collect(),
-            offline: false,
-            cover: None,
+            ..LocalList::default()
         }
     }
 

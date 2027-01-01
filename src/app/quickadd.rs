@@ -7,6 +7,7 @@ use crate::local;
 use crate::sc::Track;
 use crate::theme;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Id, Pos2, Rect, RichText, Sense, Ui};
+use std::rc::Rc;
 
 /// Parçayı listelere dağıtan küçük pencere
 pub(super) struct Picker {
@@ -22,6 +23,8 @@ pub(super) struct Picker {
 pub(super) struct Drag {
     pub track: Track,
     pub src: DragSrc,
+    /// seçilenlerin hepsi (tek şarkıysa boş)
+    pub more: Rc<Vec<Track>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -49,10 +52,11 @@ impl App {
     /// "+" düğmesinin eklediği liste
     pub(super) fn quick_target(&self) -> Option<u64> {
         let l = &self.locals;
+        // kendini yenileyen listeye elle eklenmez
         self.settings
             .quick_list
-            .filter(|id| l.iter().any(|x| x.id == *id))
-            .or_else(|| l.first().map(|x| x.id))
+            .filter(|id| l.iter().any(|x| x.id == *id && x.rule.is_none()))
+            .or_else(|| l.iter().find(|x| x.rule.is_none()).map(|x| x.id))
     }
 
     /// "+" ipucu: nereye ekleyeceğini söyler
@@ -147,8 +151,8 @@ impl App {
         let Some(mut pk) = self.picker.take() else { return };
         let p = theme::p();
         let screen = ctx.screen_rect();
-        let rows = self.locals.len().min(8) as f32;
-        let h = 118.0 + rows * 38.0 + if self.locals.is_empty() { 26.0 } else { 0.0 };
+        let n = self.locals.iter().filter(|l| l.rule.is_none()).count();
+        let h = 118.0 + n.min(8) as f32 * 38.0 + if n == 0 { 26.0 } else { 0.0 };
         // imlecin yanında, ekrandan taşmadan
         let x = (pk.at.x + 12.0).min(screen.right() - PICKER_W - 12.0).max(12.0);
         let y = if pk.at.y + h + 12.0 > screen.bottom() {
@@ -192,7 +196,7 @@ impl App {
                             ),
                             p.secondary,
                         );
-                        if self.locals.is_empty() {
+                        if n == 0 {
                             ui.label(
                                 RichText::new(t!(
                                     "Henüz listen yok; aşağıdan aç.",
@@ -207,7 +211,7 @@ impl App {
                             .id_salt("picker_lists")
                             .max_height(8.0 * 38.0)
                             .show(ui, |ui| {
-                                for l in &self.locals {
+                                for l in self.locals.iter().filter(|l| l.rule.is_none()) {
                                     let has = l.tracks.iter().any(|t| t.id == pk.track.id);
                                     let (r, resp) = ui.allocate_exact_size(
                                         vec2(ui.available_width(), 36.0),
@@ -383,6 +387,7 @@ impl App {
             self.drag = Some(Drag {
                 track: t.clone(),
                 src,
+                more: Rc::new(self.drag_selected(t.id)),
             });
         }
     }
@@ -404,7 +409,7 @@ impl App {
         // kendi listesinde sıra değiştirirken raf görünmesin; imleç sola yaklaşınca gelsin
         let reorder = !matches!(d.src, DragSrc::Other);
         if !reorder || pos.x < screen.left() + 150.0 {
-            let n = self.locals.len();
+            let n = self.locals.iter().filter(|l| l.rule.is_none()).count();
             let (w, row) = (250.0, 46.0);
             let h = (n as f32 + 1.0) * row + 56.0;
             let max_h = screen.height() - 160.0;
@@ -430,6 +435,7 @@ impl App {
                     let items = self
                         .locals
                         .iter()
+                        .filter(|l| l.rule.is_none())
                         .take(fit)
                         .map(|l| {
                             let has = l.tracks.iter().any(|t| t.id == d.track.id);
@@ -489,7 +495,11 @@ impl App {
             .order(egui::Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
-                let g = one_line(ui, d.track.title(), theme::bold(13.0), p.text, 240.0);
+                let name = match d.more.len() {
+                    0 => d.track.title().to_owned(),
+                    n => tf!("{} şarkı", "{} songs", n),
+                };
+                let g = one_line(ui, &name, theme::bold(13.0), p.text, 240.0);
                 let r = Rect::from_min_size(ui.max_rect().min, g.size() + vec2(52.0, 16.0));
                 ui.painter().add(widgets::popup_frame().paint(r));
                 let ar = Rect::from_min_size(r.min + vec2(6.0, 4.0), vec2(26.0, 26.0));
@@ -504,11 +514,16 @@ impl App {
         if !down {
             self.drag = None;
             match drop {
+                Some(Some(id)) if d.more.len() > 1 => {
+                    self.add_many(id, d.more.to_vec());
+                    self.tidy.clear();
+                }
                 Some(Some(id)) => self.add_to_local(id, d.track),
                 Some(None) => {
+                    let one = || vec![d.track.clone()];
                     self.local_dialog = Some(super::LocalDialog::New {
                         name: String::new(),
-                        tracks: vec![d.track],
+                        tracks: if d.more.is_empty() { one() } else { d.more.to_vec() },
                     })
                 }
                 None => {}

@@ -303,6 +303,7 @@ impl App {
             Msg::Story {
                 mem: memories::gather(&plays, now, tz),
                 badges: badges::compute(&plays, tz, quiz, line),
+                heard: stats::heard(&plays),
                 listened,
             }
         });

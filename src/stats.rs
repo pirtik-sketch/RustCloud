@@ -57,6 +57,23 @@ pub fn clear() {
     }
 }
 
+/// Bir şarkı kaç kez, en son ne zaman dinlendi
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Heard {
+    pub plays: u32,
+    pub last: i64,
+}
+
+pub fn heard(plays: &[Play]) -> HashMap<u64, Heard> {
+    let mut m: HashMap<u64, Heard> = HashMap::new();
+    for p in plays {
+        let h = m.entry(p.id).or_default();
+        h.plays += 1;
+        h.last = h.last.max(p.ts);
+    }
+    m
+}
+
 pub struct ArtistStat {
     pub name: String,
     pub id: Option<u64>,

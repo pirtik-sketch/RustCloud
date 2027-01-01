@@ -754,11 +754,9 @@ impl App {
             Cmd::Preset(k) => self.fx_preset(k),
             Cmd::OpenList(id) => self.open_local(id),
             Cmd::PlayList(id) => {
-                if let Some(l) = self.locals.iter().find(|l| l.id == id) {
-                    let tracks = l.tracks.clone();
-                    let from = self.origin_list(id);
-                    self.play_list_from(tracks, 0, from);
-                }
+                let from = self.origin_list(id);
+                self.refresh_rules(Some(id));
+                self.play_list_from(self.list_tracks(id), 0, from);
             }
             Cmd::Search(q) => {
                 self.query = q;

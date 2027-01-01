@@ -869,7 +869,7 @@ impl Hub {
             id => {
                 let id: u64 = id.parse().unwrap_or(0);
                 let l = crate::local::load_lists().into_iter().find(|l| l.id == id);
-                l.map(|l| l.tracks).unwrap_or_default()
+                l.map(|l| crate::order::in_order(&l)).unwrap_or_default()
             }
         };
         v.truncate(500);
@@ -1181,9 +1181,14 @@ mod tests {
 
     #[test]
     fn keys_are_long_and_never_empty() {
-        assert!(Keys::default().missing());
+        let mut none = Keys::default();
+        assert!(none.fill() && !none.fill());
+        // eski sürümden kalan kayıtta yalnızca eksik olan eklenir
+        let mut old = none.clone();
+        old.game.clear();
+        assert!(old.fill() && old.host == none.host && old.game != none.game);
         let (a, b) = (Keys::fresh(), Keys::fresh());
-        assert!(!a.missing() && a.host != a.guest && a.guest != a.card && a != b);
+        assert!(!a.clone().fill() && a.host != a.guest && a.guest != a.card && a != b);
         assert!(same("abc", "abc") && !same("abc", "abd") && !same("ab", "abc") && !same("", ""));
     }
 

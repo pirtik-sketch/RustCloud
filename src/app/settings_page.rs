@@ -777,7 +777,7 @@ impl App {
                 t!("“+” hangi listeye eklesin", "Where “+” adds"),
                 t!("Parçaların üstündeki “+” ve Ctrl+D tek tuşla bu listeye ekler.", "The “+” on tracks and Ctrl+D add here with one click."),
                 |a, ui| {
-                    let names = a.local_names();
+                    let names = a.quick_names();
                     let cur = a.quick_target();
                     let text = names
                         .iter()

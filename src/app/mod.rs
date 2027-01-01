@@ -42,6 +42,7 @@ mod quickadd;
 mod quiz;
 mod race;
 mod recap;
+mod rulesui;
 mod setmode;
 mod settings_page;
 mod shelf;
@@ -51,6 +52,7 @@ mod story;
 mod suggest;
 mod swipe;
 mod themes_ui;
+mod tidy;
 mod together;
 mod trackpage;
 mod wakeup;
@@ -182,10 +184,19 @@ enum Msg {
     Story {
         mem: crate::memories::Memories,
         badges: Vec<crate::badges::Badge>,
+        heard: HashMap<u64, crate::stats::Heard>,
         listened: bool,
     },
     /// kayıttan çalınacak şarkılar (sıranın adı, şarkılar)
     PlayMany(String, Res<Vec<Track>>),
+    /// listeye yapıştırılan bağlantılardan gelenler, açılamayanların sayısı
+    Pasted {
+        id: u64,
+        list: Vec<Track>,
+        bad: usize,
+    },
+    /// kendini yenileyen listelerin istediği şarkı bilgileri
+    RuleTracks(Vec<u64>, Res<Vec<Track>>),
     RecapCard {
         year: i64,
         img: Option<Box<egui::ColorImage>>,
@@ -360,6 +371,8 @@ enum NoticeAct {
         at: usize,
         list: Box<LocalList>,
     },
+    /// toplu değişiklikten önceki hâline döndür
+    RestoreList(Box<LocalList>),
     UndoLike(Box<Track>),
     UndoBlock(u64),
     UndoQueue(Arc<Vec<Track>>, Option<usize>),
@@ -492,6 +505,11 @@ struct Page {
     art: Option<String>,
     art_kind: ArtKind,
     tracks: Vec<Track>,
+    /// gösterilme sırası; kendi listende liste de bunu hatırlar
+    sort: local::Sort,
+    down: bool,
+    /// sıralanmışken asıl sıra (kimlikler)
+    plain: Vec<u64>,
     entries: Vec<Entry>,
     more: Option<More>,
     link: Option<String>,
@@ -538,6 +556,9 @@ impl Page {
             art: None,
             art_kind: ArtKind::Image,
             tracks: Vec::new(),
+            sort: local::Sort::Own,
+            down: false,
+            plain: Vec::new(),
             entries: Vec::new(),
             more: None,
             link: None,
@@ -691,6 +712,10 @@ pub struct App {
     /// en güzel yerini dinle
     peeks: peek::Peeks,
     quiz: quiz::Quiz,
+    /// seçim, kopyala-yapıştır, sıralama
+    tidy: tidy::Tidy,
+    /// kendini yenileyen listeler
+    ruled: rulesui::Ruled,
     /// anılar ve rozetler
     story: story::Story,
     /// şarkı notları
@@ -925,6 +950,8 @@ impl App {
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
+            tidy: tidy::Tidy::default(),
+            ruled: rulesui::Ruled::default(),
             story: story::Story::default(),
             book: notesui::NoteBook::load(),
             ducker: None,
@@ -2505,7 +2532,9 @@ impl App {
                                 self.page.tracks.extend(list);
                             } else {
                                 self.page.tracks = list;
+                                self.page.plain.clear();
                             }
+                            self.sort_page();
                             if let Some(t) = title {
                                 self.page.title = t;
                             }
@@ -2816,9 +2845,16 @@ impl App {
                 Msg::Story {
                     mem,
                     badges,
+                    heard,
                     listened,
-                } => self.story_ready(mem, badges, listened),
+                } => {
+                    self.tidy.heard = Rc::new(heard);
+                    self.story_ready(mem, badges, listened);
+                    self.refresh_rules(None);
+                }
                 Msg::PlayMany(name, res) => self.play_many(name, res),
+                Msg::Pasted { id, list, bad } => self.pasted(id, list, bad),
+                Msg::RuleTracks(ids, res) => self.rule_tracks(ids, res),
                 Msg::RecapTracks { year, save, res } => self.recap_ready(year, save, res),
                 Msg::Smart { seed, res } => {
                     if let Ok(list) = res {
@@ -3494,7 +3530,7 @@ impl App {
                 self.close_now();
             }
         }
-        if typing || self.quiz_keys(ctx) || self.swipe_keys(ctx) {
+        if typing || self.quiz_keys(ctx) || self.swipe_keys(ctx) || self.tidy_keys(ctx) {
             return;
         }
         if act(Modifiers::NONE, Key::Space) {
@@ -3687,6 +3723,7 @@ impl eframe::App for App {
         self.sync_continuer();
         self.sync_own_sound();
         self.sync_note();
+        self.sync_tidy();
         self.poll_player();
         self.tick_set();
         self.jam_tick();
@@ -3762,11 +3799,13 @@ impl eframe::App for App {
             self.drag_overlay(ctx);
             self.peek_view(ctx);
             self.note_bubble(ctx);
+            self.tidy_bar(ctx);
             self.toast(ctx);
             self.login_window(ctx);
             self.shortcuts_window(ctx);
             self.local_dialog_window(ctx);
             self.note_window(ctx);
+            self.rule_window(ctx);
             self.theme_editor_window(ctx);
             self.importer_window(ctx);
             self.other_window(ctx);

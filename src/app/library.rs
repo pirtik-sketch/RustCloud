@@ -109,7 +109,7 @@ impl App {
         let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
         self.carousel(ui, "ov_local", card, ids.len() + 1, |s, ui, r, i| {
             if i == 0 {
-                new_local_card(ui, r, acts);
+                new_card(ui, r, false, acts);
             } else {
                 s.local_card(ui, r, ids[i - 1], acts);
             }
@@ -373,13 +373,16 @@ impl App {
         });
         ui.add_space(16.0);
         let ids: Vec<u64> = self.locals.iter().map(|l| l.id).collect();
-        self.grid(ui, vec2(CARD, CARD + 50.0), ids.len() + 1, |s, ui, r, i| {
-            if i == 0 {
-                new_local_card(ui, r, acts);
-            } else {
-                s.local_card(ui, r, ids[i - 1], acts);
-            }
-        });
+        self.grid(
+            ui,
+            vec2(CARD, CARD + 50.0),
+            ids.len() + 2,
+            |s, ui, r, i| match i {
+                0 => new_card(ui, r, false, acts),
+                1 => new_card(ui, r, true, acts),
+                i => s.local_card(ui, r, ids[i - 2], acts),
+            },
+        );
     }
 
     /// Yerel liste kartı: ilk parçanın kapağı, ad, parça sayısı
@@ -389,6 +392,7 @@ impl App {
             return;
         };
         let (name, n, offline) = (l.name.clone(), l.tracks.len(), l.offline);
+        let ruled = l.rule.is_some();
         let (covers, own_cover) = (l.covers(), l.cover.is_some());
         let target = self.quick_target() == Some(id);
         let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
@@ -404,6 +408,7 @@ impl App {
         let mut bx = art.left() + 8.0;
         for (show, icon) in [
             (target, crate::icons::Icon::Bolt),
+            (ruled, crate::icons::Icon::Refresh),
             (offline, crate::icons::Icon::Download),
         ] {
             if !show {
@@ -431,9 +436,7 @@ impl App {
                 .interact(pr, ui.id().with(("local_play", id)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if play.clicked() {
-                if let Some(l) = self.locals.iter().find(|l| l.id == id) {
-                    acts.push(Act::PlayList(l.tracks.clone(), 0));
-                }
+                acts.push(Act::PlayList(self.list_tracks(id), 0));
                 return;
             }
         }
@@ -457,7 +460,13 @@ impl App {
                 }
             };
             item(ui, t!("Yeniden adlandır", "Rename"), Act::RenameLocal(id));
-            if !target {
+            if ruled {
+                item(
+                    ui,
+                    t!("Kuralı düzenle…", "Edit the rule…"),
+                    Act::EditRule(Some(id)),
+                );
+            } else if !target {
                 item(
                     ui,
                     t!("“+” bu listeye eklesin", "Make “+” add to this list"),
@@ -569,11 +578,12 @@ fn empty_line(ui: &mut egui::Ui, text: &str) {
     ui.add_space(26.0);
 }
 
-fn new_local_card(ui: &mut egui::Ui, r: Rect, acts: &mut Vec<Act>) {
+/// "Yeni liste" ve "Kendini yenileyen liste" kartları
+fn new_card(ui: &mut egui::Ui, r: Rect, ruled: bool, acts: &mut Vec<Act>) {
     let p = theme::p();
     let art = Rect::from_min_size(r.min, vec2(r.width(), r.width()));
     let resp = ui
-        .interact(r, ui.id().with("new_local"), Sense::click())
+        .interact(r, ui.id().with(("new_local", ruled)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let rad = super::widgets::art_radius(art, 2.0);
     ui.painter()
@@ -582,18 +592,35 @@ fn new_local_card(ui: &mut egui::Ui, r: Rect, acts: &mut Vec<Act>) {
         .rect_stroke(art, rad, egui::Stroke::new(1.0_f32, p.outline));
     crate::icons::paint(
         ui.painter(),
-        crate::icons::Icon::Plus,
+        if ruled {
+            crate::icons::Icon::Refresh
+        } else {
+            crate::icons::Icon::Plus
+        },
         Rect::from_center_size(art.center(), vec2(36.0, 36.0)),
         if resp.hovered() { p.accent } else { p.secondary },
     );
     ui.painter().text(
         pos2(r.left(), art.bottom() + 8.0),
         egui::Align2::LEFT_TOP,
-        t!("Yeni liste", "New playlist"),
+        if ruled {
+            t!("Kendini yenileyen liste", "Self-refreshing playlist")
+        } else {
+            t!("Yeni liste", "New playlist")
+        },
         theme::bold(14.0),
         p.text,
     );
+    if ruled {
+        let text = t!("En çok dinlediklerin gibi", "Like your most played");
+        let g = super::widgets::one_line(ui, text, theme::regular(12.0), p.secondary, r.width());
+        ui.painter()
+            .galley(pos2(r.left(), art.bottom() + 28.0), g, p.secondary);
+    }
     if resp.clicked() {
-        acts.push(Act::NewLocal(Vec::new()));
+        acts.push(match ruled {
+            true => Act::EditRule(None),
+            false => Act::NewLocal(Vec::new()),
+        });
     }
 }

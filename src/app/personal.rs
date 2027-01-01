@@ -50,6 +50,15 @@ pub(super) fn artist_entry(a: &Artist) -> Entry {
     }
 }
 
+/// Liste sayfasının başlığının üstündeki küçük yazı
+fn local_label(ruled: bool) -> &'static str {
+    if ruled {
+        t!("Kendini yenileyen liste", "Self-refreshing playlist")
+    } else {
+        t!("Listem", "My playlist")
+    }
+}
+
 impl App {
     /// Kişisel verilerden hızlı arama kümelerini kur
     pub(super) fn index_personal(&mut self) {
@@ -241,6 +250,12 @@ impl App {
         self.locals.iter().map(|l| (l.id, l.name.clone())).collect()
     }
 
+    /// "+" düğmesinin ekleyebileceği listeler
+    pub(super) fn quick_names(&self) -> Vec<(u64, String)> {
+        let plain = self.locals.iter().filter(|l| l.rule.is_none());
+        plain.map(|l| (l.id, l.name.clone())).collect()
+    }
+
     pub(super) fn save_locals(&mut self) {
         local::save_lists(&self.locals);
         self.index_lists();
@@ -256,22 +271,27 @@ impl App {
         let Some(l) = self.locals.iter().find(|l| l.id == id) else {
             return false;
         };
+        let (by, down, ruled) = (l.sort, l.down, l.rule.is_some());
         self.page.title = l.name.clone();
-        self.page.tracks = l.tracks.clone();
         self.page.art = l.art_url();
+        self.page.label = local_label(ruled).to_owned();
+        (self.page.sort, self.page.down) = (by, down);
+        self.page.tracks = self.list_tracks(id);
         true
     }
 
     pub(super) fn open_local(&mut self, id: u64) {
+        self.refresh_rules(Some(id));
         let Some(l) = self.locals.iter().find(|l| l.id == id) else {
             return;
         };
         let mut page = super::Page::simple(View::Tracks);
-        page.label = t!("Listem", "My playlist").to_owned();
+        page.label = local_label(l.rule.is_some()).to_owned();
         page.title = l.name.clone();
-        page.tracks = l.tracks.clone();
+        page.tracks = self.list_tracks(id);
         page.art = l.art_url();
         page.local = Some(id);
+        (page.sort, page.down) = (l.sort, l.down);
         self.navigate(page);
     }
 
@@ -285,9 +305,7 @@ impl App {
         let mut list = LocalList {
             id,
             name: name.clone(),
-            tracks: Vec::new(),
-            offline: false,
-            cover: None,
+            ..LocalList::default()
         };
         for t in tracks {
             local::add_track(&mut list, t);
@@ -524,6 +542,7 @@ impl App {
                 self.locals.insert(at, *list);
                 self.save_locals();
             }
+            NoticeAct::RestoreList(l) => self.restore_list(*l),
             NoticeAct::UndoLike(t) => {
                 self.like_ids.insert(t.id);
                 self.likes.insert(0, *t);
