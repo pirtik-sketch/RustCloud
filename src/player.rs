@@ -7,7 +7,7 @@
 //! şarkıya özel ses (sounds.rs), duraklatırken ve atlarken yumuşak susma (gate.rs), müziği bekletip başka bir parçanın
 //! kısa bir bölümünü çalma (önizleme), plağı elle çevirme (scratch.rs) ve kendi sink'inde müziğin altından giden ortam sesleri (ambience.rs).
 
-use crate::alarm::Bells;
+use crate::alarm::{Bells, Chime, Tune};
 use crate::ambience::{AirSource, Levels};
 use crate::audio::{Cue, CueSource, Fx, PosHandle, SymSource};
 use crate::dj::{self, Mix};
@@ -100,6 +100,8 @@ enum Cmd {
     PauseUnplugged(bool),
     /// çalar saatin çanları (müzik çalınamıyorsa)
     Bells(bool),
+    /// odak turu ya da mola bitti
+    Chime(Tune),
     /// bu parça çalıyorsa ya da sıradaysa sesi değişti (kendi sesi oldu ya da kalktı)
     Own {
         id: u64,
@@ -257,6 +259,11 @@ impl Player {
     pub fn set_device(&self, name: &str) {
         let _ = self.tx.send(Cmd::Device(name.to_owned()));
     }
+    /// Müziğin üstüne kısa bir çan
+    pub fn chime(&self, t: Tune) {
+        let _ = self.tx.send(Cmd::Chime(t));
+    }
+
     pub fn set_bells(&self, on: bool) {
         let _ = self.tx.send(Cmd::Bells(on));
     }
@@ -495,6 +502,7 @@ struct Engine {
     /// müzik en son ne zaman duyuldu
     air_heard: Option<Instant>,
     bells: Option<Sink>,
+    chime: Option<Sink>,
     ringing: Arc<AtomicBool>,
     cur: Option<Playing>,
     queued: Option<Queued>,
@@ -543,6 +551,7 @@ impl Engine {
             air_retry: None,
             air_heard: None,
             bells: None,
+            chime: None,
             ringing: Arc::default(),
             cur: None,
             queued: None,
@@ -1296,6 +1305,15 @@ impl Engine {
                     self.ring_bells();
                 }
             }
+            Cmd::Chime(t) => match self.new_sink() {
+                Ok(s) => {
+                    // kısık müzikte de duyulsun
+                    s.set_volume(self.volume.max(0.25));
+                    s.append(Chime::new(t));
+                    self.chime = Some(s);
+                }
+                Err(e) => self.report(e),
+            },
             Cmd::Device(name) => {
                 if name != self.device {
                     self.device = name;

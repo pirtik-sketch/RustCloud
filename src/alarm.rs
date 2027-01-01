@@ -229,6 +229,93 @@ impl Source for Bells {
     }
 }
 
+/// Odak turunun sesi
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tune {
+    /// inen notalar: mola
+    Rest,
+    /// çıkan notalar: yeniden başla
+    Work,
+    /// dört nota: hepsi bitti
+    Done,
+}
+
+/// Kısa, yumuşak birkaç nota
+pub struct Chime {
+    notes: &'static [f32],
+    at: u32,
+    second: Option<f32>,
+}
+
+/// Notaların arası ve son notanın sönmesi, sn
+const STEP: f32 = 0.22;
+const TAIL: f32 = 2.2;
+
+impl Chime {
+    pub fn new(t: Tune) -> Self {
+        const UP: [f32; 3] = [523.25, 659.26, 783.99];
+        const DOWN: [f32; 3] = [783.99, 659.26, 523.25];
+        const ALL: [f32; 4] = [523.25, 659.26, 783.99, 1046.5];
+        Self {
+            notes: match t {
+                Tune::Rest => &DOWN,
+                Tune::Work => &UP,
+                Tune::Done => &ALL,
+            },
+            at: 0,
+            second: None,
+        }
+    }
+
+    fn length(&self) -> f32 {
+        STEP * (self.notes.len() - 1) as f32 + TAIL
+    }
+}
+
+impl Iterator for Chime {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if let Some(v) = self.second.take() {
+            return Some(v);
+        }
+        let t = self.at as f32 / RATE as f32;
+        if t >= self.length() {
+            return None;
+        }
+        self.at += 1;
+        let mut v = 0.0;
+        for (i, hz) in self.notes.iter().enumerate() {
+            let s = t - i as f32 * STEP;
+            if s < 0.0 {
+                break;
+            }
+            // çanın kısmi sesleri; baştaki 4 ms'lik yükselme "çıt"ı önler
+            let tone = |k: f32, life: f32| (TAU * hz * k * s).sin() * (-s / life).exp();
+            let rise = (s / 0.004).min(1.0);
+            v += 0.15 * rise * (tone(1.0, 0.62) + 0.3 * tone(2.76, 0.3) + 0.1 * tone(5.4, 0.12));
+        }
+        // sonda tamamen sussun
+        let v = v * ((self.length() - t) / 0.3).min(1.0);
+        self.second = Some(v);
+        Some(v)
+    }
+}
+
+impl Source for Chime {
+    fn current_frame_len(&self) -> Option<usize> {
+        None
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn sample_rate(&self) -> u32 {
+        RATE
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        Some(Duration::from_secs_f32(self.length()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +323,20 @@ mod tests {
 
     fn at(s: &str) -> i64 {
         iso_to_unix(s).unwrap()
+    }
+
+    #[test]
+    fn chimes_are_short_soft_and_end_in_silence() {
+        for t in [Tune::Rest, Tune::Work, Tune::Done] {
+            let v: Vec<f32> = Chime::new(t).collect();
+            let secs = v.len() as f32 / 2.0 / RATE as f32;
+            assert!((2.5..3.0).contains(&secs), "{secs}");
+            let peak = v.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+            assert!((0.1..0.6).contains(&peak), "{peak}");
+            assert!(v[0].abs() < 1e-3 && v[v.len() - 1].abs() < 1e-3);
+            assert!(v.windows(3).all(|w| (w[2] - w[0]).abs() < 0.12), "çıt var");
+            assert!(v.chunks(2).all(|f| f[0] == f[1]));
+        }
     }
 
     #[test]

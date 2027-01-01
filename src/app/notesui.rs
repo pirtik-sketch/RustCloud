@@ -250,7 +250,15 @@ impl App {
         widgets::tilted(q, r, 3.0, None, paper(t.id), c, angle);
         // bant
         let tape = Rect::from_center_size(pos2(c.x, r.top() + 1.0), vec2(w * 0.34, 17.0));
-        widgets::tilted(q, tape, 1.0, None, Color32::from_white_alpha(120), c, angle - 0.0);
+        widgets::tilted(
+            q,
+            tape,
+            1.0,
+            None,
+            theme::film(Color32::WHITE, 120),
+            c,
+            angle - 0.0,
+        );
         let at = c + egui::emath::Rot2::from_angle(angle) * (r.min + vec2(13.0, 18.0) - c);
         let fits = g.size().y + 26.0 <= h;
         let q = if fits { q.clone() } else { q.with_clip_rect(r) };

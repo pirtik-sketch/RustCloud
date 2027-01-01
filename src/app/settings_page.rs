@@ -288,6 +288,17 @@ impl App {
                 |s| &mut s.ambient_motion,
             ));
         }
+        v.push(Row {
+            wide: true,
+            ..row(
+                t!("Boşta sahnesi", "Idle scene"),
+                t!(
+                    "Müzik çalarken bilgisayarın başından kalkınca saat, kapak ve sözler bütün pencereyi kaplar. Fareyi oynatınca geri dönersin.",
+                    "When music plays and you step away, the clock, cover and lyrics take over the window. Move the mouse to come back."
+                ),
+                |a, ui| a.scene_rows(ui),
+            )
+        });
         v.push(row(
             t!("Yılbaşı gecesi", "New Year's Eve"),
             t!(

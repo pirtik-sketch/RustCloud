@@ -31,6 +31,8 @@ enum Job {
     News(Vec<Track>),
     /// yeni yıla girildi
     NewYear(i64),
+    /// odak turu ya da mola bitti (başlık, metin)
+    Focus(String, String),
 }
 
 struct Note {
@@ -142,6 +144,10 @@ impl Notifier {
         let _ = self.tx.send(Job::NewYear(year));
     }
 
+    pub fn focus(&self, title: &str, body: &str) {
+        let _ = self.tx.send(Job::Focus(title.to_owned(), body.to_owned()));
+    }
+
     /// Denetlenecek sanatçılar (boş ya da kapalıysa istek atılmaz)
     pub fn set_news(&self, on: bool, artists: Vec<u64>) {
         let mut n = self.news.lock().unwrap();
@@ -247,6 +253,13 @@ fn run(rx: Receiver<Job>, sc: Arc<Sc>, click: Arc<dyn Fn(Click) + Send + Sync>) 
                     click: Click::Feed,
                 });
             }
+            Job::Focus(title, body) => screen.show(Note {
+                title,
+                body,
+                image: None,
+                tag: "focus",
+                click: Click::Window,
+            }),
             Job::NewYear(year) => screen.show(Note {
                 title: t!("Mutlu yıllar!", "Happy New Year!").to_owned(),
                 body: tf!(

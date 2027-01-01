@@ -64,7 +64,7 @@ fn now() -> i64 {
     stats::local_now() as i64
 }
 
-fn day_name(k: i64) -> &'static str {
+pub(super) fn day_name(k: i64) -> &'static str {
     [
         t!("Pzt", "Mon"),
         t!("Sal", "Tue"),

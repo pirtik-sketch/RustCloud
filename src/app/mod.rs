@@ -5,6 +5,7 @@
 mod airpanel;
 mod autodj;
 mod backdrop;
+mod calm;
 mod card;
 mod ducking;
 mod eqpanel;
@@ -43,6 +44,7 @@ mod quiz;
 mod race;
 mod recap;
 mod rulesui;
+mod scenepage;
 mod setmode;
 mod settings_page;
 mod shelf;
@@ -460,12 +462,17 @@ enum View {
     Swipe,
     /// anılar ve rozetler
     Story,
+    /// odak ve uyku
+    Calm,
 }
 
 impl View {
     /// Keşfet sekmesinden açılan sayfalar
     fn in_explore(self) -> bool {
-        matches!(self, View::Explore | View::Swipe | View::Quiz | View::Story)
+        matches!(
+            self,
+            View::Explore | View::Swipe | View::Quiz | View::Story | View::Calm
+        )
     }
 }
 
@@ -721,6 +728,13 @@ pub struct App {
     ruled: rulesui::Ruled,
     /// şarkının slowed, remix, canlı… hâlleri
     versions: versionsview::Versions,
+    /// odak turları ve "Kendine zaman"da açık sekme
+    focus: crate::focus::Timer,
+    calm: calm::CalmTab,
+    /// boşta sahnesi
+    idle: scenepage::Idle,
+    /// uyku zamanlayıcısı müziği ne zaman durdurdu ve ortam sesleri ne zamana kadar sürecek
+    air_until: Option<(Instant, Instant)>,
     /// anılar ve rozetler
     story: story::Story,
     /// şarkı notları
@@ -846,6 +860,7 @@ impl App {
         let desktop = Desktop::new();
         let notifier = Notifier::new(sc.clone(), desktop.click_handler(ctx.clone()));
         let waker = desktop.waker(ctx.clone());
+        let focus = crate::focus::Timer::new(player.clone(), notifier.clone());
         let cont = Continuer::new(sc.clone(), player.clone(), notifier.clone(), waker);
         let stored = session::load();
         let start_hidden = std::env::args().any(|a| a == "--tray");
@@ -958,6 +973,10 @@ impl App {
             tidy: tidy::Tidy::default(),
             ruled: rulesui::Ruled::default(),
             versions: versionsview::Versions::default(),
+            focus,
+            calm: calm::CalmTab::default(),
+            idle: scenepage::Idle::default(),
+            air_until: None,
             story: story::Story::default(),
             book: notesui::NoteBook::load(),
             ducker: None,
@@ -3137,6 +3156,8 @@ impl App {
                 Sleep::At(t) => Some(t),
                 _ => None,
             };
+            c.sleep_fade = Duration::from_secs(self.settings.sleep_fade as u64 * 60);
+            c.sleep_air = Duration::from_secs(self.settings.sleep_air as u64 * 60);
             slept = std::mem::take(&mut c.slept);
             c.wake = if rang.is_some() { None } else { self.wake_job() };
             // mini oynatıcı ve hap zaten hep görünür: bildirime gerek yok
@@ -3324,7 +3345,15 @@ impl App {
     /// Uyku zamanlayıcısı müziği durdurdu (pencere gizliyken devam ettirici durdurur)
     fn fell_asleep(&mut self) {
         self.sleep = Sleep::Off;
-        self.air_hush = Some(Instant::now());
+        let more = Duration::from_secs(self.settings.sleep_air as u64 * 60);
+        // pencere uyurken durduysa ortam seslerinin süresi orada işlemeye başlamıştır
+        let until = self.cont.shared.lock().unwrap().air_until.take();
+        let now = Instant::now();
+        let until = until.or_else(|| (!more.is_zero()).then(|| now + more));
+        self.air_until = until.map(|t| (now, t));
+        if self.air_until.is_none() {
+            self.air_hush = Some(Instant::now());
+        }
         self.notify(t!("Uyku zamanlayıcısı: durduruldu", "Sleep timer: paused"), false);
     }
 
@@ -3658,6 +3687,7 @@ impl App {
     /// Çalarken ekran kapanmasın (ayar açıksa)
     fn sync_awake(&mut self) {
         let want = self.settings.keep_awake && self.is_playing() || self.waker.ringing();
+        // kendisi açılan sahne ekranın kapanmasını geciktirmez
         if want != self.awake {
             self.awake = want;
             crate::winext::keep_awake(want);
@@ -3749,6 +3779,8 @@ impl eframe::App for App {
         self.tick_party();
         self.sync_hotkeys();
         self.sync_duck();
+        self.sync_focus();
+        self.tick_idle(ctx);
         self.sync_awake();
         self.sync_backdrop();
         // Ctrl +/- ile değişen büyütmeyi hatırla
@@ -3776,7 +3808,9 @@ impl eframe::App for App {
 
         self.paint_backdrop(ctx, (self.now.open && !self.mini) || self.pill.is_some());
         self.poster_back(ctx);
-        if self.pill.is_some() {
+        if self.idle.on.is_some() {
+            self.scene_view(ctx);
+        } else if self.pill.is_some() {
             self.pill_view(ctx);
         } else if self.mini {
             self.mini_view(ctx);

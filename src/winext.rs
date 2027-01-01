@@ -225,6 +225,19 @@ mod imp {
         }
     }
 
+    /// Bilgisayara en son dokunulduğundan beri geçen süre
+    pub fn idle_for() -> Option<std::time::Duration> {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut i = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // ikisi de 49 günde bir başa döner: fark yine doğru çıkar
+        let ok = unsafe { GetLastInputInfo(&mut i) } != 0;
+        ok.then(|| std::time::Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(i.dwTime) as u64))
+    }
+
     pub fn keep_awake(on: bool) {
         unsafe {
             SetThreadExecutionState(if on {
@@ -267,4 +280,8 @@ mod imp {
     }
 
     pub fn keep_awake(_on: bool) {}
+
+    pub fn idle_for() -> Option<std::time::Duration> {
+        None
+    }
 }

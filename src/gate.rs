@@ -1,6 +1,6 @@
 //! Rust, gate.rs, sesi yumuşakça kapatıp açan kapı — duraklatınca, sürdürünce ve parça atlayınca ses "çat" diye kesilmez.
-//! Kapı tam kapanınca kaynaktan örnek çekilmez: müzik kaldığı örnekten sürer. Biri konuşunca müziğin kısılması da
-//! buradan geçer (`duck`, bkz. duck.rs).
+//! Kapı tam kapanınca kaynaktan örnek çekilmez: müzik kaldığı örnekten sürer. Biri konuşunca (`duck`, bkz. duck.rs) ve
+//! uyku zamanlayıcısının son dakikalarında (`dim`, bkz. continuer.rs) müziğin kısılması da buradan geçer.
 
 use rodio::source::SeekError;
 use rodio::Source;
@@ -15,8 +15,9 @@ const OPEN: Duration = Duration::from_millis(120);
 /// Kısılma ve geri açılma hızı (hedefe yaklaşma süresi)
 const DUCK_DOWN: f32 = 0.09;
 const DUCK_UP: f32 = 0.45;
-/// Çalan her şeyin çarpıldığı düzey (f32 bitleri); 1 = kısılmıyor
+/// Çalan her şeyin çarpıldığı düzeyler (f32 bitleri); 1 = kısılmıyor
 static DUCK: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+static DIM: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 
 /// Müziği `to` düzeyine (0..1) yumuşakça indir ya da çıkar
 pub fn duck(to: f32) {
@@ -25,6 +26,15 @@ pub fn duck(to: f32) {
 
 pub fn ducked() -> f32 {
     f32::from_bits(DUCK.load(Relaxed))
+}
+
+/// Uykuya dalarken: müzik yavaş yavaş bu düzeye iner
+pub fn dim(to: f32) {
+    DIM.store(to.clamp(0.0, 1.0).to_bits(), Relaxed);
+}
+
+pub fn dimmed() -> f32 {
+    f32::from_bits(DIM.load(Relaxed))
 }
 
 /// Bir sink'teki kaynakların ortak kapısı
@@ -75,7 +85,7 @@ impl<S: Source<Item = f32>> GateSource<S> {
         let level = if gate.open.load(Relaxed) { 1.0 } else { 0.0 };
         let near = |secs: f32| 1.0 - (-1.0 / (secs * inner.sample_rate().max(1) as f32)).exp();
         Self {
-            duck: ducked(),
+            duck: ducked() * dimmed(),
             duck_step: [near(DUCK_DOWN), near(DUCK_UP)],
             up: step(OPEN),
             down: step(CLOSE),
@@ -90,7 +100,7 @@ impl<S: Source<Item = f32>> GateSource<S> {
 
     /// Kare başına bir kez: düzeyi hedefe doğru ilerlet
     fn step(&mut self) {
-        let to = ducked();
+        let to = ducked() * dimmed();
         if self.duck != to {
             self.duck += (to - self.duck) * self.duck_step[usize::from(to > self.duck)];
             if (self.duck - to).abs() < 1e-3 {

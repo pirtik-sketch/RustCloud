@@ -273,7 +273,7 @@ pub(super) fn medal(p: &egui::Painter, c: Pos2, r: f32, icon: Icon, level: usize
             let mid = x - c.x - y * r * 0.45;
             for (w, a) in [(-0.22f32, 0u8), (0.0, 130), (0.22, 0)] {
                 let at = (mid + w * r).clamp(-half, half);
-                m.colored_vertex(c + vec2(at, y * r), Color32::from_white_alpha(a));
+                m.colored_vertex(c + vec2(at, y * r), theme::film(Color32::WHITE, a));
             }
             if i > 0 {
                 let b = i * 3;
@@ -526,7 +526,7 @@ impl App {
         let x = r.left() + 182.0;
         let tw = r.right() - x - 66.0;
         let white = Color32::WHITE;
-        let soft = Color32::from_white_alpha(205);
+        let soft = theme::film(Color32::WHITE, 205);
         let mut y = r.top() + 26.0;
         let mut put = |text: &str, font: egui::FontId, c: Color32, step: f32| {
             ui.painter()

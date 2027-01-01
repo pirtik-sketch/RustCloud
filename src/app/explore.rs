@@ -1,5 +1,6 @@
 //! Rust, app/explore.rs, Keşfet sayfası — oyunlar, anılar, odak ve parti tek yerde; ana sayfada küçük bir satırı var
 
+use super::calm::CalmTab;
 use super::pages::Act;
 use super::widgets::{self, one_line};
 use super::{App, Page, View};
@@ -22,6 +23,9 @@ pub(super) enum Fun {
     Party,
     Jam,
     Alarm,
+    Focus,
+    Sleep,
+    Scene,
 }
 
 struct Tile {
@@ -60,6 +64,9 @@ impl App {
             Fun::Party => self.open_phone(1),
             Fun::Jam => self.jam.open = true,
             Fun::Alarm => self.waker.open = true,
+            Fun::Focus => self.open_calm(CalmTab::Focus),
+            Fun::Sleep => self.open_calm(CalmTab::Sleep),
+            Fun::Scene => self.open_scene(false),
         }
     }
 
@@ -266,7 +273,37 @@ impl App {
                 ),
                 [0xd97706, 0xf43f5e],
             );
-            self.tiles(ui, vec![alarm], 118.0, false);
+            let focus = tile(
+                Fun::Focus,
+                Icon::Clock,
+                t!("Odaklan", "Focus"),
+                t!(
+                    "Çalışma ve mola turları, müziğinle birlikte",
+                    "Work and break rounds along with your music"
+                ),
+                [0xea580c, 0xdc2626],
+            );
+            let sleep = tile(
+                Fun::Sleep,
+                Icon::Moon,
+                t!("Uykuya dal", "Fall asleep"),
+                t!(
+                    "Müzik yavaşça kısılır, ekran kararır",
+                    "The music fades and the screen dims"
+                ),
+                [0x1e1b4b, 0x6d28d9],
+            );
+            let scene = tile(
+                Fun::Scene,
+                Icon::Picture,
+                t!("Sahne", "Scene"),
+                t!(
+                    "Saat, kapak ve sözler bütün ekranda",
+                    "Clock, cover and lyrics over the whole screen"
+                ),
+                [0x0f766e, 0x1d4ed8],
+            );
+            self.tiles(ui, vec![focus, sleep, alarm, scene], 118.0, false);
             ui.add_space(30.0);
         });
         self.page.scroll = out.state.offset.y;
@@ -328,7 +365,7 @@ impl App {
             "Sana yakışan şarkıların en güzel 15 saniyesi arka arkaya çalar. Sağa kaydır beğen, sola kaydır geç.",
             "The best 15 seconds of songs that suit you, one after another. Swipe right to like, left to skip."
         );
-        let soft = Color32::from_white_alpha(225);
+        let soft = theme::film(Color32::WHITE, 225);
         let g = ui
             .painter()
             .layout(text.to_owned(), theme::regular(14.5), soft, w.min(420.0));
@@ -361,7 +398,9 @@ fn draw_tile(ui: &mut egui::Ui, r: Rect, t: &Tile) -> Response {
     // köşede büyük, soluk simge
     let big = Rect::from_center_size(r.right_bottom() - vec2(38.0, 34.0), vec2(62.0, 62.0));
     let clip = ui.painter().with_clip_rect(r);
-    icons::paint(&clip, t.icon, big, Color32::from_white_alpha(46));
+    // saydam değil, kartın o yerdeki renginden açık: çizgiler üst üste binince iz kalmaz
+    let ink = theme::mix(theme::mix(a, b, 0.82), Color32::WHITE, 0.3);
+    icons::paint(&clip, t.icon, big, ink);
     let w = r.width() - 34.0;
     let g = one_line(ui, &t.title, theme::bold(17.0), Color32::WHITE, w);
     ui.painter().galley(
@@ -369,10 +408,10 @@ fn draw_tile(ui: &mut egui::Ui, r: Rect, t: &Tile) -> Response {
         g,
         Color32::WHITE,
     );
-    let soft = Color32::from_white_alpha(215);
+    let soft = theme::film(Color32::WHITE, 215);
     let g = ui
         .painter()
-        .layout(t.text.clone(), theme::regular(13.0), soft, (w - 34.0).max(80.0));
+        .layout(t.text.clone(), theme::regular(13.0), soft, (w - 58.0).max(80.0));
     ui.painter().galley(
         r.min + vec2(17.0, if r.height() < 100.0 { 47.0 } else { 46.0 }),
         g,

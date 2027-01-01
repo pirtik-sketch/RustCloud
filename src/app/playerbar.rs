@@ -2,6 +2,7 @@
 //! sağda çalan parça (kapak, başlık, kalp, "+") ve araçlar; en sağ altta ekolayzer düğmesi
 
 use super::airpanel::air_icon;
+use super::calm::CalmTab;
 use super::eqpanel::SoundTab;
 use super::header::CONTENT_MAX;
 use super::now::NowTab;
@@ -43,6 +44,7 @@ impl App {
                 let tools_w = if wide { 262.0 } else { 178.0 }
                     + if viz { 70.0 } else { 0.0 }
                     + if self.sleep != Sleep::Off { 32.0 } else { 0.0 }
+                    + if self.focus_on() { 34.0 } else { 0.0 }
                     + if self.air_now().is_some() { 32.0 } else { 0.0 }
                     + if self.settings.alarm.on { 32.0 } else { 0.0 };
                 let info_w = (r.width() * 0.25).clamp(218.0, 380.0);
@@ -596,6 +598,7 @@ impl App {
         if self.sleep != Sleep::Off {
             self.sleep_icon(ui);
         }
+        self.focus_icon(ui);
         if icons::button(ui, Icon::Queue, 28.0, self.queue_open)
             .on_hover_text(t!("Sıradaki (Ctrl+Q)", "Next up (Ctrl+Q)"))
             .clicked()
@@ -686,6 +689,8 @@ impl App {
                     (8, Icon::Mic, t!("Karaoke", "Karaoke")),
                     (10, Icon::Drop, t!("Ortam sesleri", "Ambience")),
                     (11, Icon::Alarm, t!("Müzikle uyan", "Wake up to music")),
+                    (12, Icon::Clock, t!("Odaklan", "Focus")),
+                    (13, Icon::Picture, t!("Sahne", "Scene")),
                     (6, Icon::People, t!("Birlikte dinle", "Listen together")),
                     (
                         7,
@@ -753,6 +758,11 @@ impl App {
             9 => self.set_pill(true),
             10 => self.sound = Some(SoundTab::Air),
             11 => self.waker.open = true,
+            12 => {
+                self.close_now();
+                self.open_calm(CalmTab::Focus);
+            }
+            13 => self.open_scene(false),
             7 => {
                 let on = !self.settings.flow_comments;
                 self.set_flow(on);

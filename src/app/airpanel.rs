@@ -9,7 +9,7 @@ use crate::icons::{self, Icon};
 use crate::scene::Scene;
 use crate::theme;
 use eframe::egui::{self, pos2, vec2, Align2, Rect, RichText, Sense};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Simgesine basınca açılan sesin düzeyi
 const START: f32 = 0.5;
@@ -37,12 +37,22 @@ impl App {
         if self.is_playing() && !hushed || trying {
             self.air_hush = None;
         }
+        // uyku zamanlayıcısı müziği durdurdu, ortam sesi bir süre daha sürüyor
+        if let Some((since, until)) = self.air_until {
+            if Instant::now() >= until {
+                self.air_until = None;
+                self.air_hush = Some(Instant::now());
+            } else if self.is_playing() && since.elapsed() > Duration::from_secs(1) {
+                self.air_until = None; // müzik yeniden başlatıldı
+            }
+        }
+        let late = self.air_until.is_some();
         let s = &self.settings;
         let air = self.player.air();
         for (a, v) in Air::ALL.into_iter().zip(&s.air) {
             air.set(a, *v);
         }
-        air.set_mode(s.air_on && self.air_hush.is_none(), s.air_alone || trying);
+        air.set_mode(s.air_on && self.air_hush.is_none(), s.air_alone || trying || late);
     }
 
     fn air_level(&self, a: Air) -> f32 {

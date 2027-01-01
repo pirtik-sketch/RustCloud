@@ -630,7 +630,7 @@ impl App {
                 let edge = if good {
                     Color32::WHITE
                 } else {
-                    Color32::from_white_alpha(170)
+                    theme::film(Color32::WHITE, 170)
                 };
                 ui.painter()
                     .rect_stroke(r.shrink(1.5), theme::r(4.0, 13.0), Stroke::new(3.0_f32, edge));

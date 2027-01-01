@@ -5,6 +5,7 @@
 //! 3) kullanıcı başka pencereye bakarken parça değişince bildirim ister.
 
 use crate::alarm::{self, Due};
+use crate::gate;
 use crate::newyear;
 use crate::notify::Notifier;
 use crate::player::Player;
@@ -160,6 +161,12 @@ pub struct Shared {
     pub notify: bool,
     /// uyku zamanlayıcısının vakti; arayüz uyuyorsa burada durdurulur
     pub sleep_at: Option<Instant>,
+    /// uyurken müzik son bu kadar sürede yavaşça kısılır
+    pub sleep_fade: Duration,
+    /// müzik durunca ortam sesleri bu kadar daha sürer
+    pub sleep_air: Duration,
+    /// ortam seslerinin susacağı an (müzik burada durdurulduysa)
+    pub air_until: Option<Instant>,
     /// müzik burada durduruldu; arayüz uyanınca haberi alır
     pub slept: bool,
     /// çalar saat; arayüz uyanmazsa burada çalar
@@ -220,6 +227,9 @@ impl Default for Shared {
             normalize: false,
             notify: false,
             sleep_at: None,
+            sleep_fade: Duration::ZERO,
+            sleep_air: Duration::ZERO,
+            air_until: None,
             slept: false,
             wake: None,
             rang: None,
@@ -284,6 +294,15 @@ fn pick(sh: &Shared, cur: usize, ended_or_auto: bool) -> Option<usize> {
     pick_next(&playable, cur, sh.repeat_all)
 }
 
+/// Uyku zamanlayıcısı bitmeye `left` kala müziğin düzeyi
+fn lull(left: Duration, fade: Duration) -> f32 {
+    if fade.is_zero() || left >= fade {
+        return 1.0;
+    }
+    // kulağa eşit adımlarla iner
+    (left.as_secs_f32() / fade.as_secs_f32()).powf(1.7)
+}
+
 #[derive(Debug, PartialEq)]
 enum Step {
     To(usize),
@@ -321,24 +340,45 @@ fn run(
     // bildirimi gösterilmiş (ya da gerek görülmemiş) son parça
     let mut told = 0u64;
     let mut clock = local_now();
+    // kısık düzey, müzik tamamen susana dek bırakılmaz
+    let mut hold: Option<Instant> = None;
     loop {
         std::thread::sleep(Duration::from_millis(300));
         let st = player.status();
 
-        // --- uyku zamanlayıcısı, pencere gizliyken
-        let asleep = {
+        // --- uyku zamanlayıcısı: son dakikalarda kısılır; pencere gizliyken burada durdurulur
+        let now = Instant::now();
+        let (asleep, air) = {
             let mut sh = shared.lock().unwrap();
-            let due = sh.sleep_at.is_some_and(|t| Instant::now() >= t);
-            let due = due && sh.ui_alive.elapsed() >= UI_STALE;
+            if let Some(t) = sh.sleep_at {
+                let left = t.saturating_duration_since(now);
+                gate::dim(lull(left, sh.sleep_fade));
+                hold = (left < Duration::from_secs(1)).then(|| now + Duration::from_millis(1200));
+            } else if hold.map_or(true, |t| now >= t) {
+                gate::dim(1.0);
+            }
+            let stale = sh.ui_alive.elapsed() >= UI_STALE;
+            let due = stale && sh.sleep_at.is_some_and(|t| now >= t);
             if due {
                 sh.sleep_at = None;
                 sh.slept = true;
+                sh.air_until = (!sh.sleep_air.is_zero()).then(|| now + sh.sleep_air);
             }
-            due
+            let hush = stale && sh.air_until.is_some_and(|t| now >= t);
+            (
+                due,
+                if due {
+                    Some(sh.air_until.is_some())
+                } else {
+                    hush.then_some(false)
+                },
+            )
         };
         if asleep {
             player.pause();
-            player.air().set_mode(false, false);
+        }
+        if let Some(on) = air {
+            player.air().set_mode(on, on);
         }
 
         // --- çalar saat
@@ -600,6 +640,16 @@ mod tests {
             Some(&7)
         );
         assert_eq!(run(Edit::Replace(new(6))), (vec![6], None));
+    }
+
+    #[test]
+    fn music_fades_before_sleep() {
+        let s = Duration::from_secs;
+        assert_eq!(lull(s(900), s(300)), 1.0);
+        assert_eq!(lull(s(5), Duration::ZERO), 1.0);
+        let v: Vec<f32> = (0..=300).rev().map(|t| lull(s(t), s(300))).collect();
+        assert!(v.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.01));
+        assert_eq!((v[0], v[300]), (1.0, 0.0));
     }
 
     #[test]

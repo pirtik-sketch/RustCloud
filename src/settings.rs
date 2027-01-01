@@ -161,6 +161,16 @@ pub struct Settings {
     /// aynısı sözü tamamlada
     pub line_best: u32,
     pub line_streak: u32,
+    /// odak turları
+    pub focus: crate::focus::Plan,
+    /// uyku zamanlayıcısı: müziğin kısıldığı ve sonrasında ortam sesinin sürdüğü dakikalar, başlayınca ekran kararsın
+    pub sleep_fade: u32,
+    pub sleep_air: u32,
+    pub sleep_dark: bool,
+    /// bu kadar dakika boşta kalınca sahne açılır (0 = kapalı); manzarası (boş: temanınki), kaç kez görüldü
+    pub idle_scene: u32,
+    pub idle_look: String,
+    pub idle_seen: u32,
     /// yeni rozet kazanınca haber ver
     pub badges: bool,
     /// biri konuşunca müziği kıs (duck.rs): açık mı, bütün uygulamalar mı, duraklatsın mı, kalan ses
@@ -308,6 +318,13 @@ impl Default for Settings {
             quiz_streak: 0,
             line_best: 0,
             line_streak: 0,
+            focus: crate::focus::Plan::default(),
+            sleep_fade: 5,
+            sleep_air: 0,
+            sleep_dark: true,
+            idle_scene: 5,
+            idle_look: String::new(),
+            idle_seen: 0,
             badges: true,
             duck: false,
             duck_all: false,
@@ -441,6 +458,10 @@ impl Settings {
             fix(g, -12.0, 12.0, 0.0);
         }
         self.alarm.sanitize();
+        self.focus.sanitize();
+        self.sleep_fade = self.sleep_fade.min(60);
+        self.sleep_air = self.sleep_air.min(240);
+        self.idle_scene = self.idle_scene.min(120);
         self.pill_at = self.pill_at.min(5);
         self.crossfade = self.crossfade.min(12);
         self.cache_tracks = self.cache_tracks.min(200);

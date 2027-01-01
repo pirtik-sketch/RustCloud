@@ -21,6 +21,7 @@ mod dsp;
 mod duck;
 mod eq;
 mod files;
+mod focus;
 mod fonts;
 mod gate;
 mod headphones;
