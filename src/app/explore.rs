@@ -14,6 +14,7 @@ pub(super) enum Fun {
     Swipe,
     Quiz,
     Line,
+    Race,
     Stats,
     Recap,
     Phone,
@@ -50,6 +51,7 @@ impl App {
             Fun::Swipe => self.open_swipe(),
             Fun::Quiz => self.open_quiz(),
             Fun::Line => self.open_line_game(),
+            Fun::Race => self.open_race(),
             Fun::Stats => self.open_stats(),
             Fun::Recap => self.open_recap(None),
             Fun::Phone => self.open_phone(0),
@@ -160,7 +162,17 @@ impl App {
                 ),
                 [0x0e7490, 0x22c1a4],
             );
-            self.tiles(ui, vec![quiz, line], 118.0, false);
+            let race = tile(
+                Fun::Race,
+                Icon::People,
+                t!("Telefonlarla yarış", "Race on phones"),
+                t!(
+                    "Herkes kendi telefonundan cevaplar",
+                    "Everyone answers on their own phone"
+                ),
+                [0xdb2777, 0xf97316],
+            );
+            self.tiles(ui, vec![quiz, line, race], 118.0, false);
             ui.add_space(16.0);
 
             self.section_head(ui, t!("Senin hikâyen", "Your story"), None);

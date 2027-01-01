@@ -60,7 +60,7 @@ impl App {
     /// Her karede: sunucuyu ayara göre aç/kapat, durumu bildir, telefondan gelenleri uygula
     pub(super) fn phone_tick(&mut self) {
         let s = &self.settings;
-        let outside = s.phone || s.party;
+        let outside = s.phone || s.party || self.race.on;
         let want = outside || s.card;
         if !want {
             self.phone.server = None;
@@ -80,6 +80,8 @@ impl App {
                     self.notify(t!("Telefon bağlandı", "Phone connected"), false);
                 }
                 Event::Joined(_) => {}
+                Event::Player { id, name } => self.race_joined(id, name),
+                Event::Answer { id, q, k, at } => self.race_answer(id, q, k, at),
                 Event::Added { title, by } => {
                     self.notify(tf!("{} sıraya ekledi: {}", "{} queued: {}", by, title), false);
                 }
@@ -94,8 +96,7 @@ impl App {
     }
 
     fn start_phone(&mut self, local_only: bool) {
-        if self.settings.phone_keys.missing() {
-            self.settings.phone_keys = Keys::fresh();
+        if self.settings.phone_keys.fill() {
             self.save_settings();
         }
         let (tx, rx) = channel();
@@ -156,6 +157,7 @@ impl App {
             color: [r, g, b],
             party: s.party,
             remote: s.phone,
+            race: self.race.on,
             hide_explicit: s.hide_explicit,
             translate: s.lyrics_translate,
         };
@@ -388,6 +390,7 @@ impl App {
             Role::Host => k.host = new.host,
             Role::Guest => k.guest = new.guest,
             Role::Card => k.card = new.card,
+            Role::Player => k.game = new.game,
         }
         if let Some(s) = &self.phone.server {
             s.set_keys(k.clone());
@@ -396,7 +399,33 @@ impl App {
     }
 
     /// Karekod beyaz zeminde: koyu temada da okunur
-    fn draw_qr(&mut self, q: &egui::Painter, r: Rect, link: &str) {
+    /// Yarış karekodundaki bağlantı; birkaç ağ varsa `picked` sıradakine geçer
+    pub(super) fn race_link(&mut self, next: bool) -> Option<(String, usize)> {
+        let old = |t: Instant| t.elapsed() > Duration::from_secs(4);
+        if self.phone.looked.map_or(true, old) {
+            self.phone.looked = Some(Instant::now());
+            self.phone.addresses = phone::addresses();
+        }
+        let n = self.phone.addresses.len();
+        if next {
+            self.phone.picked += 1;
+        }
+        self.phone.picked %= n.max(1);
+        let ip = self.phone.addresses.get(self.phone.picked)?.1;
+        Some((self.phone.server.as_ref()?.link(ip, Role::Player), n))
+    }
+
+    pub(super) fn race_tell(&self, v: &serde_json::Value) {
+        if let Some(s) = &self.phone.server {
+            s.show_race(v);
+        }
+    }
+
+    pub(super) fn phone_error(&self) -> Option<String> {
+        self.phone.err.clone()
+    }
+
+    pub(super) fn draw_qr(&mut self, q: &egui::Painter, r: Rect, link: &str) {
         q.rect_filled(r, theme::r(4.0, 18.0), Color32::WHITE);
         if self.phone.qr.as_ref().map(|q| q.0.as_str()) != Some(link) {
             let Some(code) = Qr::new(link) else { return };

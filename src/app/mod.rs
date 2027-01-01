@@ -38,6 +38,7 @@ mod profile;
 mod queue_panel;
 mod quickadd;
 mod quiz;
+mod race;
 mod recap;
 mod setmode;
 mod settings_page;
@@ -677,6 +678,8 @@ pub struct App {
     /// en güzel yerini dinle
     peeks: peek::Peeks,
     quiz: quiz::Quiz,
+    /// telefonlarla bilmece yarışı
+    race: race::Race,
     /// kaydırarak keşfet
     swipe: swipe::Swipe,
     /// telefondan kumanda, parti modu, yayın kartı
@@ -903,6 +906,7 @@ impl App {
             own: ownsound::OwnSound::default(),
             peeks: peek::Peeks::default(),
             quiz: quiz::Quiz::default(),
+            race: race::Race::default(),
             swipe: swipe::Swipe::default(),
             phone: phonelink::PhoneLink::default(),
             suggestions: suggest::Suggestions::default(),

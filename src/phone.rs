@@ -2,7 +2,8 @@
 //! karekodu okutur, sayfa tarayıcıda açılır; kurulacak bir şey yoktur. Pencere uyurken de çalışır: çalanı ses
 //! thread'inden, sırayı devam ettiriciden okur.
 //! Güvenlik: yalnızca yerel ağdan (ve VPN'lerden) gelene, yalnızca IP adresiyle açılana (DNS oyunlarına kapalı) ve
-//! yalnızca anahtarı bilene yanıt verir. Üç ayrı anahtar vardır: kumanda her şeyi yapar, misafir sıraya ekler, kart okur.
+//! yalnızca anahtarı bilene yanıt verir. Dört ayrı anahtar vardır: kumanda her şeyi yapar, misafir sıraya ekler, kart
+//! okur, oyuncu bilmece yarışında cevap verir.
 
 use crate::continuer::{self, Edit, Go, Shared as Cont};
 use crate::player::Player;
@@ -30,6 +31,9 @@ const GUEST_EVERY: Duration = Duration::from_secs(2);
 
 const PAGE: &str = include_str!("../assets/phone.html");
 const CARD: &str = include_str!("../assets/card.html");
+const RACE: &str = include_str!("../assets/race.html");
+/// Bilmece yarışına girebilecek telefon sayısı
+const PLAYERS: usize = 30;
 const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -37,6 +41,8 @@ pub enum Role {
     Host,
     Guest,
     Card,
+    /// bilmece yarışındaki oyuncu
+    Player,
 }
 
 /// Bağlantıların sonundaki gizli anahtarlar; değişince eski karekodlar geçersiz kalır
@@ -46,6 +52,7 @@ pub struct Keys {
     pub host: String,
     pub guest: String,
     pub card: String,
+    pub game: String,
 }
 
 impl Keys {
@@ -68,11 +75,26 @@ impl Keys {
             host: key(),
             guest: key(),
             card: key(),
+            game: key(),
         }
     }
 
-    pub fn missing(&self) -> bool {
-        self.host.len() < 10 || self.guest.len() < 10 || self.card.len() < 10
+    /// Eksik anahtarları üret → değişen oldu mu; duranlar değişmez, verilmiş karekodlar geçerli kalır
+    pub fn fill(&mut self) -> bool {
+        let new = Self::fresh();
+        let mut any = false;
+        for (old, new) in [
+            (&mut self.host, new.host),
+            (&mut self.guest, new.guest),
+            (&mut self.card, new.card),
+            (&mut self.game, new.game),
+        ] {
+            if old.len() < 10 {
+                *old = new;
+                any = true;
+            }
+        }
+        any
     }
 }
 
@@ -86,6 +108,8 @@ pub struct Info {
     pub party: bool,
     /// telefondan kumanda açık
     pub remote: bool,
+    /// bilmece yarışı açık
+    pub race: bool,
     pub hide_explicit: bool,
     /// sözlerin altında çevirisi gösterilsin
     pub translate: bool,
@@ -95,10 +119,25 @@ pub struct Info {
 #[derive(Debug, Clone)]
 pub enum Event {
     Joined(Role),
-    Added { title: String, by: String },
+    Added {
+        title: String,
+        by: String,
+    },
     Like(Box<Track>),
     Shuffle(bool),
     Repeat(u8),
+    /// yarışa oyuncu girdi (aynı telefon aynı sırayla döner)
+    Player {
+        id: u32,
+        name: String,
+    },
+    /// `q`. soruya cevap; ağın ve çizimin gecikmesi sayılmasın diye geldiği an
+    Answer {
+        id: u32,
+        q: usize,
+        k: usize,
+        at: Instant,
+    },
 }
 
 /// Sunucunun uygulamadan kullandıkları
@@ -128,11 +167,15 @@ struct Hub {
     info: Mutex<Info>,
     stop: AtomicBool,
     conns: AtomicUsize,
-    /// açık sayfalar: kumanda, misafir, kart
-    open: [AtomicUsize; 3],
+    /// açık sayfalar: kumanda, misafir, kart, oyuncu
+    open: [AtomicUsize; 4],
     /// yayınlanan durum ve sırası
     state: Mutex<(u64, Arc<str>)>,
     news: Condvar,
+    /// bilmece yarışının durumu ve girenlerin gizli adları
+    race: Mutex<(u64, Arc<str>)>,
+    race_news: Condvar,
+    players: Mutex<Vec<String>>,
     /// arama sonuçlarında gösterilen parçalar: eklenince yeniden sorulmasın
     seen: Mutex<VecDeque<Track>>,
     /// parçayı kim ekledi
@@ -175,6 +218,9 @@ impl Server {
             open: Default::default(),
             state: Mutex::new((0, Arc::from("{}"))),
             news: Condvar::new(),
+            race: Mutex::new((1, Arc::from("{}"))),
+            race_news: Condvar::new(),
+            players: Mutex::default(),
             seen: Mutex::default(),
             by: Mutex::default(),
             adders: Mutex::default(),
@@ -202,15 +248,29 @@ impl Server {
 
     pub fn set_info(&self, i: Info) {
         let old = std::mem::replace(&mut *lock(&self.hub.info), i.clone());
-        if (old.party, old.remote) != (i.party, i.remote) {
+        if (old.party, old.remote, old.race) != (i.party, i.remote, i.race) {
             self.kick();
         }
+        if !i.race && old.race {
+            lock(&self.hub.players).clear();
+        }
+    }
+
+    /// Yarışın durumunu telefonlara gönder
+    pub fn show_race(&self, v: &Value) {
+        let mut r = lock(&self.hub.race);
+        r.0 += 1;
+        r.1 = Arc::from(v.to_string());
+        drop(r);
+        self.hub.race_news.notify_all();
     }
 
     /// Açık sayfalar uyansın: anahtarı geçmeyen düşer
     fn kick(&self) {
         lock(&self.hub.state).0 += 1;
         self.hub.news.notify_all();
+        lock(&self.hub.race).0 += 1;
+        self.hub.race_news.notify_all();
     }
 
     /// Açık sayfa sayıları
@@ -224,6 +284,7 @@ impl Server {
             Role::Host => ("", &k.host),
             Role::Guest => ("", &k.guest),
             Role::Card => ("card", &k.card),
+            Role::Player => ("quiz", &k.game),
         };
         format!("http://{ip}:{}/{path}#{key}", self.port)
     }
@@ -238,6 +299,7 @@ impl Drop for Server {
     fn drop(&mut self) {
         self.hub.stop.store(true, Relaxed);
         self.hub.news.notify_all();
+        self.hub.race_news.notify_all();
     }
 }
 
@@ -460,6 +522,19 @@ struct Do {
     name: String,
 }
 
+/// Yarıştaki telefondan: katıl ya da cevap ver
+#[derive(Deserialize)]
+struct RaceDo {
+    c: String,
+    token: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    q: usize,
+    #[serde(default)]
+    k: usize,
+}
+
 fn clean_name(s: &str) -> String {
     let s: String = s.chars().filter(|c| !c.is_control()).take(20).collect();
     match s.trim() {
@@ -496,6 +571,8 @@ impl Hub {
             info.party.then_some(Role::Guest)
         } else if same(key, &k.card) {
             Some(Role::Card)
+        } else if same(key, &k.game) {
+            info.race.then_some(Role::Player)
         } else {
             None
         }
@@ -519,6 +596,7 @@ impl Hub {
         match (r.post, r.path.as_str()) {
             (false, "/") => return page(&mut s, PAGE),
             (false, "/card") => return page(&mut s, CARD),
+            (false, "/quiz") => return page(&mut s, RACE),
             (false, "/icon.png") => {
                 return reply(&mut s, 200, "image/png", "Cache-Control: max-age=86400\r\n", ICON)
             }
@@ -546,6 +624,10 @@ impl Hub {
         }
         let answer = match (r.post, r.path.as_str()) {
             (_, _) if role == Role::Card => None,
+            (true, "/api/race") if role == Role::Player => {
+                serde_json::from_slice(&r.body).ok().map(|d| self.race_work(d))
+            }
+            (_, _) if role == Role::Player => None,
             (true, "/api/do") => match serde_json::from_slice::<Do>(&r.body) {
                 Ok(d) => Some(self.work(role, from.ip(), d)),
                 Err(_) => None,
@@ -612,25 +694,24 @@ impl Hub {
     fn feed(&self, s: &mut TcpStream, role: Role) -> std::io::Result<()> {
         let key = {
             let k = lock(&self.keys);
-            (k.host.clone(), k.guest.clone(), k.card.clone())
+            [&k.host, &k.guest, &k.card, &k.game].map(String::clone)
         };
-        let mine = match role {
-            Role::Host => key.0,
-            Role::Guest => key.1,
-            Role::Card => key.2,
+        let mine = &key[role as usize];
+        let (state, news_of) = match role {
+            Role::Player => (&self.race, &self.race_news),
+            _ => (&self.state, &self.news),
         };
         let mut sent = 0;
         loop {
             let news = {
-                let st = lock(&self.state);
+                let st = lock(state);
                 let wait = |x: &mut (u64, Arc<str>)| x.0 == sent && !self.stop.load(Relaxed);
-                let (st, _) = self
-                    .news
+                let (st, _) = news_of
                     .wait_timeout_while(st, Duration::from_secs(10), wait)
                     .unwrap_or_else(|e| e.into_inner());
                 (st.0 != sent).then(|| (st.0, st.1.clone()))
             };
-            if self.stop.load(Relaxed) || self.role(&mine) != Some(role) {
+            if self.stop.load(Relaxed) || self.role(mine) != Some(role) {
                 // kapandı ya da kod yenilendi
                 return s.write_all(b"event: bye\ndata: {}\n\n");
             }
@@ -821,6 +902,46 @@ impl Hub {
             })
             .collect();
         Ok(json!({ "id": t.id, "timed": l.synced, "lines": lines }))
+    }
+
+    // ---------- bilmece yarışı
+
+    fn race_work(&self, d: RaceDo) -> Res<Value> {
+        let came = Instant::now();
+        let mut all = lock(&self.players);
+        let known = all.iter().position(|t| same(t, &d.token));
+        match d.c.as_str() {
+            "join" => {
+                if d.token.len() < 8 || d.token.len() > 64 {
+                    return Err("adres bozuk".into());
+                }
+                let i = match known {
+                    Some(i) => i,
+                    None if all.len() >= PLAYERS => {
+                        return Err(t!("Yarış dolu", "The game is full").to_owned());
+                    }
+                    None => {
+                        all.push(d.token);
+                        all.len() - 1
+                    }
+                };
+                drop(all);
+                let id = i as u32 + 1;
+                (self.d.tell)(Event::Player {
+                    id,
+                    name: clean_name(&d.name),
+                });
+                Ok(json!({ "id": id }))
+            }
+            "answer" => {
+                let id = known.ok_or("önce katıl")? as u32 + 1;
+                drop(all);
+                let (q, k) = (d.q, d.k);
+                (self.d.tell)(Event::Answer { id, q, k, at: came });
+                Ok(json!({ "ok": true }))
+            }
+            _ => Err("bilinmeyen iş".into()),
+        }
     }
 
     // ---------- işler
