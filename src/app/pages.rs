@@ -379,9 +379,9 @@ impl App {
         if t.is_explicit() {
             tx += widgets::explicit_badge(ui.painter(), pos2(tx, art.bottom() + 17.0));
         }
-        let tg = one_line(ui, t.title(), theme::bold(14.0), tc, r.right() - tx);
-        let title_rect = Rect::from_min_size(pos2(tx, art.bottom() + 8.0), tg.size());
-        ui.painter().galley(title_rect.min, tg, tc);
+        let at = pos2(tx, art.bottom() + 8.0);
+        let over = ui.rect_contains_pointer(r);
+        let title_rect = widgets::sliding(ui, at, t.title(), theme::bold(14.0), tc, r.right() - tx, over);
         if ui
             .interact(title_rect, ui.id().with(("card_title", t.id, i)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -689,9 +689,9 @@ impl App {
         if t.is_explicit() {
             tx += widgets::explicit_badge(ui.painter(), pos2(tx, top + 30.0));
         }
-        let tg = one_line(ui, &title, theme::bold(15.0), tc, tw - (tx - x - 52.0));
-        let title_rect = Rect::from_min_size(pos2(tx, top + 20.0), tg.size());
-        ui.painter().galley(title_rect.min, tg, tc);
+        let (at, w) = (pos2(tx, top + 20.0), tw - (tx - x - 52.0));
+        let over = ui.rect_contains_pointer(Rect::from_min_size(at, vec2(w, 22.0)));
+        let title_rect = widgets::sliding(ui, at, &title, theme::bold(15.0), tc, w, over);
         if ui
             .interact(title_rect, ui.id().with(("sc_title", t.id, i)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -955,11 +955,8 @@ impl App {
             p.secondary,
         );
         let tc = if self.is_current(t) { p.accent } else { p.text };
-        ui.painter().galley(
-            pos2(x, r.top() + 20.0),
-            one_line(ui, t.title(), theme::bold(13.0), tc, w),
-            tc,
-        );
+        let at = pos2(x, r.top() + 20.0);
+        widgets::sliding(ui, at, t.title(), theme::bold(13.0), tc, w, hov);
         let mut sx = x;
         for (icon, v) in [
             (Icon::Play, t.playback_count),

@@ -4,7 +4,7 @@ use super::widgets;
 use super::App;
 use crate::icons::{self, Icon};
 use crate::theme;
-use eframe::egui::{self, pos2, vec2, Align, Frame, Layout, Margin, Rect, RichText, Sense};
+use eframe::egui::{self, pos2, vec2, Align, Frame, Layout, Margin, Rect, Sense};
 
 impl App {
     pub(super) fn mini_view(&mut self, ctx: &egui::Context) {
@@ -53,13 +53,15 @@ impl App {
                                     String::new(),
                                 )
                             });
-                        ui.add(
-                            egui::Label::new(RichText::new(title).font(theme::bold(14.0)).color(p.text))
-                                .truncate(),
-                        );
-                        ui.add(
-                            egui::Label::new(RichText::new(artist).size(12.0).color(p.secondary)).truncate(),
-                        );
+                        let hov = ui.rect_contains_pointer(full);
+                        for (text, h, font, c) in [
+                            (title, 20.0, theme::bold(14.0), p.text),
+                            (artist, 18.0, theme::regular(12.0), p.secondary),
+                        ] {
+                            let (r, _) =
+                                ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+                            widgets::sliding(ui, r.min, &text, font, c, r.width(), hov);
+                        }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;

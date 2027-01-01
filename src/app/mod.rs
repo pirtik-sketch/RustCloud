@@ -3517,7 +3517,10 @@ impl App {
             let on = !self.mini;
             self.set_mini(on);
         }
-        if act(CMD, Key::L) || act(CMD, Key::F) {
+        // "/" harf olarak gelir: klavyedeki yeri dile göre değişir
+        let is_slash = |e: &egui::Event| matches!(e, egui::Event::Text(t) if t == "/");
+        let slash = !typing && ctx.input(|i| i.events.iter().any(is_slash));
+        if act(CMD, Key::L) || act(CMD, Key::F) || slash {
             self.focus_search = true;
             self.close_now();
         }

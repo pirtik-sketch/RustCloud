@@ -251,11 +251,8 @@ impl App {
         } else {
             p.faint
         };
-        ui.painter().galley(
-            pos2(tx, rect.center().y - 17.0),
-            one_line(ui, t.title(), theme::bold(13.5), c, w),
-            c,
-        );
+        let at = pos2(tx, rect.center().y - 17.0);
+        widgets::sliding(ui, at, t.title(), theme::bold(13.5), c, w, hov);
         ui.painter().galley(
             pos2(tx, rect.center().y + 3.0),
             match self.added_tag(t.id) {

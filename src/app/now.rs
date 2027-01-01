@@ -302,9 +302,10 @@ impl App {
         if t.is_explicit() {
             tx += widgets::explicit_badge(ui.painter(), pos2(tx, y + 14.0));
         }
-        let g = one_line(ui, t.title(), theme::bold(23.0), p.text, side - (tx - left));
-        let tr = Rect::from_min_size(pos2(tx, y), g.size());
-        ui.painter().galley(tr.min, g, p.text);
+        let names = Rect::from_min_size(pos2(left, y), vec2(side, 54.0));
+        let hov = ui.rect_contains_pointer(names);
+        let w = side - (tx - left);
+        let tr = widgets::sliding(ui, pos2(tx, y), t.title(), theme::bold(23.0), p.text, w, hov);
         if ui
             .interact(tr, ui.id().with("now_title"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -314,9 +315,8 @@ impl App {
             acts.push(Act::OpenTrack(t.clone()));
         }
         y += 32.0;
-        let g = one_line(ui, t.artist(), theme::regular(16.0), p.secondary, side);
-        let ar = Rect::from_min_size(pos2(left, y), g.size());
-        ui.painter().galley(ar.min, g, p.secondary);
+        let font = theme::regular(16.0);
+        let ar = widgets::sliding(ui, pos2(left, y), t.artist(), font, p.secondary, side, hov);
         if ui
             .interact(ar, ui.id().with("now_artist"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)

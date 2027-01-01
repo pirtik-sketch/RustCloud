@@ -628,11 +628,8 @@ impl App {
             if t.is_explicit() {
                 tx += widgets::explicit_badge(ui.painter(), pos2(tx, cy - 9.0));
             }
-            ui.painter().galley(
-                pos2(tx, cy - 18.0),
-                one_line(ui, t.title(), theme::bold(14.0), tc, tw - (tx - x)),
-                tc,
-            );
+            let w = tw - (tx - x);
+            widgets::sliding(ui, pos2(tx, cy - 18.0), t.title(), theme::bold(14.0), tc, w, hov);
             let sub = if note.is_empty() {
                 t.artist().to_owned()
             } else {

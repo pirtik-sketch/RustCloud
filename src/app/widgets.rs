@@ -218,6 +218,63 @@ pub fn one_line(ui: &Ui, text: &str, font: FontId, color: Color32, max_w: f32) -
     ui.fonts(|f| f.layout_job(job))
 }
 
+/// Üstünde durulan uzun adın `t`. saniyede ne kadar kaydığı: baştayken bekler, sonuna gider, bekler, çabucak döner
+fn slid(t: f32, far: f32) -> f32 {
+    const WAIT: f32 = 0.6;
+    const REST: f32 = 1.3;
+    let (go, back) = (far / 42.0, far / 170.0);
+    let t = t % (WAIT + go + REST + back);
+    let ease = |k: f32| k * k * (3.0 - 2.0 * k);
+    if t < WAIT {
+        0.0
+    } else if t < WAIT + go {
+        far * (t - WAIT) / go
+    } else if t < WAIT + go + REST {
+        far
+    } else {
+        far * (1.0 - ease((t - WAIT - go - REST) / back))
+    }
+}
+
+/// Tek satır yazı çizer, kapladığı alanı döndürür. Sığmıyorsa "…" ile kesilir; `hov` iken kayarak tamamı okunur
+pub fn sliding(
+    ui: &Ui,
+    at: egui::Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+    hov: bool,
+) -> Rect {
+    let cut = one_line(ui, text, font.clone(), color, max_w);
+    let r = Rect::from_min_size(at, cut.size());
+    if !hov || !cut.elided {
+        ui.painter().galley(at, cut, color);
+        return r;
+    }
+    let full = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let r = Rect::from_min_size(at, vec2(max_w, full.size().y));
+    let now = ui.input(|i| i.time);
+    // ne zamandır üstünde: (başladığı an, son görüldüğü an)
+    let id = egui::Id::new(("sliding", text));
+    let from = ui.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || (now, now));
+        if now - s.1 > 0.4 {
+            s.0 = now;
+        }
+        s.1 = now;
+        s.0
+    });
+    let x = slid((now - from) as f32, full.size().x - max_w);
+    let q = ui
+        .painter()
+        .with_clip_rect(r.expand2(vec2(0.0, 2.0)).intersect(ui.clip_rect()));
+    q.galley(at - vec2(x, 0.0), full, color);
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_millis(16));
+    r
+}
+
 /// Hap biçimli düğme
 pub fn pill(ui: &mut Ui, text: &str, primary: bool) -> Response {
     let p = theme::p();

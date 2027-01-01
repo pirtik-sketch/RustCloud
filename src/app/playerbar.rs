@@ -470,15 +470,10 @@ impl App {
                 self.open_set();
             }
         }
-        let ag = one_line(
-            ui,
-            t.artist(),
-            theme::regular(theme::r(11.0, 12.5)),
-            p.secondary,
-            tw,
-        );
-        let artist_rect = Rect::from_min_size(pos2(tx, ay), ag.size());
-        ui.painter().galley(artist_rect.min, ag, p.secondary);
+        // üstüne gelince uzun adlar kayarak okunur
+        let over = ui.rect_contains_pointer(Rect::from_min_max(pos2(tx, r.top()), pos2(tx + tw, r.bottom())));
+        let font = theme::regular(theme::r(11.0, 12.5));
+        let artist_rect = widgets::sliding(ui, pos2(tx, ay), t.artist(), font, p.secondary, tw, over);
         if ui
             .interact(artist_rect, ui.id().with("bar_artist"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -495,9 +490,7 @@ impl App {
         } else {
             theme::bold(14.0)
         };
-        let tg = one_line(ui, t.title(), font, p.text, tw - (ttx - tx));
-        let title_rect = Rect::from_min_size(pos2(ttx, ty), tg.size());
-        ui.painter().galley(title_rect.min, tg, p.text);
+        let title_rect = widgets::sliding(ui, pos2(ttx, ty), t.title(), font, p.text, tw - (ttx - tx), over);
         self.book.foot = Some(Rect::from_min_max(art.left_top(), title_rect.max));
         if ui
             .interact(title_rect, ui.id().with("bar_title"), Sense::click())
