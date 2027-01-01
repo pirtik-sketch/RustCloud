@@ -49,6 +49,7 @@ mod rulesui;
 mod scenepage;
 mod setmode;
 mod settings_page;
+mod sharecard;
 mod shelf;
 mod shuffle;
 mod statspage;
@@ -196,6 +197,10 @@ enum Msg {
     PlayMany(String, Res<Vec<Track>>),
     /// küçük arama kutusunun sonuçları
     Finder(u64, String, Res<Vec<Track>>),
+    /// paylaşım kartı: kapak ve dalga formu, sözler, çizilmiş resim
+    ShareParts(u64, Box<sharecard::Parts>),
+    ShareLines(u64, Vec<String>),
+    ShareCard(u64, Box<egui::ColorImage>),
     /// şarkının diğer hâlleri bulundu
     Versions(u64, Res<Vec<(crate::versions::Kind, Vec<Track>)>>),
     /// listeye yapıştırılan bağlantılardan gelenler, açılamayanların sayısı
@@ -734,6 +739,10 @@ pub struct App {
     ruled: rulesui::Ruled,
     /// şarkının slowed, remix, canlı… hâlleri
     versions: versionsview::Versions,
+    /// paylaşım kartı penceresi; geç gelenleri ayıran sayaç ve sözü istenen açılış
+    share: Option<sharecard::ShareCard>,
+    share_seq: u64,
+    share_asked: Vec<u64>,
     /// başka yerde çalan şarkıyı tanıyan
     ears: crate::ears::Ears,
     /// küçük arama kutusu
@@ -991,6 +1000,9 @@ impl App {
             tidy: tidy::Tidy::default(),
             ruled: rulesui::Ruled::default(),
             versions: versionsview::Versions::default(),
+            share: None,
+            share_seq: 0,
+            share_asked: Vec::new(),
             ears,
             finder: None,
             focus,
@@ -2900,6 +2912,9 @@ impl App {
                 }
                 Msg::PlayMany(name, res) => self.play_many(name, res),
                 Msg::Versions(id, res) => self.versions_ready(id, res),
+                Msg::ShareParts(seq, parts) => self.share_parts(seq, *parts),
+                Msg::ShareLines(seq, lines) => self.share_lines(seq, lines),
+                Msg::ShareCard(seq, img) => self.share_drawn(seq, img),
                 Msg::Finder(seq, q, res) => self.finder_found(seq, q, res),
                 Msg::Pasted { id, list, bad } => self.pasted(id, list, bad),
                 Msg::RuleTracks(ids, res) => self.rule_tracks(ids, res),
@@ -3881,6 +3896,7 @@ impl eframe::App for App {
             self.importer_window(ctx);
             self.other_window(ctx);
             self.versions_window(ctx);
+            self.share_window(ctx);
             self.alarm_window(ctx);
             self.whats_new_window(ctx);
             self.own_sounds_window(ctx);

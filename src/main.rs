@@ -14,6 +14,7 @@ mod blank;
 mod cache;
 mod capture;
 mod chapters;
+mod clip;
 mod continuer;
 mod desktop;
 mod discord;

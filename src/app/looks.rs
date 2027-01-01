@@ -118,6 +118,60 @@ fn round_image(p: &egui::Painter, tex: egui::TextureId, c: Pos2, r: f32, angle: 
     p.add(Shape::mesh(m));
 }
 
+/// Gölgesi, olukları ve ortasında kapağıyla plak (paylaşım kartında da)
+pub(super) fn plate(
+    q: &egui::Painter,
+    art: Option<egui::TextureId>,
+    c: Pos2,
+    radius: f32,
+    angle: f32,
+    accent: Color32,
+) {
+    let edge = Rect::from_center_size(c, vec2(radius, radius) * 2.0);
+    widgets::shadow(q, edge, radius, 70.0, 170);
+    q.circle_filled(c, radius, Color32::from_rgb(15, 15, 17));
+    q.circle_stroke(c, radius - 0.8, Stroke::new(1.6_f32, Color32::from_gray(52)));
+    // oluklar: parçalar arasındaki boşluklar daha koyu
+    for k in 0..30u32 {
+        let f = 0.4 + 0.555 * k as f32 / 29.0;
+        let gap = matches!(k, 7 | 15 | 22);
+        let a = if gap { 0 } else { 7 + (k * 37 % 11) as u8 };
+        let line = if gap {
+            Stroke::new(2.2_f32, Color32::from_rgb(7, 7, 8))
+        } else {
+            Stroke::new(1.0_f32, Color32::from_white_alpha(a))
+        };
+        q.circle_stroke(c, radius * f, line);
+    }
+    // ışık yansıması yerinde durur, oluklardaki izler plakla döner
+    let glow = |a: f32| {
+        let lobe = |at: f32, w: f32| (1.0 - (turn_of(at, a).abs() / w).min(1.0)).powi(2);
+        let v = lobe(-0.95, 0.75) + lobe(2.2, 0.75) + 0.35 * (lobe(0.5, 0.5) + lobe(3.65, 0.5));
+        Color32::from_white_alpha((v * 46.0) as u8)
+    };
+    ring(q, c, radius * 0.38, radius * 0.985, glow);
+    let marks = |a: f32| {
+        let lobe = |at: f32, w: f32| (1.0 - (turn_of(at + angle, a).abs() / w).min(1.0)).powi(2);
+        let v = lobe(0.3, 0.28) + 0.7 * lobe(2.6, 0.2) + 0.5 * lobe(4.4, 0.35);
+        Color32::from_white_alpha((v * 17.0) as u8)
+    };
+    ring(q, c, radius * 0.4, radius * 0.96, marks);
+    // ortadaki kapak
+    let label = radius * 0.37;
+    q.circle_filled(c, label + 2.0, Color32::from_rgb(9, 9, 10));
+    match art {
+        Some(tex) => round_image(q, tex, c, label, angle),
+        None => {
+            q.circle_filled(c, label, accent);
+            let at = c + egui::Vec2::angled(angle - PI / 2.0) * label * 0.55;
+            q.circle_filled(at, label * 0.08, theme::ink_on(accent));
+        }
+    }
+    q.circle_stroke(c, label, Stroke::new(1.0_f32, Color32::from_black_alpha(120)));
+    q.circle_filled(c, radius * 0.026, Color32::from_gray(24));
+    q.circle_filled(c, radius * 0.016, Color32::from_gray(200));
+}
+
 impl App {
     /// Görünümü değiştir ve hatırla
     pub(super) fn set_look(&mut self, look: NowLook) {
@@ -281,54 +335,10 @@ impl App {
         disc.angle = disc.angle.rem_euclid(TAU);
         let (angle, moving) = (disc.angle, held || disc.speed > 0.01);
 
-        // gölge ve plak
         let q = ui.painter().clone();
-        let plate = Rect::from_center_size(c, vec2(radius, radius) * 2.0);
-        widgets::shadow(&q, plate, radius, 70.0, 170);
-        q.circle_filled(c, radius, Color32::from_rgb(15, 15, 17));
-        q.circle_stroke(c, radius - 0.8, Stroke::new(1.6_f32, Color32::from_gray(52)));
-        // oluklar: parçalar arasındaki boşluklar daha koyu
-        for k in 0..30u32 {
-            let f = 0.4 + 0.555 * k as f32 / 29.0;
-            let gap = matches!(k, 7 | 15 | 22);
-            let a = if gap { 0 } else { 7 + (k * 37 % 11) as u8 };
-            let line = if gap {
-                Stroke::new(2.2_f32, Color32::from_rgb(7, 7, 8))
-            } else {
-                Stroke::new(1.0_f32, Color32::from_white_alpha(a))
-            };
-            q.circle_stroke(c, radius * f, line);
-        }
-        // ışık yansıması yerinde durur, oluklardaki izler plakla döner
-        let glow = |a: f32| {
-            let lobe = |at: f32, w: f32| (1.0 - (turn_of(at, a).abs() / w).min(1.0)).powi(2);
-            let v = lobe(-0.95, 0.75) + lobe(2.2, 0.75) + 0.35 * (lobe(0.5, 0.5) + lobe(3.65, 0.5));
-            Color32::from_white_alpha((v * 46.0) as u8)
-        };
-        ring(&q, c, radius * 0.38, radius * 0.985, glow);
-        let marks = |a: f32| {
-            let lobe = |at: f32, w: f32| (1.0 - (turn_of(at + angle, a).abs() / w).min(1.0)).powi(2);
-            Color32::from_white_alpha(
-                ((lobe(0.3, 0.28) + 0.7 * lobe(2.6, 0.2) + 0.5 * lobe(4.4, 0.35)) * 17.0) as u8,
-            )
-        };
-        ring(&q, c, radius * 0.4, radius * 0.96, marks);
-        // ortadaki kapak
-        let label = radius * 0.37;
-        q.circle_filled(c, label + 2.0, Color32::from_rgb(9, 9, 10));
         let small = t.art_url("t300x300").and_then(|u| self.art_tex(&u));
         let big = t.art_url("t500x500").and_then(|u| self.art_tex(&u));
-        match big.or(small) {
-            Some(tex) => round_image(&q, tex, c, label, angle),
-            None => {
-                q.circle_filled(c, label, p.accent);
-                let at = c + egui::Vec2::angled(angle - PI / 2.0) * label * 0.55;
-                q.circle_filled(at, label * 0.08, p.on_accent);
-            }
-        }
-        q.circle_stroke(c, label, Stroke::new(1.0_f32, Color32::from_black_alpha(120)));
-        q.circle_filled(c, radius * 0.026, Color32::from_gray(24));
-        q.circle_filled(c, radius * 0.016, Color32::from_gray(200));
+        plate(&q, big.or(small), c, radius, angle, p.accent);
 
         self.record_arm(&q, r, c, radius, playing || held, dur, dt);
         if let Some(h) = &self.now.disc.hand {

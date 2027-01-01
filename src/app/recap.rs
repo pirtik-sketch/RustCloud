@@ -482,20 +482,9 @@ impl App {
 
     fn save_card(&mut self) {
         let Some((img, _)) = &self.recap.card else { return };
-        let bytes: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-        let (w, h) = (img.size[0] as u32, img.size[1] as u32);
-        let mut out = std::io::Cursor::new(Vec::new());
-        let done = image::write_buffer_with_format(
-            &mut out,
-            &bytes,
-            w,
-            h,
-            image::ColorType::Rgba8,
-            image::ImageFormat::Png,
-        );
         let name = format!("RustCloud {}.png", self.recap.year);
-        match done {
-            Ok(()) => self.write_export(&name, out.into_inner()),
+        match super::sharecard::png(img) {
+            Ok(bytes) => self.write_export(&name, bytes),
             Err(e) => self.notify(tf!("Kaydedilemedi: {}", "Couldn't save: {}", e), true),
         }
     }

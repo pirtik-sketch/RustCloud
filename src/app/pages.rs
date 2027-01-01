@@ -73,6 +73,8 @@ pub(super) enum Act {
     Reveal(Track),
     /// slowed, remix, canlı… yüklemeleri
     Versions(Track),
+    /// paylaşım kartı
+    Share(Track),
     /// çalınamayan parçanın herkese açık yüklemeleri
     FindOther(Track),
 }
@@ -177,6 +179,7 @@ impl App {
                 Act::PickCover(id) => self.pick(crate::files::Pick::Cover(id)),
                 Act::DropCover(id) => self.change_cover(id, None),
                 Act::Versions(t) => self.open_versions(&t),
+                Act::Share(t) => self.open_share(&t),
                 Act::FindOther(t) => self.find_other(&t, super::otherview::Why::Show),
                 Act::Reveal(t) => {
                     if let Some(p) = crate::files::path_of(&t) {
@@ -1485,6 +1488,11 @@ impl App {
             );
             copy(ui, t!("Şarkı adı", "Song title"), t.title().to_owned());
         });
+        let text = t!("Paylaşım kartı yap…", "Make a share card…");
+        if ui.button(text).clicked() {
+            acts.push(Act::Share(t.clone()));
+            ui.close_menu();
+        }
         ui.separator();
         if t.is_file() {
             if ui.button(t!("Dosyanın yerini aç", "Show in folder")).clicked() {
