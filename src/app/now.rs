@@ -23,6 +23,8 @@ pub(super) enum NowTab {
     Queue,
     Related,
     Comments,
+    /// slowed, remix, canlı…
+    Versions,
     /// setin bölümleri
     Set,
 }
@@ -104,7 +106,7 @@ impl App {
         let Some(id) = self.current_id() else { return };
         match self.now.tab {
             NowTab::Lyrics => self.ensure_lyrics(),
-            NowTab::Queue | NowTab::Set => {}
+            NowTab::Queue | NowTab::Set | NowTab::Versions => {}
             NowTab::Related => {
                 if self.now.related.as_ref().map(|r| r.0) != Some(id) {
                     self.now.related = Some((id, Lazy::Loading));
@@ -400,13 +402,14 @@ impl App {
                 .layout(Layout::top_down(Align::Min)),
         );
         let ui = &mut child;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for (tab, name) in [
                 (NowTab::Lyrics, t!("Sözler", "Lyrics")),
                 (NowTab::Queue, t!("Sıradaki", "Up next")),
                 (NowTab::Related, t!("Benzer", "Related")),
                 (NowTab::Comments, t!("Yorumlar", "Comments")),
+                (NowTab::Versions, t!("Hâlleri", "Versions")),
                 (NowTab::Set, t!("Set", "Set")),
             ] {
                 if tab == NowTab::Set && self.now.tab != tab && !self.has_chapters() {
@@ -422,6 +425,7 @@ impl App {
             NowTab::Lyrics => self.lyrics_view(ui, t),
             NowTab::Queue => self.queue_list(ui),
             NowTab::Set => self.set_tab(ui, t, acts),
+            NowTab::Versions => self.versions_body(ui, t, acts),
             NowTab::Related => {
                 let state = self.now.related.take();
                 egui::ScrollArea::vertical()

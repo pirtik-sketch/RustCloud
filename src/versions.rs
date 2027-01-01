@@ -200,15 +200,13 @@ fn plain(w: &str) -> bool {
         )
 }
 
-/// Aday aynı şarkı mı: adı geçmeli; ad kısaysa sanatçısı da
+/// Aday aynı şarkı mı: adı geçmeli; ad kısaysa sanatçısı da. "Şarkı - Sanatçı" diye yazılmışsa ikisi yer değiştirir.
 fn same_song(base: &str, artist: &str, c: &Track) -> bool {
     let title = norm(c.title());
-    if !has(&title, base) {
-        return false;
-    }
     let by = format!("{title} {}", norm(c.artist()));
     let known = artist.split(' ').any(|w| !plain(w) && has(&by, w));
-    known || base.split(' ').count() >= 4
+    let swapped = artist.split(' ').any(|w| !plain(w)) && has(&title, artist) && has(&by, base);
+    swapped || has(&title, base) && (known || base.split(' ').count() >= 4)
 }
 
 /// Bulunanları hâllerine göre kümele; `want`ın kendisi, çalınamayanlar ve tekrarlar elenir
@@ -379,6 +377,16 @@ mod tests {
                 (Kind::Remix, vec![7])
             ]
         );
+        // "Şarkı - Sanatçı" düzeninde yazılmış olandan da aslı bulunur
+        let turned = t(9, "Gece Treni - Defne Kara (sped up)", "hızlı şarkılar", 5);
+        let g = group(
+            &turned,
+            vec![
+                t(2, "Gece Treni", "Defne Kara", 900),
+                t(5, "Gece Treni", "başkası", 1),
+            ],
+        );
+        assert_eq!((g.len(), g[0].0, g[0].1[0].id), (1, Kind::Original, 2));
         let q = queries(&t(1, "Gece Treni (slowed)", "Defne Kara", 0));
         assert_eq!(q[0], "defne kara gece treni");
         assert!(q.contains(&"defne kara gece treni remix".to_owned()) && q.len() == 8);

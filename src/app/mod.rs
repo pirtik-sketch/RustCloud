@@ -55,6 +55,7 @@ mod themes_ui;
 mod tidy;
 mod together;
 mod trackpage;
+mod versionsview;
 mod wakeup;
 mod whatsnew;
 mod widgets;
@@ -189,6 +190,8 @@ enum Msg {
     },
     /// kayıttan çalınacak şarkılar (sıranın adı, şarkılar)
     PlayMany(String, Res<Vec<Track>>),
+    /// şarkının diğer hâlleri bulundu
+    Versions(u64, Res<Vec<(crate::versions::Kind, Vec<Track>)>>),
     /// listeye yapıştırılan bağlantılardan gelenler, açılamayanların sayısı
     Pasted {
         id: u64,
@@ -716,6 +719,8 @@ pub struct App {
     tidy: tidy::Tidy,
     /// kendini yenileyen listeler
     ruled: rulesui::Ruled,
+    /// şarkının slowed, remix, canlı… hâlleri
+    versions: versionsview::Versions,
     /// anılar ve rozetler
     story: story::Story,
     /// şarkı notları
@@ -952,6 +957,7 @@ impl App {
             quiz: quiz::Quiz::default(),
             tidy: tidy::Tidy::default(),
             ruled: rulesui::Ruled::default(),
+            versions: versionsview::Versions::default(),
             story: story::Story::default(),
             book: notesui::NoteBook::load(),
             ducker: None,
@@ -2853,6 +2859,7 @@ impl App {
                     self.refresh_rules(None);
                 }
                 Msg::PlayMany(name, res) => self.play_many(name, res),
+                Msg::Versions(id, res) => self.versions_ready(id, res),
                 Msg::Pasted { id, list, bad } => self.pasted(id, list, bad),
                 Msg::RuleTracks(ids, res) => self.rule_tracks(ids, res),
                 Msg::RecapTracks { year, save, res } => self.recap_ready(year, save, res),
@@ -3809,6 +3816,7 @@ impl eframe::App for App {
             self.theme_editor_window(ctx);
             self.importer_window(ctx);
             self.other_window(ctx);
+            self.versions_window(ctx);
             self.alarm_window(ctx);
             self.whats_new_window(ctx);
             self.own_sounds_window(ctx);

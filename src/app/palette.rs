@@ -164,6 +164,15 @@ impl App {
                 Cmd::Now(NowTab::Comments),
             );
             add(
+                Icon::Repost,
+                t!(
+                    "Diğer hâlleri: slowed, remix, canlı",
+                    "Other versions: slowed, remix, live"
+                ),
+                "versions sped up akustik acoustic cover enstrümantal instrumental",
+                Cmd::Now(NowTab::Versions),
+            );
+            add(
                 Icon::Info,
                 t!("Çalanın sayfası", "Page of the playing track"),
                 "",

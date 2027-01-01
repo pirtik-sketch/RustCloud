@@ -71,6 +71,8 @@ pub(super) enum Act {
     ForgetPlace(u64),
     /// bilgisayardaki dosyayı klasöründe göster
     Reveal(Track),
+    /// slowed, remix, canlı… yüklemeleri
+    Versions(Track),
     /// çalınamayan parçanın herkese açık yüklemeleri
     FindOther(Track),
 }
@@ -172,6 +174,7 @@ impl App {
                 Act::ExportLocal(id) => self.export_local(id),
                 Act::PickCover(id) => self.pick(crate::files::Pick::Cover(id)),
                 Act::DropCover(id) => self.change_cover(id, None),
+                Act::Versions(t) => self.open_versions(&t),
                 Act::FindOther(t) => self.find_other(&t, super::otherview::Why::Show),
                 Act::Reveal(t) => {
                     if let Some(p) = crate::files::path_of(&t) {
@@ -1347,6 +1350,16 @@ impl App {
                 ui,
                 t!("En güzel yerini dinle", "Hear the best part"),
                 Act::Peek(t.clone()),
+            );
+        }
+        if !t.is_file() {
+            item(
+                ui,
+                t!(
+                    "Diğer hâlleri (slowed, remix…)",
+                    "Other versions (slowed, remix…)"
+                ),
+                Act::Versions(t.clone()),
             );
         }
         if crate::other::needed(t) {
