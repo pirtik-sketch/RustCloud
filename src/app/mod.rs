@@ -225,6 +225,12 @@ enum Msg {
         id: u64,
         res: Res<Box<crate::highlight::Highlight>>,
     },
+    /// sözü tamamla: hazır soru ve bakılmayan şarkılar
+    QuizLine {
+        seq: u64,
+        round: Option<Box<quiz::Round>>,
+        rest: Vec<Track>,
+    },
     /// kaydırarak keşfet: bir kartın sesi
     Swipe {
         id: u64,
@@ -2793,6 +2799,7 @@ impl App {
                 Msg::Picked(what, res) => self.picked(what, res),
                 Msg::Opened(what, list) => self.opened(&what, list),
                 Msg::Output(to) => self.output_changed(to),
+                Msg::QuizLine { seq, round, rest } => self.quiz_line_ready(seq, round, rest),
                 Msg::Swipe { id, res } => self.swipe_ready(id, res),
                 Msg::SwipeMore(lists) => self.swipe_found(lists),
                 Msg::Suggestions { list, round, lists } => self.suggestions_ready(list, round, lists),

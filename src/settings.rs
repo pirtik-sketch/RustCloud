@@ -158,6 +158,9 @@ pub struct Settings {
     /// şarkı bilmecedeki en yüksek puan ve en uzun seri
     pub quiz_best: u32,
     pub quiz_streak: u32,
+    /// aynısı sözü tamamlada
+    pub line_best: u32,
+    pub line_streak: u32,
     /// kaydırarak keşfette bölüm bitince sıradaki karta geçsin
     pub swipe_auto: bool,
     /// ana sayfada keşfet satırı
@@ -296,6 +299,8 @@ impl Default for Settings {
             card_hide: true,
             quiz_best: 0,
             quiz_streak: 0,
+            line_best: 0,
+            line_streak: 0,
             swipe_auto: true,
             home_fun: true,
             eq_user: Vec::new(),

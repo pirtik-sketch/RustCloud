@@ -1,11 +1,14 @@
-//! Rust, app/quiz.rs, şarkı bilmece — beğendiğin (ya da listendeki) şarkılardan birinin 1 saniyesi çalar; bilemezsen
-//! biraz daha uzar. Dört şık, on soru, seri ve rekor. Yalnızca sorulan bölümün sesi indirilir (highlight.rs).
+//! Rust, app/quiz.rs, şarkı bilmece — iki oyun: beğendiğin (ya da listendeki) şarkılardan birinin 1 saniyesi çalar,
+//! bilemezsen biraz daha uzar; ya da şarkı bir satırdan önce susar, devamını bulursun (blank.rs). Dört şık, on soru,
+//! seri ve rekor. Yalnızca sorulan bölümün sesi indirilir (highlight.rs). Telefonlarla yarış: race.rs
 
 use super::pages::Act;
 use super::widgets::{self, one_line};
 use super::{App, Msg, Page, View};
+use crate::blank;
 use crate::highlight::{self, Highlight};
 use crate::icons::{self, Icon};
+use crate::lyrics;
 use crate::sc::{Res, Track};
 use crate::theme;
 use crate::util::next_rand;
@@ -15,11 +18,26 @@ use std::sync::atomic::AtomicBool;
 /// Her denemede kaç saniye çalar ve bilince kaç puan
 const STEPS: [f64; 5] = [1.0, 2.0, 4.0, 8.0, highlight::LEN];
 const POINTS: [u32; 5] = [100, 80, 60, 40, 20];
-const ROUNDS: usize = 10;
+/// Sözü tamamlada kaçıncı denemede kaç puan
+const LINE_POINTS: [u32; 3] = [100, 50, 20];
+/// Cevap belli olunca söylenen satır bu kadar çalar, sn
+const SUNG: f64 = 6.0;
+pub(super) const ROUNDS: usize = 10;
+/// Zamanlı sözü olan şarkı ararken bir seferde bakılan şarkı sayısı
+const TRIES: usize = 5;
 /// Sorulacak şarkının süresi, ms: kısa sesler ve uzun setler sorulmaz
 const LENGTH: std::ops::Range<u64> = 45_000..15 * 60_000;
 const GREEN: Color32 = Color32::from_rgb(48, 178, 92);
 const RED: Color32 = Color32::from_rgb(214, 64, 58);
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub(super) enum Kind {
+    /// kısa bir anından şarkıyı bil
+    #[default]
+    Name,
+    /// sözü tamamla
+    Line,
+}
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum Source {
@@ -41,6 +59,7 @@ enum Stage {
 #[derive(Default)]
 pub(super) struct Quiz {
     stage: Stage,
+    kind: Kind,
     source: Source,
     /// en bilinen yeri yerine başı çalsın
     intro: bool,
@@ -52,12 +71,30 @@ pub(super) struct Quiz {
     resume: bool,
     /// bu oyunda rekor kırıldı
     record: bool,
+    /// zamanlı sözü olan şarkı çıkmadı
+    wordless: bool,
 }
 
-struct Round {
-    track: Track,
-    options: Vec<Track>,
-    clip: Option<Highlight>,
+pub(super) struct Choice {
+    pub title: String,
+    /// sanatçı; sözde boş
+    pub sub: String,
+}
+
+/// Sözü tamamla sorusu
+pub(super) struct Cut {
+    /// susulan an, bölümün başından sn
+    pub at: f64,
+    /// susmadan önceki satırlar ve söylendikleri saniye
+    pub before: Vec<(f64, String)>,
+}
+
+pub(super) struct Round {
+    pub track: Track,
+    pub choices: Vec<Choice>,
+    pub right: usize,
+    pub cut: Option<Cut>,
+    pub clip: Option<Highlight>,
     asked: bool,
     failed: bool,
     /// kaçıncı uzunluk (STEPS)
@@ -72,7 +109,11 @@ struct Round {
 
 #[derive(Default)]
 struct Game {
+    kind: Kind,
     rounds: Vec<Round>,
+    /// soru sayısı; sözü tamamlada sorular oynandıkça hazırlanır
+    total: usize,
+    waiting: usize,
     /// sesi alınamayan sorunun yerine geçecekler
     spare: Vec<Track>,
     /// şıklar için bütün şarkılar
@@ -115,13 +156,27 @@ pub(super) fn shuffled(mut v: Vec<Track>, rng: &mut u64) -> Vec<Track> {
 
 impl Round {
     /// Doğru cevap ve havuzdan üç yanlış, karışık sırada
-    fn new(track: Track, pool: &[Track], rng: &mut u64) -> Self {
+    pub fn new(track: Track, pool: &[Track], rng: &mut u64) -> Self {
         let others: Vec<Track> = pool.iter().filter(|t| t.id != track.id).cloned().collect();
         let mut options: Vec<Track> = shuffled(others, rng).into_iter().take(3).collect();
-        options.push(track.clone());
+        let right = (next_rand(rng) % (options.len() as u64 + 1)) as usize;
+        options.insert(right, track.clone());
+        let choice = |t: &Track| Choice {
+            title: t.title().to_owned(),
+            sub: t.artist().to_owned(),
+        };
+        Self {
+            choices: options.iter().map(choice).collect(),
+            ..Self::bare(track, right)
+        }
+    }
+
+    fn bare(track: Track, right: usize) -> Self {
         Self {
             track,
-            options: shuffled(options, rng),
+            choices: Vec::new(),
+            right,
+            cut: None,
             clip: None,
             asked: false,
             failed: false,
@@ -133,13 +188,73 @@ impl Round {
     }
 }
 
+/// Sıradaki şarkılardan zamanlı sözü ve sorulacak satırı olan ilkini bul, sesini getir.
+/// Dönen liste bakılmayanlar: bir sonraki soruda kullanılır
+pub(super) fn line_round(
+    sc: &crate::sc::Sc,
+    mut from: Vec<Track>,
+    normalize: bool,
+    now: i64,
+    mut rng: u64,
+) -> (Option<Box<Round>>, Vec<Track>) {
+    while !from.is_empty() {
+        let t = from.remove(0);
+        let Ok(st) = lyrics::load(sc, &t, now) else {
+            continue;
+        };
+        let Some(l) = st.lyrics.as_ref().filter(|l| l.synced && !l.instrumental) else {
+            continue;
+        };
+        let Some(b) = blank::pick(&l.lines, &mut rng) else {
+            continue;
+        };
+        let secs = |ms: u64| st.track_ms(ms) as f64 / 1000.0;
+        let start = (secs(l.lines[b.from].ms) - 0.3).max(0.0);
+        let at = secs(l.lines[b.line].ms) - 0.15 - start;
+        if secs(l.lines[b.line].ms) + 2.0 > t.duration_ms() as f64 / 1000.0 || at < 3.0 {
+            continue;
+        }
+        let never = AtomicBool::new(false);
+        let Ok(h) = highlight::fetch(sc, &t, Some(start), at + SUNG, normalize, &never) else {
+            continue;
+        };
+        let before = l.lines[b.from..b.line]
+            .iter()
+            .filter(|x| !x.text.trim().is_empty())
+            .map(|x| (secs(x.ms) - start, x.text.trim().to_owned()))
+            .collect();
+        let choice = |text: String| Choice {
+            title: text,
+            sub: String::new(),
+        };
+        let round = Round {
+            choices: b.choices.into_iter().map(choice).collect(),
+            cut: Some(Cut { at, before }),
+            clip: Some(h),
+            asked: true,
+            ..Round::bare(t, b.right)
+        };
+        return (Some(Box::new(round)), from);
+    }
+    (None, from)
+}
+
 impl Game {
-    fn new(pool: Vec<Track>, rng: &mut u64) -> Self {
+    fn new(kind: Kind, pool: Vec<Track>, rng: &mut u64) -> Self {
         let mut order = shuffled(pool.clone(), rng);
-        let spare = order.split_off(order.len().min(ROUNDS));
-        let rounds = order.into_iter().map(|t| Round::new(t, &pool, rng)).collect();
+        let total = order.len().min(ROUNDS);
+        let (rounds, spare) = match kind {
+            Kind::Name => {
+                let spare = order.split_off(total);
+                let rounds = order.into_iter().map(|t| Round::new(t, &pool, rng)).collect();
+                (rounds, spare)
+            }
+            Kind::Line => (Vec::new(), order),
+        };
         Self {
+            kind,
             rounds,
+            total,
             spare,
             pool,
             ..Self::default()
@@ -156,15 +271,25 @@ impl Game {
         if r.done.is_some() || !r.heard || r.wrong.contains(&k) {
             return None;
         }
-        let right = r.options.get(k)?.id == r.track.id;
+        if k >= r.choices.len() {
+            return None;
+        }
+        let right = k == r.right;
         if right {
             r.done = Some(true);
-            self.score += POINTS[r.step];
+            self.score += match self.kind {
+                Kind::Name => POINTS[r.step],
+                Kind::Line => LINE_POINTS[r.wrong.len().min(2)],
+            };
             self.streak += 1;
             self.best_streak = self.best_streak.max(self.streak);
         } else {
             r.wrong.push(k);
-            self.longer();
+            match self.kind {
+                Kind::Name => self.longer(),
+                Kind::Line if r.wrong.len() > 2 => self.give_up(),
+                Kind::Line => {}
+            }
         }
         Some(right)
     }
@@ -177,9 +302,15 @@ impl Game {
         if r.done.is_some() {
             return;
         }
-        if r.step + 1 < STEPS.len() && r.wrong.len() < 3 {
+        if r.step + 1 < STEPS.len() && r.wrong.len() < 3 && self.kind == Kind::Name {
             r.step += 1;
         } else {
+            self.give_up();
+        }
+    }
+
+    fn give_up(&mut self) {
+        if let Some(r) = self.rounds.get_mut(self.at) {
             r.done = Some(false);
             self.streak = 0;
         }
@@ -204,7 +335,15 @@ impl App {
         self.navigate(Page::simple(View::Quiz));
     }
 
-    fn quiz_pool(&self, from: Source) -> Vec<Track> {
+    pub(super) fn open_line_game(&mut self) {
+        self.open_quiz();
+        if self.quiz.stage != Stage::Asking {
+            self.quiz.stage = Stage::Setup;
+            self.quiz.kind = Kind::Line;
+        }
+    }
+
+    pub(super) fn quiz_pool(&self, from: Source) -> Vec<Track> {
         match from {
             Source::Likes => askable(self.likes_head(usize::MAX)),
             Source::History => askable(self.history.iter().cloned()),
@@ -222,14 +361,64 @@ impl App {
             return;
         }
         let q = &mut self.quiz;
-        q.game = Game::new(pool, &mut self.rng);
+        q.game = Game::new(q.kind, pool, &mut self.rng);
         q.stage = Stage::Asking;
-        q.record = false;
+        (q.record, q.wordless) = (false, false);
         q.seq += 1;
         q.resume |= self.pstat.active && !self.pstat.paused;
         self.player.pause();
-        self.quiz_fetch(0);
-        self.quiz_fetch(1);
+        self.quiz_ahead();
+    }
+
+    /// Sıradaki iki soruyu hazırla
+    fn quiz_ahead(&mut self) {
+        let at = self.quiz.game.at;
+        if self.quiz.game.kind == Kind::Name {
+            self.quiz_fetch(at);
+            self.quiz_fetch(at + 1);
+            return;
+        }
+        loop {
+            let g = &mut self.quiz.game;
+            let have = g.rounds.len() + g.waiting;
+            if have >= g.total.min(at + 3) || g.spare.is_empty() {
+                return;
+            }
+            let from = g.spare.split_off(g.spare.len().saturating_sub(TRIES));
+            g.waiting += 1;
+            let (sc, normalize, seq) = (self.sc.clone(), self.settings.normalize, self.quiz.seq);
+            let (now, rng) = (super::pages::now_unix(), next_rand(&mut self.rng) | 1);
+            self.spawn(move || {
+                let (round, rest) = line_round(&sc, from, normalize, now, rng);
+                Msg::QuizLine { seq, round, rest }
+            });
+        }
+    }
+
+    pub(super) fn quiz_line_ready(&mut self, seq: u64, round: Option<Box<Round>>, rest: Vec<Track>) {
+        if seq != self.quiz.seq || self.quiz.stage != Stage::Asking {
+            return;
+        }
+        let g = &mut self.quiz.game;
+        g.waiting -= 1;
+        g.spare.extend(rest);
+        let came = round.is_some();
+        g.rounds.extend(round.map(|r| *r));
+        if g.spare.is_empty() {
+            g.total = g.total.min(g.rounds.len() + g.waiting);
+        }
+        let (at, n, total) = (g.at, g.rounds.len(), g.total);
+        if total == 0 {
+            self.quiz.stage = Stage::Setup;
+            self.quiz.wordless = true;
+            return;
+        }
+        self.quiz_ahead();
+        if came && n == at + 1 && self.quiz.here {
+            self.quiz_play();
+        } else if at >= total {
+            self.quiz_finish();
+        }
     }
 
     /// `i`. sorunun sesini arka planda hazırla
@@ -278,15 +467,23 @@ impl App {
         };
         let Some(h) = &r.clip else { return };
         r.heard = true;
-        let len = match r.done {
-            Some(_) => highlight::LEN,
-            None => STEPS[r.step],
+        let (from, len) = match (&r.cut, r.done) {
+            (None, Some(_)) => (0.0, highlight::LEN),
+            (None, None) => (0.0, STEPS[r.step]),
+            (Some(c), None) => (0.0, c.at),
+            // cevap belli: satırın söylendiği yer
+            (Some(c), Some(_)) => ((c.at - 0.3).max(0.0), SUNG),
         };
-        self.player.peek(h.clip.clone(), h.at, len, h.gain.unwrap_or(1.0));
+        let gain = h.gain.unwrap_or(1.0);
+        self.player.peek(h.clip.clone(), h.at + from, len, gain);
     }
 
     fn quiz_pick(&mut self, k: usize) {
-        if self.quiz.game.pick(k).is_some() {
+        let Some(right) = self.quiz.game.pick(k) else {
+            return;
+        };
+        let over = self.quiz.game.round().is_some_and(|r| r.done.is_some());
+        if right || over || self.quiz.game.kind == Kind::Name {
             self.quiz_play();
         }
     }
@@ -304,23 +501,27 @@ impl App {
     }
 
     fn quiz_next(&mut self) {
-        let g = &mut self.quiz.game;
-        g.at += 1;
-        let at = g.at;
-        if at < g.rounds.len() {
-            self.quiz_fetch(at);
-            self.quiz_fetch(at + 1);
-            self.player.peek_stop();
-            self.quiz_play();
-            return;
-        }
         self.player.peek_stop();
+        self.quiz.game.at += 1;
+        if self.quiz.game.at < self.quiz.game.total {
+            self.quiz_ahead();
+            self.quiz_play();
+        } else {
+            self.quiz_finish();
+        }
+    }
+
+    fn quiz_finish(&mut self) {
         self.quiz.stage = Stage::Over;
-        let (score, streak) = (self.quiz.game.score, self.quiz.game.best_streak);
+        let g = &self.quiz.game;
         let s = &mut self.settings;
-        self.quiz.record = score > s.quiz_best;
-        s.quiz_best = s.quiz_best.max(score);
-        s.quiz_streak = s.quiz_streak.max(streak);
+        let (best, longest) = match g.kind {
+            Kind::Name => (&mut s.quiz_best, &mut s.quiz_streak),
+            Kind::Line => (&mut s.line_best, &mut s.line_streak),
+        };
+        self.quiz.record = g.score > *best;
+        *best = (*best).max(g.score);
+        *longest = (*longest).max(g.best_streak);
         self.save_settings();
     }
 
@@ -397,16 +598,19 @@ impl App {
     fn quiz_title(&self, ui: &mut egui::Ui) {
         let p = theme::p();
         ui.horizontal(|ui| {
-            let title = t!("Şarkı bilmece", "Name that song");
-            ui.label(RichText::new(title).font(theme::bold(26.0)).color(p.text));
             let s = &self.settings;
-            if s.quiz_best > 0 {
+            let (title, best, streak) = match self.quiz.kind {
+                Kind::Name => (t!("Şarkı bilmece", "Name that song"), s.quiz_best, s.quiz_streak),
+                Kind::Line => (t!("Sözü tamamla", "Finish the lyric"), s.line_best, s.line_streak),
+            };
+            ui.label(RichText::new(title).font(theme::bold(26.0)).color(p.text));
+            if best > 0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let text = tf!(
                         "Rekor {}  ·  en uzun seri {}",
                         "Best {}  ·  longest streak {}",
-                        s.quiz_best,
-                        s.quiz_streak
+                        best,
+                        streak
                     );
                     ui.label(RichText::new(text).size(13.0).color(p.secondary));
                 });
@@ -417,15 +621,39 @@ impl App {
     fn quiz_setup(&mut self, ui: &mut egui::Ui) {
         let p = theme::p();
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(t!(
+        let name = self.quiz.kind == Kind::Name;
+        let text = if name {
+            t!(
                 "Şarkının 1 saniyesi çalar, dört şıktan bilirsin. Bilemezsen biraz daha uzar ama puanı düşer.",
                 "You hear one second of a song and pick it from four. Not sure? It gets longer, for fewer points."
-            ))
-            .size(14.0)
-            .color(p.secondary),
-        );
+            )
+        } else {
+            t!(
+                "Şarkı çalar, bir satırdan hemen önce susar. Devamında ne söylediğini dört şıktan bilirsin.",
+                "The song plays and stops right before a line. Pick what comes next from four."
+            )
+        };
+        ui.label(RichText::new(text).size(14.0).color(p.secondary));
         ui.add_space(22.0);
+        ui.label(
+            RichText::new(t!("Hangi oyun?", "Which game?"))
+                .font(theme::bold(15.0))
+                .color(p.text),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (kind, name) in [
+                (Kind::Name, t!("Şarkıyı bil", "Name the song")),
+                (Kind::Line, t!("Sözü tamamla", "Finish the lyric")),
+            ] {
+                if widgets::chip(ui, name, self.quiz.kind == kind).clicked() {
+                    self.quiz.kind = kind;
+                    self.quiz.wordless = false;
+                }
+            }
+        });
+        ui.add_space(20.0);
         ui.label(
             RichText::new(t!("Şarkılar nereden gelsin?", "Which songs?"))
                 .font(theme::bold(15.0))
@@ -451,24 +679,26 @@ impl App {
                 }
             }
         });
-        ui.add_space(20.0);
-        ui.label(
-            RichText::new(t!("Neresi çalsın?", "Which part?"))
-                .font(theme::bold(15.0))
-                .color(p.text),
-        );
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (intro, name) in [
-                (false, t!("En vurucu yeri", "The best part")),
-                (true, t!("Başı", "The beginning")),
-            ] {
-                if widgets::chip(ui, name, self.quiz.intro == intro).clicked() {
-                    self.quiz.intro = intro;
+        if name {
+            ui.add_space(20.0);
+            ui.label(
+                RichText::new(t!("Neresi çalsın?", "Which part?"))
+                    .font(theme::bold(15.0))
+                    .color(p.text),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (intro, name) in [
+                    (false, t!("En vurucu yeri", "The best part")),
+                    (true, t!("Başı", "The beginning")),
+                ] {
+                    if widgets::chip(ui, name, self.quiz.intro == intro).clicked() {
+                        self.quiz.intro = intro;
+                    }
                 }
-            }
-        });
+            });
+        }
         ui.add_space(26.0);
         let n = self.quiz_pool(self.quiz.source).len();
         if n < 4 {
@@ -503,24 +733,20 @@ impl App {
             let text = tf!("{} şarkıdan {} soru", "{} songs, {} questions", n, n.min(ROUNDS));
             ui.label(RichText::new(text).size(13.0).color(p.secondary));
         });
+        if self.quiz.wordless {
+            ui.add_space(14.0);
+            let text = t!(
+                "Bu şarkılarda zamanlı sözü olan çıkmadı. Başka bir kaynak dene.",
+                "None of these songs have timed lyrics. Try another source."
+            );
+            ui.label(RichText::new(text).size(13.5).color(p.accent));
+        }
     }
 
     fn quiz_ask(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = theme::p();
         let g = &self.quiz.game;
-        let (at, n, score, streak) = (g.at, g.rounds.len(), g.score, g.streak);
-        let Some(r) = g.round() else { return };
-        let (track, step, done) = (r.track.clone(), r.step, r.done);
-        let (ready, heard, failed) = (r.clip.is_some(), r.heard, r.failed);
-        let options: Vec<(Track, bool)> = r
-            .options
-            .iter()
-            .enumerate()
-            .map(|(k, t)| (t.clone(), r.wrong.contains(&k)))
-            .collect();
-        let start = r.clip.as_ref().map_or(0.0, |h| h.at);
-        let sounding = self.pstat.peek.map(|(_, pos)| (pos - start).max(0.0));
-
+        let (at, n, score, streak) = (g.at, g.total, g.score, g.streak);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let text = tf!("Soru {} / {}", "Question {} of {}", at + 1, n);
@@ -535,8 +761,72 @@ impl App {
             });
         });
         ui.add_space(16.0);
+        let Some(r) = self.quiz.game.round() else {
+            // sözü tamamla: uygun şarkı aranıyor
+            ui.add_space(120.0);
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Spinner::new().size(26.0));
+                ui.add_space(10.0);
+                let text = t!(
+                    "Sözleri olan bir şarkı aranıyor…",
+                    "Looking for a song with lyrics…"
+                );
+                ui.label(RichText::new(text).color(p.secondary));
+            });
+            return;
+        };
+        let (track, step, done) = (r.track.clone(), r.step, r.done);
+        let (ready, heard, failed) = (r.clip.is_some(), r.heard, r.failed);
+        let (right, tries) = (r.right, r.wrong.len());
+        let choices: Vec<(String, String, bool)> = r
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(k, c)| (c.title.clone(), c.sub.clone(), r.wrong.contains(&k)))
+            .collect();
+        let start = r.clip.as_ref().map_or(0.0, |h| h.at);
+        let sounding = self.pstat.peek.map(|(_, pos)| (pos - start).max(0.0));
+        let line = r.cut.is_some();
+        if line {
+            self.line_stage(ui, sounding);
+        } else {
+            self.name_stage(ui, &track, step, done, ready, sounding);
+        }
+        ui.add_space(12.0);
 
-        // kapak: cevap belli olana dek gizli
+        if failed {
+            ui.vertical_centered(|ui| {
+                let text = t!(
+                    "Bu şarkının sesi alınamadı.",
+                    "This song's audio couldn't be fetched."
+                );
+                ui.label(RichText::new(text).color(p.secondary));
+                ui.add_space(8.0);
+                if widgets::accent_button(ui, t!("Sıradaki", "Next")).clicked() {
+                    self.quiz_next();
+                }
+            });
+            return;
+        }
+        let cols = if line { 1 } else { 2 };
+        if let Some(k) = draw_choices(ui, &choices, right, done.is_some(), heard, cols) {
+            self.quiz_pick(k);
+        }
+        ui.add_space(16.0);
+        self.quiz_foot(ui, acts, &track, step, tries, at + 1 == n);
+    }
+
+    /// Kapak (cevap belli olana dek gizli) ve kaç saniye dinlendiği
+    fn name_stage(
+        &mut self,
+        ui: &mut egui::Ui,
+        track: &Track,
+        step: usize,
+        done: Option<bool>,
+        ready: bool,
+        sounding: Option<f64>,
+    ) {
+        let p = theme::p();
         let room = ui.ctx().screen_rect().height() - 560.0;
         let side = room.clamp(120.0, 220.0);
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), side), Sense::hover());
@@ -616,78 +906,23 @@ impl App {
                 );
             }
         }
-        ui.add_space(12.0);
+    }
 
-        if failed {
-            ui.vertical_centered(|ui| {
-                let text = t!(
-                    "Bu şarkının sesi alınamadı.",
-                    "This song's audio couldn't be fetched."
-                );
-                ui.label(RichText::new(text).color(p.secondary));
-                ui.add_space(8.0);
-                if widgets::accent_button(ui, t!("Sıradaki", "Next")).clicked() {
-                    self.quiz_next();
-                }
-            });
-            return;
-        }
-
-        // şıklar
-        let gap = 10.0;
-        let w = ui.available_width();
-        let cols = if w > 520.0 { 2 } else { 1 };
-        let bw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let bh = 58.0;
-        let rows = options.len().div_ceil(cols);
-        let area = vec2(w, rows as f32 * (bh + gap) - gap);
-        let (r0, _) = ui.allocate_exact_size(area, Sense::hover());
-        let mut picked = None;
-        for (k, (t, wrong)) in options.iter().enumerate() {
-            let min = r0.min + vec2((k % cols) as f32 * (bw + gap), (k / cols) as f32 * (bh + gap));
-            let r = Rect::from_min_size(min, vec2(bw, bh));
-            let right = done.is_some() && t.id == track.id;
-            let live = heard && done.is_none() && !wrong;
-            let resp = ui.interact(r, ui.id().with(("quiz_opt", k)), Sense::click());
-            let fill = if right {
-                theme::mix(p.bg, GREEN, 0.45)
-            } else if *wrong {
-                theme::mix(p.bg, RED, 0.28)
-            } else if live && resp.hovered() {
-                p.surface_hi
-            } else {
-                p.surface
-            };
-            ui.painter().rect_filled(r, theme::r(4.0, 14.0), fill);
-            let dim = done.is_some() && !right || *wrong || !heard;
-            let fg = if dim { p.secondary } else { p.text };
-            let badge = Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(24.0, 24.0));
-            if right || *wrong {
-                let icon = if right { Icon::Check } else { Icon::Close };
-                icons::paint(ui.painter(), icon, badge.shrink(5.0), p.text);
-            } else {
-                ui.painter()
-                    .circle_stroke(badge.center(), 11.5, Stroke::new(1.2_f32, p.faint));
-                let n = (k + 1).to_string();
-                ui.painter()
-                    .text(badge.center(), Align2::CENTER_CENTER, n, theme::bold(12.0), fg);
-            }
-            let tw = r.width() - 62.0;
-            let g = one_line(ui, t.title(), theme::bold(14.0), fg, tw);
-            ui.painter().galley(pos2(r.left() + 48.0, r.top() + 11.0), g, fg);
-            let g = one_line(ui, t.artist(), theme::regular(12.5), p.secondary, tw);
-            ui.painter()
-                .galley(pos2(r.left() + 48.0, r.top() + 31.0), g, p.secondary);
-            if live && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                picked = Some(k);
-            }
-        }
-        if let Some(k) = picked {
-            self.quiz_pick(k);
-        }
-        ui.add_space(16.0);
-
-        // alt satır
+    /// Alttaki düğmeler: daha uzun dinle, bilemedim, sıradaki
+    fn quiz_foot(
+        &mut self,
+        ui: &mut egui::Ui,
+        acts: &mut Vec<Act>,
+        track: &Track,
+        step: usize,
+        tries: usize,
+        last: bool,
+    ) {
+        let p = theme::p();
+        let (done, ready, line) = match self.quiz.game.round() {
+            Some(r) => (r.done, r.clip.is_some(), r.cut.is_some()),
+            None => return,
+        };
         ui.vertical_centered(|ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -695,7 +930,6 @@ impl App {
                     |ui: &mut egui::Ui, w: f32| ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
                 if done.is_some() {
                     middle(ui, 330.0);
-                    let last = at + 1 == n;
                     let label = if last {
                         t!("Sonucu gör (Enter)", "See the result (Enter)")
                     } else {
@@ -721,6 +955,26 @@ impl App {
                     ui.spinner();
                     let text = t!("Hazırlanıyor…", "Getting ready…");
                     ui.label(RichText::new(text).color(p.secondary));
+                } else if line {
+                    middle(ui, 300.0);
+                    if widgets::pill(ui, t!("Yeniden dinle", "Listen again"), false)
+                        .on_hover_text(t!("Boşluk", "Space"))
+                        .clicked()
+                    {
+                        self.quiz_play();
+                    }
+                    if widgets::pill(ui, t!("Bilemedim", "I give up"), false)
+                        .on_hover_text(t!("Enter", "Enter"))
+                        .clicked()
+                    {
+                        self.quiz_longer();
+                    }
+                    let text = tf!(
+                        "bilirsen {} puan",
+                        "{} points if right",
+                        LINE_POINTS[tries.min(2)]
+                    );
+                    ui.label(RichText::new(text).size(13.0).color(p.secondary));
                 } else {
                     middle(ui, 250.0);
                     let next = STEPS.get(step + 1);
@@ -741,10 +995,110 @@ impl App {
         });
     }
 
+    /// Sözü tamamla: kapak, şarkının adı ve söylendikçe yanan satırlar; sonuncusu boş
+    fn line_stage(&mut self, ui: &mut egui::Ui, sounding: Option<f64>) {
+        let p = theme::p();
+        let Some(r) = self.quiz.game.round() else { return };
+        let Some(cut) = &r.cut else { return };
+        let (track, done) = (r.track.clone(), r.done);
+        let answer = r.choices[r.right].title.clone();
+        // dururken hepsi okunmuş sayılır
+        let now = sounding.unwrap_or(f64::MAX);
+        let skip = cut.before.len().saturating_sub(3);
+        let before: Vec<(f64, String)> = cut.before[skip..].to_vec();
+        let frac = sounding
+            .filter(|_| done.is_none())
+            .map(|s| (s / cut.at).clamp(0.0, 1.0) as f32);
+
+        ui.horizontal(|ui| {
+            let (art, resp) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::click());
+            let tex = track.art_url("t120x120").and_then(|u| self.art_tex(&u));
+            widgets::art(ui, art, tex, track.id, 2.0, false);
+            if resp.hovered() {
+                let rad = widgets::art_radius(art, 2.0);
+                ui.painter().rect_filled(art, rad, Color32::from_black_alpha(120));
+                let icon = Rect::from_center_size(art.center(), vec2(16.0, 16.0));
+                icons::paint(ui.painter(), Icon::Play, icon, Color32::WHITE);
+            }
+            if resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(t!("Yeniden dinle (Boşluk)", "Listen again (Space)"))
+                .clicked()
+            {
+                self.quiz_play();
+            }
+            ui.add_space(6.0);
+            let w = ui.available_width();
+            let (r, _) = ui.allocate_exact_size(vec2(w, 54.0), Sense::hover());
+            let g = one_line(ui, track.title(), theme::bold(17.0), p.text, w);
+            ui.painter().galley(r.min + vec2(0.0, 6.0), g, p.text);
+            let g = one_line(ui, track.artist(), theme::regular(14.0), p.secondary, w);
+            ui.painter().galley(r.min + vec2(0.0, 30.0), g, p.secondary);
+        });
+        ui.add_space(10.0);
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+        ui.painter().rect_filled(bar, 2.0, p.surface_hi);
+        if let Some(f) = frac {
+            let fill = Rect::from_min_size(bar.min, vec2(bar.width() * f, bar.height()));
+            ui.painter().rect_filled(fill, 2.0, p.accent);
+        }
+        if sounding.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        ui.add_space(14.0);
+        let size = if ui.ctx().screen_rect().height() > 700.0 {
+            22.0
+        } else {
+            18.0
+        };
+        let lit = before.iter().rposition(|(at, _)| *at <= now);
+        for (k, (_, text)) in before.iter().enumerate() {
+            let c = match lit {
+                Some(i) if i == k => p.text,
+                Some(i) if k < i => p.secondary,
+                _ => p.faint,
+            };
+            let g = ui
+                .painter()
+                .layout(text.clone(), theme::bold(size), c, ui.available_width());
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            ui.painter().galley(r.min, g, c);
+        }
+        if done.is_some() {
+            let c = theme::mix(GREEN, p.text, 0.25);
+            let g = ui
+                .painter()
+                .layout(answer, theme::bold(size), c, ui.available_width());
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            ui.painter().galley(r.min, g, c);
+        } else {
+            // boş kalan satır
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), size + 7.0), Sense::hover());
+            let over = sounding.is_none();
+            let pulse = (ui.input(|i| i.time) * 3.0).sin() as f32 * 0.5 + 0.5;
+            let c = if over {
+                theme::mix(p.faint, p.accent, 0.4 + 0.6 * pulse)
+            } else {
+                p.faint
+            };
+            let mut x = r.left();
+            for w in [58.0, 34.0, 76.0, 46.0] {
+                let word = Rect::from_min_size(pos2(x, r.bottom() - 7.0), vec2(w, 4.0));
+                ui.painter().rect_filled(word, 2.0, c);
+                x += w + 10.0;
+            }
+            if over {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+
     fn quiz_over(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
         let p = theme::p();
         let g = &self.quiz.game;
-        let (score, right, n, streak) = (g.score, g.right(), g.rounds.len(), g.best_streak);
+        let (score, right, n, streak) = (g.score, g.right(), g.total, g.best_streak);
         let list: Vec<(Track, bool)> = g
             .rounds
             .iter()
@@ -812,6 +1166,75 @@ impl App {
     }
 }
 
+/// Dört şık; tıklananın sırası döner
+fn draw_choices(
+    ui: &mut egui::Ui,
+    choices: &[(String, String, bool)],
+    answer: usize,
+    over: bool,
+    heard: bool,
+    cols: usize,
+) -> Option<usize> {
+    let p = theme::p();
+    let gap = 10.0;
+    let w = ui.available_width();
+    let cols = if w > 520.0 { cols } else { 1 };
+    let bw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+    let bh = if choices.iter().all(|c| c.1.is_empty()) {
+        46.0
+    } else {
+        58.0
+    };
+    let rows = choices.len().div_ceil(cols);
+    let area = vec2(w, rows as f32 * (bh + gap) - gap);
+    let (r0, _) = ui.allocate_exact_size(area, Sense::hover());
+    let mut picked = None;
+    for (k, (title, sub, wrong)) in choices.iter().enumerate() {
+        let min = r0.min + vec2((k % cols) as f32 * (bw + gap), (k / cols) as f32 * (bh + gap));
+        let r = Rect::from_min_size(min, vec2(bw, bh));
+        let right = over && k == answer;
+        let live = heard && !over && !wrong;
+        let resp = ui.interact(r, ui.id().with(("quiz_opt", k)), Sense::click());
+        let fill = if right {
+            theme::mix(p.bg, GREEN, 0.45)
+        } else if *wrong {
+            theme::mix(p.bg, RED, 0.28)
+        } else if live && resp.hovered() {
+            p.surface_hi
+        } else {
+            p.surface
+        };
+        ui.painter().rect_filled(r, theme::r(4.0, 14.0), fill);
+        let dim = over && !right || *wrong || !heard;
+        let fg = if dim { p.secondary } else { p.text };
+        let badge = Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(24.0, 24.0));
+        if right || *wrong {
+            let icon = if right { Icon::Check } else { Icon::Close };
+            icons::paint(ui.painter(), icon, badge.shrink(5.0), p.text);
+        } else {
+            ui.painter()
+                .circle_stroke(badge.center(), 11.5, Stroke::new(1.2_f32, p.faint));
+            let n = (k + 1).to_string();
+            ui.painter()
+                .text(badge.center(), Align2::CENTER_CENTER, n, theme::bold(12.0), fg);
+        }
+        let (x, tw) = (r.left() + 48.0, r.width() - 62.0);
+        let g = one_line(ui, title, theme::bold(14.0), fg, tw);
+        if sub.is_empty() {
+            let y = r.center().y - g.size().y / 2.0;
+            ui.painter().galley(pos2(x, y), g, fg);
+        } else {
+            ui.painter().galley(pos2(x, r.top() + 11.0), g, fg);
+            let g = one_line(ui, sub, theme::regular(12.5), p.secondary, tw);
+            ui.painter().galley(pos2(x, r.top() + 31.0), g, p.secondary);
+        }
+        if live && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            picked = Some(k);
+        }
+    }
+    picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -849,26 +1272,22 @@ mod tests {
     #[test]
     fn rounds_have_four_options_with_the_answer() {
         let mut rng = 7;
-        let g = Game::new(pool(25), &mut rng);
+        let g = Game::new(Kind::Name, pool(25), &mut rng);
         assert_eq!((g.rounds.len(), g.spare.len()), (ROUNDS, 15));
         for r in &g.rounds {
-            let ids: std::collections::HashSet<u64> = r.options.iter().map(|t| t.id).collect();
-            assert!(ids.len() == 4 && ids.contains(&r.track.id));
+            let names: std::collections::HashSet<&str> = r.choices.iter().map(|c| c.title.as_str()).collect();
+            assert!(names.len() == 4 && r.choices[r.right].title == r.track.title());
         }
         // cevap hep aynı yerde durmaz
-        let at = |r: &Round| r.options.iter().position(|t| t.id == r.track.id);
-        assert!(g.rounds.iter().any(|r| at(r) != at(&g.rounds[0])));
-        assert_eq!(Game::new(pool(4), &mut rng).rounds.len(), 4);
+        assert!(g.rounds.iter().any(|r| r.right != g.rounds[0].right));
+        assert_eq!(Game::new(Kind::Name, pool(4), &mut rng).rounds.len(), 4);
     }
 
     #[test]
     fn points_drop_with_every_mistake() {
         let mut rng = 3;
-        let mut g = Game::new(pool(12), &mut rng);
-        let answer = |g: &Game| {
-            let r = g.round().unwrap();
-            r.options.iter().position(|t| t.id == r.track.id).unwrap()
-        };
+        let mut g = Game::new(Kind::Name, pool(12), &mut rng);
+        let answer = |g: &Game| g.round().unwrap().right;
         let a = answer(&g);
         assert_eq!(g.pick(a), None); // dinlemeden seçilmez
         g.rounds[0].heard = true;

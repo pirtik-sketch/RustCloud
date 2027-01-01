@@ -13,6 +13,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Response, RichText, 
 pub(super) enum Fun {
     Swipe,
     Quiz,
+    Line,
     Stats,
     Recap,
     Phone,
@@ -48,6 +49,7 @@ impl App {
         match f {
             Fun::Swipe => self.open_swipe(),
             Fun::Quiz => self.open_quiz(),
+            Fun::Line => self.open_line_game(),
             Fun::Stats => self.open_stats(),
             Fun::Recap => self.open_recap(None),
             Fun::Phone => self.open_phone(0),
@@ -148,7 +150,17 @@ impl App {
 
             self.section_head(ui, t!("Oyunlar", "Games"), None);
             let quiz = self.quiz_tile();
-            self.tiles(ui, vec![quiz], 118.0, false);
+            let line = tile(
+                Fun::Line,
+                Icon::Lyrics,
+                t!("Sözü tamamla", "Finish the lyric"),
+                t!(
+                    "Şarkı susar, devamını sen bulursun",
+                    "The song stops, you find the next line"
+                ),
+                [0x0e7490, 0x22c1a4],
+            );
+            self.tiles(ui, vec![quiz, line], 118.0, false);
             ui.add_space(16.0);
 
             self.section_head(ui, t!("Senin hikâyen", "Your story"), None);

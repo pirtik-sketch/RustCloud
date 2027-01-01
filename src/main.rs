@@ -9,6 +9,7 @@ mod ambient;
 mod app;
 mod audio;
 mod beat;
+mod blank;
 mod cache;
 mod chapters;
 mod continuer;
