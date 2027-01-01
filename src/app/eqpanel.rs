@@ -108,7 +108,7 @@ impl App {
         self.sound = next;
     }
 
-    fn eq_changed(&mut self) {
+    pub(super) fn eq_changed(&mut self) {
         self.eq_touched = true;
         if !self.tune_own() {
             self.eq.set(self.settings.eq);
@@ -151,7 +151,7 @@ impl App {
     }
 
     /// Hazır ya da kullanıcı ayarını uygula; ekolayzer kapalıysa açar
-    fn eq_apply(&mut self, gains: [f32; 10], preamp: f32) {
+    pub(super) fn eq_apply(&mut self, gains: [f32; 10], preamp: f32) {
         self.settings.eq.gains_db = gains;
         self.settings.eq.preamp_db = preamp;
         self.settings.eq.enabled = true;
@@ -588,6 +588,21 @@ impl App {
             0.05,
             0.6,
             &pct,
+        );
+        let side = |v: f32| match (v * 100.0).round() as i32 {
+            0 => t!("orta", "centre").to_owned(),
+            n if n < 0 => tf!("sol %{}", "left {}%", -n),
+            n => tf!("sağ %{}", "right {}%", n),
+        };
+        slider(
+            ui,
+            t!("Denge", "Balance"),
+            t!("Sesi sola ya da sağa yaslar", "Leans the sound left or right"),
+            &mut s.balance,
+            -1.0..=1.0,
+            0.05,
+            0.0,
+            &side,
         );
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {

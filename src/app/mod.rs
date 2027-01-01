@@ -52,6 +52,7 @@ mod settings_page;
 mod sharecard;
 mod shelf;
 mod shuffle;
+mod skinview;
 mod statspage;
 mod story;
 mod suggest;
@@ -197,6 +198,8 @@ enum Msg {
     PlayMany(String, Res<Vec<Track>>),
     /// küçük arama kutusunun sonuçları
     Finder(u64, String, Res<Vec<Track>>),
+    /// ayarlardaki deri kartları: dosya, ad, resim
+    SkinPics(Vec<(String, String, egui::ColorImage)>),
     /// paylaşım kartı: kapak ve dalga formu, sözler, çizilmiş resim
     ShareParts(u64, Box<sharecard::Parts>),
     ShareLines(u64, Vec<String>),
@@ -739,6 +742,8 @@ pub struct App {
     ruled: rulesui::Ruled,
     /// şarkının slowed, remix, canlı… hâlleri
     versions: versionsview::Versions,
+    /// deri giymiş mini oynatıcı
+    deck: skinview::Deck,
     /// paylaşım kartı penceresi; geç gelenleri ayıran sayaç ve sözü istenen açılış
     share: Option<sharecard::ShareCard>,
     share_seq: u64,
@@ -1000,6 +1005,7 @@ impl App {
             tidy: tidy::Tidy::default(),
             ruled: rulesui::Ruled::default(),
             versions: versionsview::Versions::default(),
+            deck: skinview::Deck::default(),
             share: None,
             share_seq: 0,
             share_asked: Vec::new(),
@@ -1281,6 +1287,7 @@ impl App {
             }
         }
         let s = &self.settings;
+        crate::gate::balance(s.balance);
         self.player.set_normalize(s.normalize);
         self.player.set_skip_silence(s.skip_silence);
         self.player.set_pause_unplugged(s.pause_unplugged);
@@ -2912,6 +2919,7 @@ impl App {
                 }
                 Msg::PlayMany(name, res) => self.play_many(name, res),
                 Msg::Versions(id, res) => self.versions_ready(id, res),
+                Msg::SkinPics(list) => self.skin_pics(list),
                 Msg::ShareParts(seq, parts) => self.share_parts(seq, *parts),
                 Msg::ShareLines(seq, lines) => self.share_lines(seq, lines),
                 Msg::ShareCard(seq, img) => self.share_drawn(seq, img),
@@ -3426,11 +3434,10 @@ impl App {
                 minimized: true,
                 maximize: true,
             });
-            send(egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY)); // sınır kalksın
         }
+        send(egui::ViewportCommand::MaxInnerSize(egui::Vec2::INFINITY)); // hapın ve derinin sınırı kalksın
         if on {
-            send(egui::ViewportCommand::MinInnerSize(egui::vec2(320.0, 110.0)));
-            send(egui::ViewportCommand::InnerSize(egui::vec2(420.0, 110.0)));
+            self.fit_mini();
             if self.settings.mini_on_top {
                 send(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             }
@@ -3680,6 +3687,13 @@ impl App {
             self.play_loaded = (self.search_seq != seq).then_some(self.search_seq);
             return;
         }
+        if let Some(s) = what
+            .first()
+            .map(std::path::Path::new)
+            .filter(|p| skinview::is_skin(p))
+        {
+            return self.install_skin(s);
+        }
         self.spawn(move || {
             let paths: Vec<_> = what.iter().map(std::path::PathBuf::from).collect();
             Msg::Opened(what, crate::files::open(&paths))
@@ -3861,7 +3875,10 @@ impl eframe::App for App {
         } else if self.pill.is_some() {
             self.pill_view(ctx);
         } else if self.mini {
-            self.mini_view(ctx);
+            match self.skin_on() {
+                true => self.skin_view(ctx),
+                false => self.mini_view(ctx),
+            }
         } else if self.karaoke.is_some() {
             self.karaoke_view(ctx);
             self.toast(ctx);

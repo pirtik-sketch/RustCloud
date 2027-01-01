@@ -78,6 +78,7 @@ impl App {
         self.palette = None;
         self.set_mini(true); // tam pencerenin boyunu ve yerini o saklar
         for c in [
+            ViewportCommand::MaxInnerSize(Vec2::INFINITY),
             ViewportCommand::MinInnerSize(SIZE),
             ViewportCommand::InnerSize(SIZE),
             ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
@@ -134,13 +135,11 @@ impl App {
                     true => WindowLevel::AlwaysOnTop,
                     false => WindowLevel::Normal,
                 };
-                for c in [
-                    ViewportCommand::MinInnerSize(vec2(320.0, 110.0)),
-                    ViewportCommand::InnerSize(size),
-                    ViewportCommand::WindowLevel(level),
-                ] {
-                    self.ctx.send_viewport_cmd(c);
+                self.fit_mini();
+                if !self.skin_on() {
+                    self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
                 }
+                self.ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
                 if let Some(at) = at {
                     self.ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
                 }

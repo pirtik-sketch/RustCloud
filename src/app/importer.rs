@@ -1,6 +1,7 @@
 //! Rust, app/importer.rs, liste aktarma penceresi — bağlantı/metin/dosyadan şarkıları oku, SoundCloud'da eşleştir, emin
 //! olunmayanları kullanıcıya göster, yerel listeye kaydet. Ayrıca CSV dışa aktarma ve tek dosyalık yedek.
 
+use super::skinview::is_skin;
 use super::widgets::{self, one_line};
 use super::{App, Msg, View};
 use crate::icons::{self, Icon};
@@ -403,6 +404,17 @@ impl App {
             .filter_map(|f| f.path.clone())
             .filter(|p| p.is_dir() || crate::files::is_audio(p))
             .collect();
+        let skins: Vec<_> = files
+            .iter()
+            .filter_map(|f| f.path.clone())
+            .filter(|p| is_skin(p))
+            .collect();
+        for p in &skins {
+            self.install_skin(p);
+        }
+        if !skins.is_empty() {
+            return;
+        }
         let list = self.page.local.filter(|_| self.page.view == View::Tracks);
         let picture = files.iter().filter_map(|f| f.path.as_ref()).next();
         if let (Some(id), Some(p)) = (list, picture.filter(|p| crate::files::is_picture(p))) {
@@ -463,8 +475,8 @@ impl App {
             r.center(),
             Align2::CENTER_CENTER,
             t!(
-                "Bırak: müzik dosyası ya da klasörü, liste (CSV, M3U, TXT) ya da RustCloud yedeği",
-                "Drop music files or folders, a playlist (CSV, M3U, TXT) or a RustCloud backup"
+                "Bırak: müzik dosyası ya da klasörü, liste (CSV, M3U, TXT), deri (.wsz) ya da RustCloud yedeği",
+                "Drop music files or folders, a playlist (CSV, M3U, TXT), a skin (.wsz) or a RustCloud backup"
             ),
             theme::bold(22.0),
             p.text,

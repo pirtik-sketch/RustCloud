@@ -18,6 +18,10 @@ const DUCK_UP: f32 = 0.45;
 /// Çalan her şeyin çarpıldığı düzeyler (f32 bitleri); 1 = kısılmıyor
 static DUCK: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static DIM: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
+/// Sol/sağ dengesi, -1..1
+static BALANCE: AtomicU32 = AtomicU32::new(0);
+/// Dengenin yerine oturma süresi: sürgü çekilirken hışırtı olmasın
+const LEAN: f32 = 0.03;
 
 /// Müziği `to` düzeyine (0..1) yumuşakça indir ya da çıkar
 pub fn duck(to: f32) {
@@ -35,6 +39,11 @@ pub fn dim(to: f32) {
 
 pub fn dimmed() -> f32 {
     f32::from_bits(DIM.load(Relaxed))
+}
+
+/// Sol/sağ dengesi: -1 yalnız sol, 0 ortada, 1 yalnız sağ
+pub fn balance(to: f32) {
+    BALANCE.store(to.clamp(-1.0, 1.0).to_bits(), Relaxed);
 }
 
 /// Bir sink'teki kaynakların ortak kapısı
@@ -75,6 +84,8 @@ pub struct GateSource<S: Source<Item = f32>> {
     /// kısılma: şu anki düzey ve kare başına yaklaşma oranları
     duck: f32,
     duck_step: [f32; 2],
+    lean: f32,
+    lean_step: f32,
     channels: u16,
     at: u16,
 }
@@ -87,6 +98,8 @@ impl<S: Source<Item = f32>> GateSource<S> {
         Self {
             duck: ducked() * dimmed(),
             duck_step: [near(DUCK_DOWN), near(DUCK_UP)],
+            lean: f32::from_bits(BALANCE.load(Relaxed)),
+            lean_step: near(LEAN),
             up: step(OPEN),
             down: step(CLOSE),
             channels: inner.channels().max(1),
@@ -105,6 +118,13 @@ impl<S: Source<Item = f32>> GateSource<S> {
             self.duck += (to - self.duck) * self.duck_step[usize::from(to > self.duck)];
             if (self.duck - to).abs() < 1e-3 {
                 self.duck = to;
+            }
+        }
+        let to = f32::from_bits(BALANCE.load(Relaxed));
+        if self.lean != to {
+            self.lean += (to - self.lean) * self.lean_step;
+            if (self.lean - to).abs() < 1e-3 {
+                self.lean = to;
             }
         }
         let open = self.gate.open.load(Relaxed);
@@ -131,11 +151,21 @@ impl<S: Source<Item = f32>> Iterator for GateSource<S> {
         if self.at == 0 {
             self.step();
         }
+        let side = self.at;
         self.at = (self.at + 1) % self.channels;
         if self.level == 0.0 && !self.gate.open.load(Relaxed) {
             return Some(0.0);
         }
-        self.inner.next().map(|x| x * self.gain * self.duck)
+        let mut gain = self.gain * self.duck;
+        if self.lean != 0.0 && self.channels > 1 {
+            // öteki yan kısılır, yaslanılan yan olduğu gibi kalır
+            gain *= match side {
+                0 => 1.0 - self.lean.max(0.0),
+                1 => 1.0 + self.lean.min(0.0),
+                _ => 1.0,
+            };
+        }
+        self.inner.next().map(|x| x * gain)
     }
 }
 
@@ -183,6 +213,24 @@ mod tests {
         fn total_duration(&self) -> Option<Duration> {
             None
         }
+    }
+
+    #[test]
+    fn leaning_to_one_side_quiets_the_other() {
+        let gate = Gate::new(true);
+        let mut s = GateSource::new(Ones(0), gate);
+        s.lean = 0.4; // ortak ayara dokunmadan: öteki denemeler etkilenmesin
+        let (l, r) = (s.next().unwrap(), s.next().unwrap());
+        assert!((0.58..0.66).contains(&l) && r == 1.0, "{l} {r}");
+        // yerine yumuşakça oturur
+        let out: Vec<f32> = (0..400).map(|_| s.next().unwrap()).collect();
+        assert!(out
+            .chunks(2)
+            .map(|f| f[0])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .all(|w| w[1] >= w[0]));
+        assert_eq!(out[398], 1.0);
     }
 
     #[test]

@@ -125,6 +125,8 @@ pub struct Settings {
     pub reverb: f32,
     pub room: f32,
     /// 8D ses ve dönme hızı (tur/sn)
+    /// sol/sağ dengesi, -1..1
+    pub balance: f32,
     pub pan8d: bool,
     pub pan8d_rate: f32,
     /// Last.fm: kullanıcının kendi API anahtarı/gizli anahtarı ve oturumu
@@ -167,6 +169,15 @@ pub struct Settings {
     /// daha uzun oyunların rekorları: soru sayısı → puan
     pub quiz_long: BTreeMap<u32, u32>,
     pub line_long: BTreeMap<u32, u32>,
+    /// mini oynatıcının derisi: boş kendi görünümü, "own" bizim derimiz, yoksa skins klasöründeki dosya
+    pub skin: String,
+    /// kaç kat büyük; altında ekolayzer ve sıra görünsün; sıranın fazladan satırları (29 piksellik)
+    pub skin_size: u8,
+    pub skin_eq: bool,
+    pub skin_list: bool,
+    pub skin_rows: u8,
+    /// küçük ekranında: 0 çubuklar, 1 dalga, 2 boş
+    pub skin_vis: u8,
     /// "bu çalan ne": mikrofondan dinle
     pub ears_mic: bool,
     /// odak turları
@@ -301,6 +312,7 @@ impl Default for Settings {
             keep_pitch: false,
             reverb: 0.0,
             room: 0.6,
+            balance: 0.0,
             pan8d: false,
             pan8d_rate: 0.12,
             lastfm_key: String::new(),
@@ -329,6 +341,12 @@ impl Default for Settings {
             line_streak: 0,
             quiz_long: BTreeMap::new(),
             line_long: BTreeMap::new(),
+            skin: String::new(),
+            skin_size: 2,
+            skin_eq: false,
+            skin_list: true,
+            skin_rows: 0,
+            skin_vis: 0,
             ears_mic: false,
             focus: crate::focus::Plan::default(),
             sleep_fade: 5,
@@ -457,6 +475,9 @@ impl Settings {
         fix(&mut self.zoom, 0.7, 2.0, 1.0);
         fix(&mut self.lyrics_size, 16.0, 48.0, 26.0);
         fix(&mut self.duck_to, 0.0, 0.8, 0.25);
+        fix(&mut self.balance, -1.0, 1.0, 0.0);
+        self.skin_size = self.skin_size.clamp(1, 4);
+        self.skin_rows = self.skin_rows.min(14);
         if self.pan8d_rate <= 0.0 {
             self.pan8d_rate = 0.12;
         }

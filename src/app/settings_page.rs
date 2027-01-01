@@ -987,6 +987,14 @@ impl App {
                 }
             },
         ));
+        v.push(wide(
+            t!("Mini oynatıcının derisi", "Mini player skin"),
+            t!(
+                "Klasik Winamp 2 derileriyle giyinir. İndirdiğin .wsz dosyasını bu pencereye bırakman yeter; sağ tıkla boyunu değiştir, ekolayzeri ve sırayı aç.",
+                "Wears classic Winamp 2 skins. Just drop a .wsz file on this window; right-click it to change the size or show the equalizer and the queue."
+            ),
+            |a, ui| a.skin_cards(ui),
+        ));
         v.push(row(
             t!("Mini oynatıcı", "Mini player"),
             t!(

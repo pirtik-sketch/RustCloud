@@ -59,6 +59,7 @@ mod scene;
 mod scratch;
 mod session;
 mod settings;
+mod skin;
 mod sounds;
 mod stats;
 mod taskbar;
