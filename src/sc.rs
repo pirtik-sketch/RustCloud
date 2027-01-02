@@ -5,6 +5,7 @@ use crate::util::{
     downsample_max, find_client_id, fmt_count, join_url, master_variant, parse_media_playlist, script_urls,
     stream_score, strip_query_param, MediaPlaylist,
 };
+use crate::yt::{self, Yt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -196,6 +197,16 @@ impl Track {
         files::is_file(self.id)
     }
 
+    /// YouTube Music'ten mi (yt/mod.rs)
+    pub fn is_yt(&self) -> bool {
+        yt::is_yt(self.id)
+    }
+
+    /// SoundCloud'un kendi parçası mı: yorumu, yeniden paylaşımı, sayfası orada
+    pub fn is_sc(&self) -> bool {
+        !self.is_file() && !self.is_yt()
+    }
+
     pub fn title(&self) -> &str {
         self.title.as_deref().unwrap_or("")
     }
@@ -260,6 +271,9 @@ impl Track {
         if base.starts_with(files::ART) {
             return Some(base.to_owned());
         }
+        if yt::is_art(base) {
+            return Some(yt::art(base, size));
+        }
         Some(base.replacen("-large.", &format!("-{size}."), 1))
     }
 
@@ -297,6 +311,8 @@ impl Track {
             Some(t!("çalınamaz", "not playable"))
         } else if self.is_preview() {
             Some(t!("önizleme", "preview"))
+        } else if yt::is_clip(self) {
+            Some("video")
         } else {
             None
         }
@@ -326,6 +342,7 @@ impl Track {
 pub enum Stream {
     Progressive(String),
     Hls { base: String, list: MediaPlaylist },
+    Tube(Box<yt::File>),
 }
 
 fn not_ts(bytes: Vec<u8>) -> Res<Vec<u8>> {
@@ -592,12 +609,14 @@ pub struct Sc {
     agent: ureq::Agent,
     client_id: Mutex<Option<String>>,
     token: Mutex<Option<String>>,
+    pub yt: Yt,
 }
 
 impl Sc {
     pub fn new() -> Self {
         let agent = crate::net::builder().user_agent(USER_AGENT).build();
         Self {
+            yt: Yt::new(agent.clone()),
             agent,
             client_id: Mutex::new(None),
             token: Mutex::new(None),
@@ -687,7 +706,11 @@ impl Sc {
         if let Some(path) = url.strip_prefix(files::ART) {
             return std::fs::read(path).map_err(es);
         }
-        let resp = self.agent.get(url).call().map_err(es)?;
+        let resp = match (self.agent.get(url).call(), yt::smaller_still(url)) {
+            (Err(_), Some(smaller)) => self.agent.get(&smaller).call(),
+            (r, _) => r,
+        };
+        let resp = resp.map_err(es)?;
         let mut buf = Vec::new();
         resp.into_reader()
             .take(MAX_BODY)
@@ -774,6 +797,9 @@ impl Sc {
 
     /// Otomatik oynatma için benzer parçalar
     pub fn related(&self, track: u64) -> Res<Vec<Track>> {
+        if yt::is_yt(track) {
+            return self.yt.radio(track);
+        }
         // bilgisayardaki dosyanın benzerleri, SoundCloud'daki karşılığınınkilerdir
         let track = match files::is_file(track) {
             true => files::twin(self, track)?.id,
@@ -877,6 +903,9 @@ impl Sc {
 
     /// Parça, playlist/albüm veya profil linkini çözer → (başlık, parçalar).
     pub fn resolve(&self, input: &str) -> Res<(String, Vec<Track>)> {
+        if yt::Place::parse(input).is_some() {
+            return self.yt.resolve(input);
+        }
         let mut url = input.trim().replace("://m.soundcloud.com", "://soundcloud.com");
         if url.contains("on.soundcloud.com") {
             // kısa link: yönlendirmeyi takip edip son adresi al
@@ -1114,7 +1143,7 @@ impl Sc {
 
     /// Parça yorumları (en yeniler önce); devamı için next_href
     pub fn comments(&self, track: u64) -> Res<(Vec<Comment>, Option<String>)> {
-        if files::is_file(track) {
+        if files::is_file(track) || yt::is_yt(track) {
             return Ok((Vec::new(), None));
         }
         let page: Page = self.api(
@@ -1133,7 +1162,7 @@ impl Sc {
 
     /// Son 100 yorumun parçada yazıldığı saniyeler
     pub fn comment_times(&self, track: u64) -> Res<Vec<f64>> {
-        if files::is_file(track) {
+        if files::is_file(track) || yt::is_yt(track) {
             return Ok(Vec::new());
         }
         let page: Page = self.api(
@@ -1207,22 +1236,51 @@ impl Sc {
                 ..Track::default()
             }),
         };
-        self.fill_stubs(ids.iter().filter_map(find).collect())
+        let (tube, rest): (Vec<u64>, Vec<u64>) = ids.iter().partition(|id| yt::is_yt(**id));
+        let list = self.fill_stubs(rest.iter().filter_map(find).collect());
+        if tube.is_empty() {
+            return list;
+        }
+        // biri yanıt vermezse ötekinin şarkıları yine gelsin
+        let (mut list, other) = match (list, self.yt.by_ids(&tube)) {
+            (Ok(a), b) => (a, b.unwrap_or_default()),
+            (Err(_), Ok(b)) if !b.is_empty() => (Vec::new(), b),
+            (Err(e), _) => return Err(e),
+        };
+        list.extend(other);
+        let place: std::collections::HashMap<u64, usize> =
+            ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+        list.sort_by_key(|t| place.get(&t.id).copied());
+        Ok(list)
     }
 
     pub fn track_by_id(&self, id: u64) -> Res<Track> {
+        if yt::is_yt(id) {
+            let gone = || {
+                t!(
+                    "Bu şarkı YouTube Music'te bulunamadı",
+                    "This song isn't on YouTube Music"
+                )
+                .to_owned()
+            };
+            return self.yt.by_ids(&[id])?.pop().ok_or_else(gone);
+        }
         self.api(&format!("{API_URL}/tracks/{id}"), &[])
     }
 
     /// Parçanın sesini belleğe indirir. Geçmişten gelen parçanın yetki anahtarı bayatsa
     /// parça bilgisi yenilenip bir kez daha denenir.
     pub fn fetch_audio(&self, t: &Track, progress: &AtomicU32, cancel: &AtomicBool) -> Res<Vec<u8>> {
+        if t.is_yt() {
+            return self.yt.download(t, progress, cancel);
+        }
         let once = |t: &Track| {
             let all = match self.stream_of(t)? {
                 Stream::Progressive(url) => self.download_progressive(&url, progress, cancel)?,
                 Stream::Hls { base, list } => {
                     self.download_hls(&base, &list, 0..list.segments.len(), progress, cancel)?
                 }
+                Stream::Tube(_) => return self.yt.download(t, progress, cancel),
             };
             not_ts(all)
         };
@@ -1234,6 +1292,9 @@ impl Sc {
 
     /// Parçanın akışını aç, sesini indirme (bkz. `piece`)
     pub fn open_stream(&self, t: &Track) -> Res<Stream> {
+        if t.is_yt() {
+            return self.yt.open(t).map(|f| Stream::Tube(Box::new(f)));
+        }
         match self.stream_of(t) {
             Err(e) if e.contains("HTTP 4") => self.stream_of(&self.track_by_id(t.id)?),
             other => other,
@@ -1258,6 +1319,7 @@ impl Sc {
                 (data, start)
             }
             Stream::Progressive(url) => self.progressive_piece(url, dur, from, len, cancel)?,
+            Stream::Tube(f) => self.yt.piece(f, from, len, cancel)?,
         };
         Ok((not_ts(data)?, start))
     }

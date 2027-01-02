@@ -45,12 +45,17 @@ enum Wire {
         /// ev sahibinin saatinde ölçüldüğü an, ms
         at: u64,
         next: Vec<u64>,
+        /// bu parçalardan YouTube'dakilerin videoları
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tube: Vec<String>,
     },
     People {
         names: Vec<String>,
     },
     Add {
         track: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tube: Option<String>,
     },
     Ping {
         c: u64,
@@ -317,6 +322,10 @@ impl Host {
             playing: s.playing,
             at: now_ms(),
             next: s.next.iter().copied().take(20).collect(),
+            tube: std::iter::once(&s.track)
+                .chain(s.next.iter().take(20))
+                .filter_map(|id| crate::yt::video_of(*id))
+                .collect(),
         };
         *self.sh.last.lock().unwrap() = Some(m.clone());
         self.sh.broadcast(&m);
@@ -421,7 +430,10 @@ fn serve(stream: TcpStream, id: u64, sh: Arc<HostShared>) {
                     let _ = send(&mut s.stream, &Wire::Pong { c, s: now_ms() });
                 }
             }
-            Wire::Add { track } => {
+            Wire::Add { track, tube } => {
+                if let Some(v) = &tube {
+                    crate::yt::learn(v);
+                }
                 let ok = last_add.map_or(true, |t| t.elapsed() >= ADD_EVERY);
                 if ok && sh.allow_add.load(Relaxed) {
                     last_add = Some(Instant::now());
@@ -482,7 +494,13 @@ impl Guest {
     /// Ev sahibinin sırasına parça öner
     pub fn add(&self, track: u64) {
         if let Some(s) = self.sh.out.lock().unwrap().as_mut() {
-            let _ = send(s, &Wire::Add { track });
+            let _ = send(
+                s,
+                &Wire::Add {
+                    track,
+                    tube: crate::yt::video_of(track),
+                },
+            );
         }
     }
 }
@@ -552,7 +570,11 @@ fn guest_loop(addr: SocketAddr, key: u32, name: String, sh: &Arc<GuestShared>, n
                 playing,
                 at,
                 next,
+                tube,
             }) => {
+                for v in &tube {
+                    crate::yt::learn(v);
+                }
                 let seen = Instant::now();
                 let host_now = now_ms() as i64 + sh.offset.load(Relaxed);
                 // yolda geçen süre kadar ilerlet (saat henüz ölçülmediyse 0)

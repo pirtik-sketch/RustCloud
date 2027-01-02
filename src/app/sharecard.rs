@@ -496,8 +496,7 @@ impl App {
         self.spawn(move || {
             let cover = t
                 .art_url("t500x500")
-                .and_then(|u| sc.get_bytes(&u).ok())
-                .and_then(|b| super::decode_art(&b))
+                .and_then(|u| super::decode_art(&sc.get_bytes(&u).ok()?, crate::yt::is_still(&u)))
                 .map(|d| d.0);
             let wave = t
                 .waveform_json_url()

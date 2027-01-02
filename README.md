@@ -2,11 +2,11 @@
 
 <h1 align="center">RustCloud</h1>
 
-<p align="center">A lightweight, native SoundCloud client written in Rust — no Electron, no Chromium, no webview.</p>
+<p align="center">A lightweight, native SoundCloud and YouTube Music client written in Rust — no Electron, no Chromium, no webview.</p>
 
 <p align="center"><img src="docs/home.jpg" width="100%" alt="RustCloud's home page with a song playing"></p>
 
-> Not affiliated with or endorsed by SoundCloud. This is an unofficial client.
+> Not affiliated with or endorsed by SoundCloud, YouTube or Google. This is an unofficial client.
 
 ## Download
 
@@ -61,6 +61,14 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 - Add folders or single files (**Library → My files**, or drop them on the window): MP3, FLAC, M4A (AAC, Apple Lossless), Ogg Vorbis, WAV and AIFF. They live in the same playlists, queue, likes and stats as SoundCloud tracks, with effects, crossfade and waveforms
 - Albums, tags and covers are read from the files (or from `cover.jpg` in the folder), lyrics from the tags or an `.lrc` next to the song. Folders are looked at again on every start; your files are never changed
 - **Another upload:** when SoundCloud can't play a track here, the app looks for an open upload of the same song, or your own file of it, and plays that. You can also pick one yourself from the track's menu
+
+### YouTube Music
+
+- Switch between **SoundCloud** and **YouTube** at the top of the window; each has its own home page, discover page and search, and the app remembers your choice
+- A home page with moods, new albums, charts, moods and genres, album, artist and playlist pages, and search by songs, videos, albums, artists and playlists. No account or key needed
+- Videos play as sound, like any song. Paste a YouTube or YouTube Music link into the search box to open it
+- Songs from both places share your playlists, queue, likes, stats and offline copies, with the same effects, crossfade, lyrics and waveform
+- Radio from any song, and similar songs when the queue ends
 
 ### Look
 
@@ -128,7 +136,7 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 ### Desktop
 
 - Back and forward with the **side buttons of your mouse** or `Alt+←` / `Alt+→`; every page reopens where you left it
-- **Listen together** with friends on the same network or VPN: share a code, everyone hears the same moment (each person streams from SoundCloud)
+- **Listen together** with friends on the same network or VPN: share a code, everyone hears the same moment (each person streams the track themselves; for YouTube songs everyone needs 0.14 or newer)
 - **Search from anywhere:** a global shortcut opens a small search box over whatever you are doing, even a game; type, press `Enter`, and it is gone again (Windows; on Linux, bind `RustCloud --search` to a key)
 - **Focus:** work and break rounds, where the music can rest on breaks too, with a record of your days. **Fall asleep:** the music fades slowly, and the rain can keep going for a while
 - **Wake up to music:** an alarm that fades in the playlist you choose, on the days you pick, with snooze. If the music can't be reached it rings bells. On Windows it can wake a sleeping computer when the power settings allow it
@@ -196,7 +204,8 @@ Likes and follows made in the app stay on your computer. SoundCloud's bot protec
 - Listening together, the phone remote and party mode work on the same network or VPN; there is no public server. The first time, Windows asks whether RustCloud may use the network: press Allow, otherwise the phone can't reach it.
 - "What's playing?" asks the same service the Shazam app uses, without an official agreement; it may stop working one day. On Linux it needs PulseAudio or PipeWire (`parec`).
 - Lyrics are translated by Google Translate, so while the translation is on, the lines of the playing song are sent there.
-- The app uses SoundCloud's unofficial web API; if SoundCloud changes it, some features may break.
+- The app uses the unofficial web APIs of SoundCloud and YouTube Music; if either changes, some features may break.
+- YouTube Music plays in AAC at about 128 kbps. Age-restricted, members-only and live videos don't play, and there is no Google sign-in, so your YouTube library isn't shown.
 - Chinese/Japanese/Korean titles need a CJK font installed on your system (Windows has one by default).
 
 ## Building from source

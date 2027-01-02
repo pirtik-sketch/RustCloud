@@ -459,10 +459,16 @@ impl App {
             }
             if link.is_some()
                 && btn(ui, &mut x, Icon::Forward, "", false, "open")
-                    .on_hover_text(t!("SoundCloud'da aç", "Open on SoundCloud"))
+                    .on_hover_text(match link.as_deref().is_some_and(crate::yt::is_url) {
+                        true => t!("YouTube Music'te aç", "Open on YouTube Music"),
+                        false => t!("SoundCloud'da aç", "Open on SoundCloud"),
+                    })
                     .clicked()
             {
-                acts.push(Act::Open(link, t!("Sayfayı görmek", "view the page")));
+                acts.push(match link {
+                    Some(u) if crate::yt::is_url(&u) => Act::Url(u),
+                    link => Act::Open(link, t!("Sayfayı görmek", "view the page")),
+                });
             }
         }
         // süzgeç

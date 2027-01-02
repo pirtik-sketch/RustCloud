@@ -52,6 +52,10 @@ impl App {
             View::Recap => t!("Yılın özeti", "Year in review").to_owned(),
             View::Story => t!("Anıların", "Your memories").to_owned(),
             View::Stats => t!("İstatistiklerin", "Your stats").to_owned(),
+            View::Tube => match self.tube_at()? {
+                super::tube::At::Search(_) => tf!("Arama: {}", "Search: {}", g.search_q),
+                _ => g.title.clone(),
+            },
             View::Track => g.track.as_ref()?.title().to_owned(),
             View::Tracks | View::Profile => g.title.clone(),
             View::Settings | View::Visualizer | View::Calm | View::Ears => return None,

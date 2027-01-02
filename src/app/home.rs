@@ -2,13 +2,12 @@
 //! sağda beğeniler/takip/geçmiş sütunu. Hepsi hesapsız çalışır.
 
 use super::pages::Act;
-use super::quickadd::{drag_sense, DragSrc};
-use super::widgets::{self, one_line};
+use super::widgets;
 use super::{App, LibTab, QUICK_TAGS};
 use crate::icons::{self, Icon};
 use crate::sc::{Entry, Track};
 use crate::theme;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense};
+use eframe::egui::{self, vec2, Align2, Color32, Rect, RichText, Sense};
 
 pub(super) const CARD: f32 = 172.0;
 pub(super) const SIDE_W: f32 = 300.0;
@@ -199,7 +198,6 @@ impl App {
 
     /// Hızlı seçimler: üç satırlık sıkışık ızgara; tıklayınca hepsi sıraya girer
     fn quick_picks(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        let p = theme::p();
         let list = self.quick_pick_list();
         if list.len() < 3 {
             return;
@@ -210,62 +208,7 @@ impl App {
         }
         let w = ui.available_width();
         let cols = ((w / 270.0).floor() as usize).clamp(1, 4);
-        let n = list.len().min(cols * 3);
-        let (gap, row) = (10.0, 58.0);
-        let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let rows = n.div_ceil(cols);
-        let (area, _) = ui.allocate_exact_size(vec2(w, rows as f32 * (row + gap)), Sense::hover());
-        for i in 0..n {
-            let t = &list[i];
-            let r = Rect::from_min_size(
-                area.min + vec2((i % cols) as f32 * (cw + gap), (i / cols) as f32 * (row + gap)),
-                vec2(cw, row),
-            );
-            let resp = ui.interact(r, ui.id().with(("qp", t.id, i)), drag_sense(ui));
-            self.drag_source(&resp, t, DragSrc::Other);
-            let hov = ui.rect_contains_pointer(r) && self.drag.is_none();
-            ui.painter()
-                .rect_filled(r, theme::r(2.0, 10.0), if hov { p.surface_hi } else { p.card });
-            let art = Rect::from_min_size(r.min, vec2(row, row));
-            let tex = t.art_url("t67x67").and_then(|u| self.art_tex(&u));
-            widgets::art(ui, art.shrink(theme::r(0.0, 6.0)), tex, t.id, 0.0, false);
-            let is_cur = self.is_current(t);
-            if hov {
-                ui.painter().circle_filled(art.center(), 15.0, p.accent);
-                icons::paint(
-                    ui.painter(),
-                    if is_cur && self.is_playing() {
-                        Icon::Pause
-                    } else {
-                        Icon::Play
-                    },
-                    Rect::from_center_size(art.center() + vec2(1.0, 0.0), vec2(10.0, 12.0)),
-                    p.on_accent,
-                );
-            }
-            let has = self.in_lists.contains(&t.id);
-            let tw = r.right() - art.right() - 12.0 - if hov || has { 34.0 } else { 0.0 };
-            let c = if is_cur { p.accent } else { p.text };
-            ui.painter().galley(
-                pos2(art.right() + 6.0, r.center().y - 17.0),
-                one_line(ui, t.title(), theme::bold(13.0), c, tw),
-                c,
-            );
-            ui.painter().galley(
-                pos2(art.right() + 6.0, r.center().y + 2.0),
-                one_line(ui, t.artist(), theme::regular(12.0), p.secondary, tw),
-                p.secondary,
-            );
-            resp.context_menu(|ui| self.track_menu(ui, t, None, acts));
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                acts.push(Act::PlayList(list.clone(), i));
-            }
-            if hov || has {
-                let br = Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
-                let id = ui.id().with(("qp_add", t.id, i));
-                self.add_button(ui, br, t, id, false);
-            }
-        }
+        self.song_cells(ui, "quick", &list, list.len().min(cols * 3), cols, false, acts);
         ui.add_space(22.0);
     }
 

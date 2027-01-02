@@ -77,6 +77,8 @@ pub(super) enum Cmd {
     /// Keşfet'teki kartlardan biri
     Fun(Fun),
     Explore,
+    /// YouTube Music'e ya da SoundCloud'a geç
+    Tube(bool),
     /// çalan için paylaşım kartı, not
     Share,
     Note,
@@ -226,6 +228,21 @@ impl App {
             "oyun games explore",
             Cmd::Explore,
         );
+        if self.settings.tube {
+            add(
+                Icon::Viz,
+                t!("SoundCloud'a geç", "Switch to SoundCloud"),
+                "youtube music",
+                Cmd::Tube(false),
+            );
+        } else {
+            add(
+                Icon::Play,
+                t!("YouTube Music'e geç", "Switch to YouTube Music"),
+                "soundcloud yt video",
+                Cmd::Tube(true),
+            );
+        }
         add(
             Icon::Refresh,
             t!("Kendini yenileyen liste yap", "Make a self-refreshing playlist"),
@@ -804,6 +821,8 @@ impl App {
             Cmd::Quiz => self.open_quiz(),
             Cmd::Fun(f) => self.open_fun(f),
             Cmd::Explore => self.open_explore(),
+            Cmd::Tube(on) if self.settings.tube == on => self.go_home(),
+            Cmd::Tube(on) => self.set_tube(on),
             Cmd::Rule => self.open_rule(None),
             Cmd::Share => {
                 if let Some(t) = playing {

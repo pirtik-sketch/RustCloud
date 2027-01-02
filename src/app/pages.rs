@@ -115,6 +115,7 @@ impl App {
                     View::Story => self.story_page(&mut inner, &mut acts),
                     View::Calm => self.calm_page(&mut inner, &mut acts),
                     View::Ears => self.ears_page(&mut inner, &mut acts),
+                    View::Tube => self.tube_page(&mut inner, &mut acts),
                 }
                 if self.page.view != View::Recap {
                     self.recap.drop_card();
@@ -748,9 +749,10 @@ impl App {
         }
         if !t.is_file() {
             let reposts = t.reposts_count.map(fmt_count).unwrap_or_default();
-            if small_btn(ui, &mut bx, by, Icon::Repost, &reposts, false, b_rep)
-                .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
-                .clicked()
+            if t.is_sc()
+                && small_btn(ui, &mut bx, by, Icon::Repost, &reposts, false, b_rep)
+                    .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
+                    .clicked()
             {
                 acts.push(Act::Open(
                     t.permalink_url.clone(),
@@ -1436,7 +1438,11 @@ impl App {
         ui.separator();
         item(
             ui,
-            t!("Parça sayfası ve yorumlar", "Track page and comments"),
+            if t.is_yt() {
+                t!("Parça sayfası", "Track page")
+            } else {
+                t!("Parça sayfası ve yorumlar", "Track page and comments")
+            },
             Act::OpenTrack(t.clone()),
         );
         item(ui, t!("Sanatçıya git", "Go to artist"), Act::Artist(t.clone()));
@@ -1494,6 +1500,16 @@ impl App {
         if t.is_file() {
             if ui.button(t!("Dosyanın yerini aç", "Show in folder")).clicked() {
                 acts.push(Act::Reveal(t.clone()));
+                ui.close_menu();
+            }
+            return;
+        }
+        if let Some(u) = t.permalink_url.clone().filter(|_| t.is_yt()) {
+            if ui
+                .button(t!("YouTube Music'te aç", "Open on YouTube Music"))
+                .clicked()
+            {
+                acts.push(Act::Url(u));
                 ui.close_menu();
             }
             return;

@@ -352,17 +352,18 @@ impl App {
             acts.push(Act::Radio(t.clone()));
         }
         if !t.is_file() {
-            if small_btn(
-                ui,
-                &mut x,
-                y,
-                Icon::Repost,
-                &t.reposts_count.map(fmt_count).unwrap_or_default(),
-                false,
-                ui.id().with("ta_rep"),
-            )
-            .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
-            .clicked()
+            if t.is_sc()
+                && small_btn(
+                    ui,
+                    &mut x,
+                    y,
+                    Icon::Repost,
+                    &t.reposts_count.map(fmt_count).unwrap_or_default(),
+                    false,
+                    ui.id().with("ta_rep"),
+                )
+                .on_hover_text(t!("SoundCloud'da yeniden paylaş", "Repost on SoundCloud"))
+                .clicked()
             {
                 acts.push(Act::Open(
                     t.permalink_url.clone(),
@@ -397,7 +398,7 @@ impl App {
         {
             acts.push(Act::AddQueue(t.clone()));
         }
-        if !t.is_file() {
+        if t.is_sc() {
             // yorum yaz: SoundCloud'da açılır; çalıyorsa o anki saniye panoya kopyalanır
             let is_cur = self.is_current(t);
             let tip = if is_cur {
@@ -514,6 +515,9 @@ impl App {
         if t.is_file() {
             self.file_facts(ui, t, acts);
             return false;
+        }
+        if t.is_yt() {
+            return false; // YouTube Music'te yorum yok
         }
 
         // yorumlar

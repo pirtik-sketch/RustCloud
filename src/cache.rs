@@ -174,7 +174,14 @@ pub fn fetch_clip(
     keep: usize,
     normalize: bool,
 ) -> Res<Clip> {
-    let clip = Clip::new(t.id, fetch(sc, t, progress, cancel, keep)?, t.duration_ms());
+    let data = fetch(sc, t, progress, cancel, keep)?;
+    // YouTube kartlarında süre yazmaz, satırlarda yuvarlaktır: dosyanınki doğrusu
+    let own = if t.is_yt() {
+        crate::yt::length_of(&data)
+    } else {
+        None
+    };
+    let clip = Clip::new(t.id, data, own.unwrap_or_else(|| t.duration_ms()));
     if normalize && !cancel.load(Relaxed) {
         crate::audio::track_gain(clip.id, &clip.data, clip.dur.unwrap_or_default());
     }

@@ -112,7 +112,7 @@ impl App {
             self.like_ids.insert(t.id);
             local::save_likes(&self.likes);
             let mut acts = Vec::new();
-            if self.me.is_some() && !t.is_file() {
+            if self.me.is_some() && t.is_sc() {
                 acts.push((
                     t!("SoundCloud'da da beğen", "Like on SoundCloud too"),
                     NoticeAct::OpenWeb(t.permalink_url.clone()),
@@ -169,20 +169,22 @@ impl App {
             self.follows.insert(0, a.clone());
             local::save_follows(&self.follows);
             let mut acts = Vec::new();
-            if self.me.is_some() {
+            let tube = crate::yt::is_yt(a.id);
+            if self.me.is_some() && !tube {
                 acts.push((
                     t!("SoundCloud'da da takip et", "Follow on SoundCloud too"),
                     NoticeAct::OpenWeb(a.url),
                 ));
             }
-            self.notify_with(
-                tf!(
+            let text = match tube {
+                true => tf!("{} takipte", "Following {}", a.name),
+                false => tf!(
                     "{} takipte; yeni parçaları Akış'a düşer",
                     "Following {}; new tracks show up in your Feed",
                     a.name
                 ),
-                acts,
-            );
+            };
+            self.notify_with(text, acts);
         }
         self.sync_news();
         self.refresh_follows_page();

@@ -61,6 +61,7 @@ mod themes_ui;
 mod tidy;
 mod together;
 mod trackpage;
+mod tube;
 mod versionsview;
 mod wakeup;
 mod whatsnew;
@@ -126,6 +127,11 @@ enum More {
 }
 
 enum Msg {
+    Tube {
+        seq: u64,
+        more: bool,
+        res: Res<crate::yt::Page>,
+    },
     Tracks {
         seq: u64,
         append: bool,
@@ -478,6 +484,8 @@ enum View {
     Calm,
     /// bu çalan ne
     Ears,
+    /// YouTube Music sayfaları (tube.rs)
+    Tube,
 }
 
 impl View {
@@ -557,6 +565,8 @@ struct Page {
     pending: bool,
     /// ayrılırken üstünde "şimdi çalıyor" ekranı açıktı
     under_now: bool,
+    /// YouTube Music sayfasıysa yeri ve içeriği
+    tube: Option<Box<tube::Tube>>,
 }
 
 impl Page {
@@ -599,6 +609,7 @@ impl Page {
             scroll: 0.0,
             pending: false,
             under_now: false,
+            tube: None,
         }
     }
 }
@@ -683,6 +694,7 @@ pub struct App {
     follow_news: Vec<Track>,
     home_loaded: Option<Instant>,
     home_busy: usize,
+    tube_home: Option<(Instant, Rc<crate::yt::Page>)>,
 
     /// hazırlanan sıradaki parça geçersiz (sıra/karıştırma değişti ya da elle parça başlatıldı)
     plan_reset: bool,
@@ -958,6 +970,7 @@ impl App {
             follow_news: Vec::new(),
             home_loaded: None,
             home_busy: 0,
+            tube_home: None,
             plan_reset: false,
             plan_sig: (0, 0, false),
             cache_usage: None,
@@ -1090,6 +1103,7 @@ impl App {
         app.listen_outside();
         app.refresh_home();
         match app.settings.start_page {
+            StartPage::Home if app.settings.tube => app.go_home(),
             StartPage::Home => {}
             StartPage::Feed => app.open_feed(),
             StartPage::Library => app.open_lib_tab(LibTab::Overview),
@@ -1410,7 +1424,9 @@ impl App {
     }
 
     fn followed_ids(&self) -> Vec<u64> {
-        self.follows.iter().map(|a| a.id).take(60).collect()
+        // yeni yükleme akışı yalnızca SoundCloud'da var
+        let ids = self.follows.iter().map(|a| a.id);
+        ids.filter(|id| !crate::yt::is_yt(*id)).take(60).collect()
     }
 
     /// Kitaplık sekmesi (açık sekmeyse yerinde tazelenir). Hesap yalnızca SoundCloud playlist'leri ve
@@ -1519,6 +1535,12 @@ impl App {
             self.open_link(q, String::new(), None);
             return;
         }
+        let tube = self.settings.tube;
+        if let Some(place) = crate::yt::Place::parse(&q).filter(|_| tube) {
+            self.query.clear();
+            self.open_tube_url(place.url(), String::new(), None);
+            return;
+        }
         // bir arkadaşın gönderdiği tema kodu
         if self.add_theme_code(&q) {
             self.query.clear();
@@ -1528,6 +1550,10 @@ impl App {
         if crate::import::detect(&q).is_some() {
             self.query.clear();
             self.open_importer(q);
+            return;
+        }
+        if tube {
+            self.tube_search(q, crate::yt::Kind::All);
             return;
         }
         let mut page = Page::simple(View::Search);
@@ -1683,7 +1709,7 @@ impl App {
             .take(6)
             .chain(self.likes_preview.iter().take(6))
             .chain(self.history.iter().take(8))
-            .filter(|t| !self.is_blocked(t))
+            .filter(|t| !self.is_blocked(t) && !t.is_yt())
             .map(|t| t.id)
             .collect();
         if seeds.is_empty() {
@@ -1788,6 +1814,10 @@ impl App {
     }
 
     fn open_entry(&mut self, entry: Entry) {
+        if let Some(url) = entry.url.clone().filter(|u| crate::yt::is_url(u)) {
+            self.open_tube_url(url, entry.title, entry.art_url);
+            return;
+        }
         if let (EntryKind::Link(_), Some(url)) = (entry.kind, entry.url.clone()) {
             self.open_link(url, entry.title.clone(), entry.art_url.clone());
             return;
@@ -1826,10 +1856,14 @@ impl App {
     /// soundcloud.com bağlantısını (parça, liste, karışım, profil) liste sayfası olarak aç
     fn open_link(&mut self, url: String, title: String, art: Option<String>) {
         let mut page = Page::simple(View::Tracks);
-        page.label = t!("SoundCloud", "SoundCloud").to_owned();
+        let tube = crate::yt::is_url(&url);
+        page.label = tube::SERVICES[tube as usize].to_owned();
         page.title = if title.is_empty() { url.clone() } else { title };
         page.link = Some(url.clone());
-        page.art = art.map(|u| u.replacen("-t67x67.", "-t500x500.", 1));
+        page.art = art.map(|u| match tube {
+            true => crate::yt::sized(&u, 500),
+            false => u.replacen("-t67x67.", "-t500x500.", 1),
+        });
         self.navigate(page);
         self.load_link(url);
     }
@@ -1874,6 +1908,14 @@ impl App {
             // dosyada SoundCloud sayfası yok: sanatçı aranır
             self.query = track.scrobble_names().0;
             self.submit_search();
+            return;
+        }
+        if let Some(url) = track.artist_url().filter(|_| track.is_yt()) {
+            self.open_tube_url(url, track.artist().to_owned(), None);
+            return;
+        }
+        if track.is_yt() {
+            self.tube_search(track.artist().to_owned(), crate::yt::Kind::Artists);
             return;
         }
         let Some(uid) = track.artist_id() else { return };
@@ -2289,9 +2331,9 @@ impl App {
             return;
         }
         self.suggest_q = q.clone();
-        let sc = self.sc.clone();
+        let (sc, tube) = (self.sc.clone(), self.settings.tube);
         self.spawn(move || {
-            let res = sc.suggest(&q);
+            let res = if tube { sc.yt.suggest(&q) } else { sc.suggest(&q) };
             Msg::Suggest { q, res }
         });
     }
@@ -2306,6 +2348,7 @@ impl App {
         self.remember_place();
         self.others_moved_on();
         crate::files::know(&track);
+        crate::yt::keep(&track);
         if track.is_file() && self.jam.is_host() {
             self.jam_only_here();
         }
@@ -2333,6 +2376,27 @@ impl App {
         });
         self.fetch_wave(&track);
         self.look_ahead();
+    }
+
+    /// YouTube şarkısı indi: gerçek süresi ve dalga formu sesin kendisinden çıkar
+    fn tube_loaded(&mut self, clip: &crate::player::Clip) {
+        let id = clip.id;
+        let Some(c) = self
+            .cur
+            .filter(|_| crate::yt::is_yt(id) && self.current_id() == Some(id))
+        else {
+            return;
+        };
+        if let Some(ms) = clip.dur.map(|d| d.as_millis() as u64) {
+            if let Some(t) = Arc::make_mut(&mut self.queue).get_mut(c) {
+                t.duration = Some(ms);
+            }
+        }
+        let data = clip.data.clone();
+        self.spawn(move || Msg::Wave {
+            id,
+            res: crate::audio::peaks(&data, WAVE_BUCKETS).ok_or_else(String::new),
+        });
     }
 
     fn fetch_wave(&mut self, track: &Track) {
@@ -2583,6 +2647,7 @@ impl App {
     fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
+                Msg::Tube { seq, more, res } => self.tube_arrived(seq, more, res),
                 Msg::Tracks {
                     seq,
                     append,
@@ -2749,6 +2814,7 @@ impl App {
                     self.loading = false;
                     match res {
                         Ok(clip) => {
+                            self.tube_loaded(&clip);
                             self.player.load(gen, clip);
                             // açılışta geri yüklenen ya da belirli bir andan istenen parça
                             match self.resume_pos.take() {
@@ -3349,7 +3415,8 @@ impl App {
             self.art_inflight += 1;
             let sc = self.sc.clone();
             self.spawn(move || {
-                let img = sc.get_bytes(&url).ok().and_then(|b| decode_art(&b));
+                let still = crate::yt::is_still(&url);
+                let img = sc.get_bytes(&url).ok().and_then(|b| decode_art(&b, still));
                 Msg::Art { url, img }
             });
         }
@@ -3502,7 +3569,11 @@ impl App {
             start_ms: (!paused).then_some(start),
             end_ms: (!paused && dur > 0).then_some(start + dur),
             paused_label: paused.then(|| t!("Duraklatıldı", "Paused").to_owned()),
-            button_label: t!("SoundCloud'da dinle", "Listen on SoundCloud").to_owned(),
+            button_label: match track.is_yt() {
+                true => t!("YouTube Music'te dinle", "Listen on YouTube Music"),
+                false => t!("SoundCloud'da dinle", "Listen on SoundCloud"),
+            }
+            .to_owned(),
         }));
     }
 
@@ -4070,11 +4141,25 @@ fn lib_msg(seq: u64, append: bool, lib: Library, res: Res<LibPage>) -> Msg {
     }
 }
 
-fn decode_art(bytes: &[u8]) -> Option<(egui::ColorImage, Color32)> {
+/// Geniş resmin ortasındaki kare (RGBA)
+fn middle_of(raw: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let skip = (w - h) / 2 * 4;
+    raw.chunks_exact(w * 4)
+        .flat_map(|row| &row[skip..skip + h * 4])
+        .copied()
+        .collect()
+}
+
+/// `middle`: geniş resmin yalnızca ortadaki karesi
+fn decode_art(bytes: &[u8], middle: bool) -> Option<(egui::ColorImage, Color32)> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let (w, h) = img.dimensions();
+    let (raw, w) = match middle && w > h {
+        true => (middle_of(img.as_raw(), w as usize, h as usize), h),
+        false => (img.into_raw(), w),
+    };
     let mut sum = [0u64; 3];
-    for px in img.pixels() {
+    for px in raw.chunks_exact(4) {
         sum[0] += px[0] as u64;
         sum[1] += px[1] as u64;
         sum[2] += px[2] as u64;
@@ -4082,7 +4167,7 @@ fn decode_art(bytes: &[u8]) -> Option<(egui::ColorImage, Color32)> {
     let n = (w as u64 * h as u64).max(1);
     let tint = Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8);
     Some((
-        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()),
+        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &raw),
         tint,
     ))
 }

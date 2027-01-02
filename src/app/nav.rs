@@ -59,6 +59,10 @@ impl super::App {
     }
 
     pub(super) fn go_home(&mut self) {
+        if self.settings.tube {
+            self.open_tube_home();
+            return;
+        }
         if self.page.view != View::Home {
             self.navigate(Page::simple(View::Home));
         }
@@ -134,7 +138,8 @@ impl super::App {
         let (scroll, filter) = (self.page.scroll, self.page.filter.clone());
         self.close_now();
         self.now.open = self.page.under_now;
-        if self.page.view == View::Search {
+        let found = matches!(self.tube_at(), Some(super::tube::At::Search(_)));
+        if self.page.view == View::Search || found {
             self.query = self.page.search_q.clone();
         }
         if std::mem::take(&mut self.page.pending) {
@@ -169,6 +174,7 @@ impl super::App {
             View::Library => self.open_lib_tab(self.page.lib_tab),
             View::Search => self.run_search(self.page.search_kind),
             View::Track => self.load_track_page(),
+            View::Tube => self.load_tube(),
             View::Profile => {
                 self.load_profile_info();
                 self.load_profile_tab(self.page.prof_tab);

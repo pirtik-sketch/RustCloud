@@ -73,6 +73,12 @@ pub fn fetch(
     normalize: bool,
     cancel: &AtomicBool,
 ) -> Res<Highlight> {
+    // YouTube kartında süre yazmaz
+    let full = match t.is_yt() && t.duration_ms() == 0 {
+        true => sc.track_by_id(t.id).ok(),
+        false => None,
+    };
+    let t = full.as_ref().unwrap_or(t);
     let dur = t.duration_ms() as f64 / 1000.0;
     // yer aranırken akış adresi de alınır: ikisi art arda beklenmesin
     let (song_at, whole, stream) = std::thread::scope(|s| {

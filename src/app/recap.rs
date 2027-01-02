@@ -102,7 +102,10 @@ impl App {
             let img = stats::recap(&stats::load(), year, stats::local_offset()).map(|rc| {
                 let mut covers = card::Covers::new();
                 if let Some(u) = art {
-                    let img = sc.get_bytes(&u).ok().and_then(|b| super::decode_art(&b));
+                    let img = sc
+                        .get_bytes(&u)
+                        .ok()
+                        .and_then(|b| super::decode_art(&b, crate::yt::is_still(&u)));
                     if let Some((img, _)) = img {
                         covers.insert(u, img);
                     }

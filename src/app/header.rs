@@ -58,14 +58,18 @@ impl App {
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing.x = 0.0;
 
-                let tabs = [
+                let mut tabs = vec![
                     (t!("Ana Sayfa", "Home"), View::Home, 0),
                     (t!("Akış", "Feed"), View::Feed, 1),
                     (t!("Keşfet", "Discover"), View::Explore, 3),
                     (t!("Kitaplık", "Library"), View::Library, 2),
                 ];
+                let tube = self.settings.tube;
+                if tube {
+                    tabs.remove(1); // akış SoundCloud'undur
+                }
                 // dar pencerede ve büyütülmüş arayüzde arama kutusu düğmelerin altına girmesin: sırayla logonun adı,
-                // mini ve görselleştirici, sonunda ok ve telefon düğmeleri eksilir
+                // mini ve görselleştirici, sonra ok ve telefon düğmeleri, en sonda logo eksilir
                 let wide = |ui: &egui::Ui, text: &str, size: f32| {
                     let g = ui
                         .painter()
@@ -76,14 +80,19 @@ impl App {
                 let labels = [self.update_label(false), self.update_label(true)];
                 let news = labels.map(|l| l.map_or(0.0, |l| wide(ui, &l, 13.0) + 24.0));
                 let have = ui.available_width() - named - 14.0;
+                let switch = [false, true].map(|short| super::tube::switch_width(ui, short));
                 let room = |k: usize| {
                     let arrows = if k > 2 { 0.0 } else { 70.0 };
-                    let logo = if k > 0 { 44.0 } else { 142.0 };
-                    have - arrows - logo - (RIGHT - 76.0 * k.saturating_sub(1) as f32) - news[k.min(1)]
+                    let logo = [142.0, 44.0, 44.0, 44.0, 0.0][k];
+                    have - arrows
+                        - logo
+                        - switch[(k > 0) as usize]
+                        - (RIGHT - 76.0 * k.clamp(1, 3).saturating_sub(1) as f32)
+                        - if k < 4 { news[k.min(1)] } else { 0.0 }
                 };
-                let less = (0..3)
+                let less = (0..4)
                     .find(|&k| room(k) >= if k == 0 { 180.0 } else { 130.0 })
-                    .unwrap_or(3);
+                    .unwrap_or(4);
 
                 // geri / ileri
                 let (n, h) = (p.header_sub, p.header_text);
@@ -123,17 +132,28 @@ impl App {
                 }
 
                 // logo
-                let logo_w = if less > 0 { 34.0 } else { 132.0 };
-                let (lr, lresp) = ui.allocate_exact_size(vec2(logo_w, 48.0), Sense::click());
-                logo(ui.painter(), lr, p.header_text, less == 0);
-                if lresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    act = Some(HAct::Home);
+                if less < 4 {
+                    let logo_w = if less > 0 { 34.0 } else { 132.0 };
+                    let (lr, lresp) = ui.allocate_exact_size(vec2(logo_w, 48.0), Sense::click());
+                    logo(ui.painter(), lr, p.header_text, less == 0);
+                    if lresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        act = Some(HAct::Home);
+                    }
+                    ui.add_space(10.0);
                 }
-                ui.add_space(10.0);
+                self.tube_switch(ui, less > 0);
+                ui.add_space(12.0);
 
                 // sekmeler
+                use super::tube::At;
+                let at_home = matches!(self.tube_at(), Some(At::Home(_)));
+                let at_explore = self.tube_at() == Some(&At::Explore);
                 for (label, view, a) in tabs {
-                    let active = self.page.view == view || a == 3 && self.page.view.in_explore();
+                    let active = match (tube, a) {
+                        (true, 0) => at_home,
+                        (true, 3) => at_explore,
+                        _ => self.page.view == view || a == 3 && self.page.view.in_explore(),
+                    };
                     if tab(ui, label, active).clicked() {
                         act = Some(match a {
                             0 => HAct::Home,
@@ -162,6 +182,11 @@ impl App {
                         .font(theme::regular(14.0))
                         .hint_text(if sw < 300.0 {
                             t!("Ara", "Search")
+                        } else if tube {
+                            t!(
+                                "Ara ya da YouTube linki yapıştır",
+                                "Search or paste a YouTube link"
+                            )
                         } else {
                             t!(
                                 "Ara ya da SoundCloud linki yapıştır",
@@ -274,7 +299,7 @@ impl App {
                     {
                         act = Some(HAct::Mini);
                     }
-                    if let Some(label) = self.update_label(less > 0) {
+                    if let Some(label) = self.update_label(less > 0).filter(|_| less < 4) {
                         ui.add_space(6.0);
                         if self.update_progress.is_some() {
                             ui.ctx()
@@ -317,6 +342,7 @@ impl App {
             }
             Some(HAct::Settings) => self.open_settings(),
             Some(HAct::Stats) => self.open_stats(),
+            Some(HAct::Explore) if self.settings.tube => self.open_tube_explore(),
             Some(HAct::Explore) => self.open_explore(),
             Some(HAct::Quiz) => self.open_quiz(),
             Some(HAct::Phone) => self.open_phone(0),
