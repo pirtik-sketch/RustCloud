@@ -36,7 +36,10 @@ impl App {
             let w = ui.max_rect().width();
             let banner = Rect::from_min_size(origin + vec2(0.0, 16.0), vec2(w, BANNER_H));
             if viewport.min.y < 16.0 + BANNER_H {
-                self.list_banner(ui, banner);
+                match self.page.link.as_deref().is_some_and(crate::yt::is_url) {
+                    true => self.tube_banner(ui, banner),
+                    false => self.list_banner(ui, banner),
+                }
             }
             let ar = Rect::from_min_size(pos2(origin.x, banner.bottom()), vec2(w, ACTIONS_H));
             self.list_actions(ui, ar, acts);
@@ -909,7 +912,7 @@ impl App {
     }
 }
 
-fn long_duration(ms: u64) -> String {
+pub(super) fn long_duration(ms: u64) -> String {
     let mins = ms / 60_000;
     if mins >= 60 {
         tf!("{} sa {} dk", "{} hr {} min", mins / 60, mins % 60)

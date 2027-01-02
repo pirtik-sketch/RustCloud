@@ -131,6 +131,8 @@ pub struct Settings {
     pub pan8d_rate: f32,
     /// üst çubukta YouTube Music seçili
     pub tube: bool,
+    /// YouTube kısmının kenar çubuğu dar
+    pub tube_slim: bool,
     /// Last.fm: kullanıcının kendi API anahtarı/gizli anahtarı ve oturumu
     pub lastfm_key: String,
     pub lastfm_secret: String,
@@ -318,6 +320,7 @@ impl Default for Settings {
             pan8d: false,
             pan8d_rate: 0.12,
             tube: false,
+            tube_slim: false,
             lastfm_key: String::new(),
             lastfm_secret: String::new(),
             lastfm_session: String::new(),

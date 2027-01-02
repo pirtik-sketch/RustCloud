@@ -86,7 +86,9 @@ impl App {
             .frame(Frame::none().fill(p.page))
             .show(ctx, |ui| {
                 let full = ui.max_rect();
-                let w = full.width().min(CONTENT_MAX);
+                let w = full
+                    .width()
+                    .min(if self.settings.tube { 1640.0 } else { CONTENT_MAX });
                 let col = Rect::from_min_max(
                     pos2(full.center().x - w / 2.0, full.top()),
                     pos2(full.center().x + w / 2.0, full.bottom()),

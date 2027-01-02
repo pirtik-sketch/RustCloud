@@ -62,6 +62,7 @@ mod tidy;
 mod together;
 mod trackpage;
 mod tube;
+mod tubeshell;
 mod versionsview;
 mod wakeup;
 mod whatsnew;
@@ -3963,12 +3964,17 @@ impl eframe::App for App {
             self.palette_window(ctx);
         } else {
             // panel sırası önemli: üst çubuk → alt çubuk → orta
-            if !self.now.open {
+            let tube = self.settings.tube;
+            if !self.now.open && !tube {
                 self.header(ctx);
             }
             let a = self.now_controls(ctx);
             if a > 0.01 {
                 self.player_bar(ctx, a);
+            }
+            if !self.now.open && tube {
+                self.tube_side(ctx);
+                self.tube_head(ctx);
             }
             if self.now.open {
                 self.now_view(ctx, a);

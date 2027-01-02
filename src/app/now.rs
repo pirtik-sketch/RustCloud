@@ -415,6 +415,11 @@ impl App {
                 if tab == NowTab::Set && self.now.tab != tab && !self.has_chapters() {
                     continue;
                 }
+                // YouTube Music'te yorum yok
+                if tab == NowTab::Comments && self.now.tab != tab && self.current().is_some_and(Track::is_yt)
+                {
+                    continue;
+                }
                 if widgets::chip(ui, name, self.now.tab == tab).clicked() {
                     self.now.tab = tab;
                 }

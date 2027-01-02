@@ -133,6 +133,7 @@ struct Song {
     video: String,
     title: String,
     artists: Vec<Link>,
+    album: Option<String>,
     secs: Option<u64>,
     art: Option<String>,
     plays: Option<u64>,
@@ -162,6 +163,7 @@ impl Song {
             publisher_metadata: Some(Publisher {
                 artist: lead.map(|a| a.name.clone()),
                 explicit: Some(self.explicit),
+                album: self.album,
             }),
             title: Some(self.title),
             user,
@@ -496,6 +498,7 @@ impl Yt {
                     0,
                     Shelf {
                         title,
+                        over: String::new(),
                         items,
                         rows: false,
                         all: None,
@@ -518,6 +521,7 @@ impl Yt {
             if !items.is_empty() {
                 page.shelves.push(Shelf {
                     title: String::new(),
+                    over: String::new(),
                     items,
                     rows: false,
                     all: None,
@@ -547,14 +551,19 @@ impl Yt {
             Kind::Albums,
             Kind::Lists,
         ];
-        let found: Vec<Res<Page>> = std::thread::scope(|s| {
+        let (found, top): (Vec<Res<Page>>, _) = std::thread::scope(|s| {
             let jobs: Vec<_> = kinds.iter().map(|k| s.spawn(|| self.search(q, *k))).collect();
-            jobs.into_iter().map(|j| joined(j.join())).collect()
+            let top = self.call("search", json!({ "query": q })).ok();
+            let found = jobs.into_iter().map(|j| joined(j.join())).collect();
+            (found, top.as_ref().and_then(parse::top))
         });
         if let Some(Err(e)) = found.first().filter(|_| found.iter().all(Result::is_err)) {
             return Err(e.clone());
         }
-        let mut page = Page::default();
+        let mut page = Page {
+            top,
+            ..Page::default()
+        };
         for (kind, one) in kinds.iter().zip(found) {
             let Ok(one) = one else { continue };
             let title = match kind {
@@ -568,6 +577,7 @@ impl Yt {
             if !items.is_empty() {
                 page.shelves.push(Shelf {
                     title: title.to_owned(),
+                    over: String::new(),
                     rows: matches!(kind, Kind::Songs),
                     items,
                     all: Some(All::Found(*kind)),

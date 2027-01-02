@@ -25,6 +25,10 @@ pub(super) fn bar_h() -> f32 {
 impl App {
     /// `a`: görünürlük ("şimdi çalıyor"da fare durunca kaybolur)
     pub(super) fn player_bar(&mut self, ctx: &egui::Context, a: f32) {
+        if self.settings.tube {
+            self.tube_bar(ctx, a);
+            return;
+        }
         let p = theme::p();
         egui::TopBottomPanel::bottom("player_bar")
             .exact_height(bar_h())
@@ -40,13 +44,7 @@ impl App {
                 let r = Rect::from_center_size(full.center(), vec2(w - 36.0, full.height()));
                 let wide = r.width() > 1180.0;
                 let controls = Rect::from_min_size(r.min, vec2(theme::r(176.0, 204.0), r.height()));
-                let viz = self.settings.bar_viz != BarViz::Off && self.current().is_some();
-                let tools_w = if wide { 262.0 } else { 178.0 }
-                    + if viz { 70.0 } else { 0.0 }
-                    + if self.sleep != Sleep::Off { 32.0 } else { 0.0 }
-                    + if self.focus_on() { 34.0 } else { 0.0 }
-                    + if self.air_now().is_some() { 32.0 } else { 0.0 }
-                    + if self.settings.alarm.on { 32.0 } else { 0.0 };
+                let tools_w = self.tools_width(wide);
                 let info_w = (r.width() * 0.25).clamp(218.0, 380.0);
                 let tools = Rect::from_min_max(pos2(r.right() - tools_w, r.top()), r.max);
                 let info = Rect::from_min_max(
@@ -65,7 +63,21 @@ impl App {
             });
     }
 
-    fn bar_controls(&mut self, ui: &mut egui::Ui, r: Rect) {
+    /// Sağdaki araçların toplam genişliği
+    pub(super) fn tools_width(&self, wide: bool) -> f32 {
+        let viz = self.settings.bar_viz != BarViz::Off && self.current().is_some();
+        let extra = [
+            (viz, 70.0),
+            (self.sleep != Sleep::Off, 32.0),
+            (self.focus_on(), 34.0),
+            (self.air_now().is_some(), 32.0),
+            (self.settings.alarm.on, 32.0),
+        ];
+        let base = if wide { 262.0 } else { 178.0 };
+        base + extra.iter().filter(|x| x.0).map(|x| x.1).sum::<f32>()
+    }
+
+    pub(super) fn bar_controls(&mut self, ui: &mut egui::Ui, r: Rect) {
         let p = theme::p();
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -310,7 +322,7 @@ impl App {
     }
 
     /// Zaman çizgisinin sağ tık menüsü; `ms` sağ tıklanan an
-    fn loop_menu(&mut self, ui: &mut egui::Ui, ms: u64) {
+    pub(super) fn loop_menu(&mut self, ui: &mut egui::Ui, ms: u64) {
         ui.set_min_width(230.0);
         ui.label(
             RichText::new(t!("A-B tekrar", "A-B repeat"))
@@ -401,7 +413,7 @@ impl App {
         }
     }
 
-    fn bar_info(&mut self, ui: &mut egui::Ui, r: Rect, wide: bool) {
+    pub(super) fn bar_info(&mut self, ui: &mut egui::Ui, r: Rect, wide: bool) {
         let p = theme::p();
         let Some(t) = self.current().cloned() else {
             ui.painter().text(
@@ -547,7 +559,7 @@ impl App {
     }
 
     /// Sağdaki araçlar; en sağda ekolayzer
-    fn bar_tools(&mut self, ui: &mut egui::Ui, r: Rect, wide: bool) {
+    pub(super) fn bar_tools(&mut self, ui: &mut egui::Ui, r: Rect, wide: bool) {
         let p = theme::p();
         let mut child = ui.new_child(
             egui::UiBuilder::new()

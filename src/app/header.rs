@@ -11,7 +11,7 @@ pub(super) const CONTENT_MAX: f32 = 1240.0;
 /// Sağdaki beş düğme ve kişi menüsü
 const RIGHT: f32 = 252.0;
 
-enum HAct {
+pub(super) enum HAct {
     Home,
     Feed,
     Explore,
@@ -58,16 +58,12 @@ impl App {
                 let ui = &mut ui;
                 ui.spacing_mut().item_spacing.x = 0.0;
 
-                let mut tabs = vec![
+                let tabs = [
                     (t!("Ana Sayfa", "Home"), View::Home, 0),
                     (t!("Akış", "Feed"), View::Feed, 1),
                     (t!("Keşfet", "Discover"), View::Explore, 3),
                     (t!("Kitaplık", "Library"), View::Library, 2),
                 ];
-                let tube = self.settings.tube;
-                if tube {
-                    tabs.remove(1); // akış SoundCloud'undur
-                }
                 // dar pencerede ve büyütülmüş arayüzde arama kutusu düğmelerin altına girmesin: sırayla logonun adı,
                 // mini ve görselleştirici, sonra ok ve telefon düğmeleri, en sonda logo eksilir
                 let wide = |ui: &egui::Ui, text: &str, size: f32| {
@@ -145,15 +141,8 @@ impl App {
                 ui.add_space(12.0);
 
                 // sekmeler
-                use super::tube::At;
-                let at_home = matches!(self.tube_at(), Some(At::Home(_)));
-                let at_explore = self.tube_at() == Some(&At::Explore);
                 for (label, view, a) in tabs {
-                    let active = match (tube, a) {
-                        (true, 0) => at_home,
-                        (true, 3) => at_explore,
-                        _ => self.page.view == view || a == 3 && self.page.view.in_explore(),
-                    };
+                    let active = self.page.view == view || a == 3 && self.page.view.in_explore();
                     if tab(ui, label, active).clicked() {
                         act = Some(match a {
                             0 => HAct::Home,
@@ -167,71 +156,7 @@ impl App {
 
                 // arama kutusu
                 let sw = room(less).clamp(90.0, 560.0);
-                let (sr, _) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::hover());
-                ui.painter().rect_filled(sr, theme::r(4.0, 16.0), p.header_field);
-                let id = egui::Id::new("search_field");
-                let edit = ui.put(
-                    Rect::from_min_max(
-                        pos2(sr.left() + theme::r(10.0, 14.0), sr.top() + 2.0),
-                        pos2(sr.right() - 34.0, sr.bottom() - 2.0),
-                    ),
-                    egui::TextEdit::singleline(&mut self.query)
-                        .id(id)
-                        .frame(false)
-                        .vertical_align(Align::Center)
-                        .font(theme::regular(14.0))
-                        .hint_text(if sw < 300.0 {
-                            t!("Ara", "Search")
-                        } else if tube {
-                            t!(
-                                "Ara ya da YouTube linki yapıştır",
-                                "Search or paste a YouTube link"
-                            )
-                        } else {
-                            t!(
-                                "Ara ya da SoundCloud linki yapıştır",
-                                "Search or paste a SoundCloud link"
-                            )
-                        }),
-                );
-                let glass = Rect::from_center_size(pos2(sr.right() - 17.0, sr.center().y), vec2(16.0, 16.0));
-                let gresp = ui.interact(glass.expand(6.0), id.with("go"), Sense::click());
-                icons::paint(
-                    ui.painter(),
-                    Icon::Search,
-                    glass,
-                    if gresp.hovered() { p.text } else { p.secondary },
-                );
-                if self.focus_search {
-                    self.focus_search = false;
-                    edit.request_focus();
-                }
-                if edit.changed() {
-                    self.query_changed();
-                }
-                // öneri listesinde ok tuşlarıyla gezin
-                if edit.has_focus() && !self.suggest.is_empty() {
-                    let n = self.suggest.len();
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
-                        self.suggest_sel = Some(self.suggest_sel.map_or(0, |k| (k + 1) % n));
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                        self.suggest_sel = Some(self.suggest_sel.map_or(n - 1, |k| (k + n - 1) % n));
-                    }
-                }
-                if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || gresp.clicked() {
-                    if let Some(k) = self.suggest_sel.take() {
-                        if let Some(q) = self.suggest.get(k) {
-                            self.query = q.clone();
-                        }
-                    }
-                    self.suggest.clear();
-                    self.submit_search();
-                }
-                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.suggest.clear();
-                }
-                self.suggestions_popup(ui.ctx(), sr, edit.has_focus());
+                self.search_box(ui, sw);
 
                 // sağ taraf
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -322,6 +247,83 @@ impl App {
                 });
             });
 
+        self.header_act(act);
+    }
+}
+
+impl App {
+    /// Arama kutusu ve altında açılan öneriler
+    pub(super) fn search_box(&mut self, ui: &mut egui::Ui, sw: f32) {
+        let p = theme::p();
+        let tube = self.settings.tube;
+        let (sr, _) = ui.allocate_exact_size(vec2(sw, 32.0), Sense::hover());
+        ui.painter().rect_filled(sr, theme::r(4.0, 16.0), p.header_field);
+        let id = egui::Id::new("search_field");
+        let edit = ui.put(
+            Rect::from_min_max(
+                pos2(sr.left() + theme::r(10.0, 14.0), sr.top() + 2.0),
+                pos2(sr.right() - 34.0, sr.bottom() - 2.0),
+            ),
+            egui::TextEdit::singleline(&mut self.query)
+                .id(id)
+                .frame(false)
+                .vertical_align(Align::Center)
+                .font(theme::regular(14.0))
+                .hint_text(if sw < 300.0 && !tube {
+                    t!("Ara", "Search")
+                } else if tube {
+                    t!(
+                        "Ara ya da YouTube linki yapıştır",
+                        "Search or paste a YouTube link"
+                    )
+                } else {
+                    t!(
+                        "Ara ya da SoundCloud linki yapıştır",
+                        "Search or paste a SoundCloud link"
+                    )
+                }),
+        );
+        let glass = Rect::from_center_size(pos2(sr.right() - 17.0, sr.center().y), vec2(16.0, 16.0));
+        let gresp = ui.interact(glass.expand(6.0), id.with("go"), Sense::click());
+        icons::paint(
+            ui.painter(),
+            Icon::Search,
+            glass,
+            if gresp.hovered() { p.text } else { p.secondary },
+        );
+        if self.focus_search {
+            self.focus_search = false;
+            edit.request_focus();
+        }
+        if edit.changed() {
+            self.query_changed();
+        }
+        // öneri listesinde ok tuşlarıyla gezin
+        if edit.has_focus() && !self.suggest.is_empty() {
+            let n = self.suggest.len();
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                self.suggest_sel = Some(self.suggest_sel.map_or(0, |k| (k + 1) % n));
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                self.suggest_sel = Some(self.suggest_sel.map_or(n - 1, |k| (k + n - 1) % n));
+            }
+        }
+        if (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || gresp.clicked() {
+            if let Some(k) = self.suggest_sel.take() {
+                if let Some(q) = self.suggest.get(k) {
+                    self.query = q.clone();
+                }
+            }
+            self.suggest.clear();
+            self.submit_search();
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.suggest.clear();
+        }
+        self.suggestions_popup(ui.ctx(), sr, edit.has_focus());
+    }
+
+    pub(super) fn header_act(&mut self, act: Option<HAct>) {
         match act {
             Some(HAct::Home) => self.go_home(),
             Some(HAct::Feed) => self.open_feed(),
@@ -342,7 +344,6 @@ impl App {
             }
             Some(HAct::Settings) => self.open_settings(),
             Some(HAct::Stats) => self.open_stats(),
-            Some(HAct::Explore) if self.settings.tube => self.open_tube_explore(),
             Some(HAct::Explore) => self.open_explore(),
             Some(HAct::Quiz) => self.open_quiz(),
             Some(HAct::Phone) => self.open_phone(0),
@@ -363,7 +364,7 @@ impl App {
 
 impl App {
     /// Sağ üstteki kişi düğmesi ve menüsü (hesap olsun olmasın aynı kısayollar)
-    fn profile_menu(&mut self, ui: &mut egui::Ui) -> Option<HAct> {
+    pub(super) fn profile_menu(&mut self, ui: &mut egui::Ui) -> Option<HAct> {
         let p = theme::p();
         let me = self.me.clone();
         let (pr, presp) = ui.allocate_exact_size(vec2(52.0, 48.0), Sense::click());
@@ -512,7 +513,7 @@ pub(super) fn menu_row(ui: &mut egui::Ui, icon: Icon, text: &str) -> egui::Respo
 }
 
 /// Bulut gibi yükselen çubuklar + yazı
-fn logo(p: &egui::Painter, r: Rect, color: egui::Color32, name: bool) {
+pub(super) fn logo(p: &egui::Painter, r: Rect, color: egui::Color32, name: bool) {
     let pal = theme::p();
     let base = r.center().y + 9.0;
     for (i, h) in [0.35f32, 0.55, 0.8, 1.0, 0.75, 0.5].iter().enumerate() {

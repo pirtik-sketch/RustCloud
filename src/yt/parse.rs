@@ -24,6 +24,8 @@ impl Item {
 #[derive(Clone)]
 pub struct Shelf {
     pub title: String,
+    /// başlığın üstündeki küçük yazı
+    pub over: String,
     pub items: Vec<Item>,
     /// satır satır gelen şarkılar (kart değil)
     pub rows: bool,
@@ -53,6 +55,8 @@ pub struct Page {
     pub sub: String,
     pub about: String,
     pub art: Option<String>,
+    /// aramanın en iyi sonucu
+    pub top: Option<Item>,
     pub chips: Vec<Chip>,
     pub shelves: Vec<Shelf>,
     /// devamını getiren anahtar
@@ -206,6 +210,7 @@ fn is_clip(parts: &[&Value]) -> bool {
 #[derive(Default)]
 struct Byline {
     artists: Vec<Link>,
+    album: Option<String>,
     secs: Option<u64>,
     plays: Option<u64>,
 }
@@ -222,7 +227,7 @@ impl Byline {
             };
             match place(nav) {
                 Some(Place::Artist(id)) => self.artists.push(link(&id)),
-                Some(Place::Album(_)) => {}
+                Some(Place::Album(_)) => self.album = Some(word.trim().to_owned()),
                 _ => {
                     self.secs = self.secs.or_else(|| seconds(word));
                     self.plays = self.plays.or_else(|| plays(word));
@@ -310,6 +315,7 @@ fn song(
         art: Some(art.unwrap_or_else(still)),
         title,
         artists: by.artists,
+        album: by.album,
         secs: by.secs,
         plays: by.plays,
         explicit,
@@ -428,6 +434,7 @@ fn shelf(s: &Value) -> Option<Shelf> {
     ];
     Some(Shelf {
         title,
+        over: text(&h["strapline"]).unwrap_or_default(),
         items,
         rows: first(&r["contents"], "musicResponsiveListItemRenderer").is_some(),
         all: links.iter().find_map(|n| shelf_url(n)).map(All::Page),
@@ -501,6 +508,7 @@ pub fn results(v: &Value) -> Page {
     let next = old.or_else(new).map(str::to_owned);
     let shelf = Shelf {
         title: String::new(),
+        over: String::new(),
         rows: items.iter().any(|i| matches!(i, Item::Track(_))),
         items,
         all: None,
@@ -513,6 +521,33 @@ pub fn results(v: &Value) -> Page {
             vec![shelf]
         },
         ..Page::default()
+    }
+}
+
+/// Aramanın başındaki büyük kart
+pub fn top(v: &Value) -> Option<Item> {
+    let r = first(v, "musicCardShelfRenderer")?;
+    let nav = &r["title"]["runs"][0]["navigationEndpoint"];
+    let nav = if nav.is_null() { &r["onTap"] } else { nav };
+    let (title, art) = (text(&r["title"])?, cover(&r["thumbnail"]));
+    match place(nav)? {
+        Place::Song(video) => {
+            let mut by = Byline::default();
+            by.read(&r["subtitle"]);
+            song(
+                video,
+                title,
+                by,
+                art,
+                explicit(&r["subtitleBadges"]),
+                is_clip(&[nav]),
+            )
+        }
+        p => Some(Item::Entry(p.entry(
+            title,
+            text(&r["subtitle"]).unwrap_or_default(),
+            art,
+        ))),
     }
 }
 

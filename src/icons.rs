@@ -90,6 +90,9 @@ pub enum Icon {
     Hear,
     Picture,
     Sun,
+    /// kenar çubuğunu aç/kapa
+    Menu,
+    Up,
 }
 
 /// Yuvarlak, üzerine gelince parlayan ikon düğmesi
@@ -528,6 +531,22 @@ pub fn paint(p: &Painter, icon: Icon, r: Rect, c: Color32) {
                 stroke,
             );
             p.line_segment([pos2(r.left(), cy), pos2(r.right(), cy)], stroke);
+        }
+        Icon::Menu => {
+            for k in [0.2f32, 0.5, 0.8] {
+                let y = r.top() + h * k;
+                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], stroke);
+            }
+        }
+        Icon::Up => {
+            p.add(Shape::line(
+                vec![
+                    pos2(r.left(), r.bottom() - h * 0.3),
+                    pos2(r.center().x, r.top() + h * 0.3),
+                    pos2(r.right(), r.bottom() - h * 0.3),
+                ],
+                stroke,
+            ));
         }
         Icon::Chevron => {
             p.add(Shape::line(

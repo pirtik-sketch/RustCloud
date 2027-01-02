@@ -59,6 +59,15 @@ fn list() -> Vec<New> {
             Some(Cmd::Lib(LibTab::Local)),
         ),
         new(
+            Icon::Menu,
+            t!("Kendi düzeni", "A layout of its own"),
+            t!(
+                "YouTube kısmında kenar çubuğu, geniş arama, sanatçı afişleri; listelerin hep solda",
+                "A sidebar, wide search and artist banners on the YouTube side; playlists always at hand"
+            ),
+            Some(Cmd::Tube(true)),
+        ),
+        new(
             Icon::Radio,
             t!("YouTube radyosu", "YouTube radio"),
             t!(

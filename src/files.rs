@@ -515,6 +515,7 @@ fn build(path: &Path, id: u64, t: Tags, art: Option<String>) -> Item {
         publisher_metadata: (!artist.is_empty()).then(|| Publisher {
             artist: Some(artist.clone()),
             explicit: None,
+            album: None,
         }),
         ..Track::default()
     };

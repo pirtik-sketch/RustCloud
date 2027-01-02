@@ -145,6 +145,8 @@ pub struct Publisher {
     /// müstehcen söz işareti (E)
     #[serde(default)]
     pub explicit: Option<bool>,
+    #[serde(default, rename = "album_title")]
+    pub album: Option<String>,
 }
 
 /// Parça yorumu; `timestamp` parçanın kaçıncı milisaniyesine yazıldığı
@@ -316,6 +318,11 @@ impl Track {
         } else {
             None
         }
+    }
+
+    pub fn album(&self) -> &str {
+        let p = self.publisher_metadata.as_ref();
+        p.and_then(|p| p.album.as_deref()).unwrap_or("")
     }
 
     pub fn is_explicit(&self) -> bool {

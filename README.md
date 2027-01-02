@@ -64,7 +64,8 @@ Windows SmartScreen may show a warning because the executable is unsigned. Click
 
 ### YouTube Music
 
-- Switch between **SoundCloud** and **YouTube** at the top of the window; each has its own home page, discover page and search, and the app remembers your choice
+- Switch between **SoundCloud** and **YouTube** at the top of the window; each has its own home page, explore page and search, and the app remembers your choice
+- The YouTube side has its own layout: a sidebar with pages and your playlists (it folds to icons), a wide search box, song columns and shelves with arrows, a top result in search, big artist banners, and a player bar with the progress along its edge. The SoundCloud side keeps its own look
 - A home page with moods, new albums, charts, moods and genres, album, artist and playlist pages, and search by songs, videos, albums, artists and playlists. No account or key needed
 - Videos play as sound, like any song. Paste a YouTube or YouTube Music link into the search box to open it
 - Songs from both places share your playlists, queue, likes, stats and offline copies, with the same effects, crossfade, lyrics and waveform
